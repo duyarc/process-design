@@ -118,10 +118,12 @@ flowchart TD
 
 ### 7. Quy trình Native Git Push Chuẩn (Guarded Single Push)
 - **Cổng kiểm soát Push thủ công (No Auto-Push Gate — Bắt buộc):** **TUYỆT ĐỐI CẤM** tự động chạy `git push` (hoặc tự động commit & push) sau khi sửa code hay chạy `npm run build`. Quy trình này **CHỈ được thực thi khi Người dùng ra lệnh push trực tiếp** (tập trung tại session quản lý server).
-- **Bước 1 — Pre-flight Audit (Bắt buộc trước mọi lần commit/push):**
-  1. Xác nhận nhánh hiện tại là `main` (`git branch --show-current`).
-  2. Rà soát `git status --short` — đảm bảo không lọt file tạm (`.py`, `.tmp`, `.bak`), file bí mật (`.env`), dữ liệu runtime (`data/contract-docx/`, `data/*.json`), hay file nhị phân lớn (> 1 MB ngoài assets chuẩn).
-  3. Chạy `npm run build` 1 lần trên toàn bộ working tree tổng hợp để đảm bảo Vercel build xanh 100%.
+- **Bước 1 — Smart Pre-flight Audit (Gộp Turn 1 — 1 lệnh duy nhất):**
+  1. Gộp kiểm tra `git branch --show-current`, `git status --short`, kiểm tra điều kiện build và trích ngắn diff `DESIGN_*.md` (nếu cần viết commit message) vào **1 lệnh duy nhất**; không gọi `update_steps` thừa cho tác vụ push ngắn.
+  2. Đảm bảo nhánh hiện tại là `main` và không lọt file tạm (`.py`, `.tmp`, `.bak`), file bí mật (`.env`), dữ liệu runtime (`data/contract-docx/`, `data/*.json`), hay file nhị phân lớn (> 1 MB ngoài assets chuẩn).
+  3. **Smart Build Gate:**
+     - Nếu thay đổi chỉ gồm tài liệu/quy tắc non-build (`*.md`, `.gitignore`, `.gitattributes`) ➔ bỏ qua `npm run build`.
+     - Nếu có thay đổi mã nguồn/cấu hình build (`src/`, `api/`, `server/`, `vite.config.*`, `tsconfig*`, `package*.json`, `index.html`, `public/`): bỏ qua `npm run build` trùng **chỉ khi** không có file code bị xóa (`D`), `dist/index.html` tồn tại và `LastWriteTimeUtc` của `dist/index.html` **mới hơn** mọi file code đang thay đổi. Ngược lại (hoặc khi gộp nhiều phiên chưa build chung) ➔ chạy `npm run build` 1 lần để đảm bảo Vercel build xanh 100%.
 - **Bước 2 — Logical Commit(s) & Conventional Commits (Single Push):**
   - **Nguyên tắc Single Push:** Toàn bộ thay đổi được đẩy lên bằng **ĐÚNG 1 LẦN `git push` duy nhất** (Vercel chỉ kích hoạt 1 lần deploy cho mỗi lần `git push`).
   - *Task đơn lẻ:* Gộp Code + `DESIGN_*.md` + `SESSION_LOG.md` vào **1 commit duy nhất**.
@@ -129,11 +131,11 @@ flowchart TD
   - *Nhịp push khuyến nghị:* Nên hoàn tất nghiệm thu và push gọn theo từng milestone/ngày (tránh dồn 50+ file qua nhiều sprint mới push để không tốn công chia path thủ công và giảm rủi ro lệch ngữ cảnh).
   - Stage rõ phạm vi (`git add <paths>`); chỉ dùng `git add -A` sau khi Bước 1 xác nhận `git status --short` sạch 100%.
   - **Tiêu chuẩn Commit Message (Conventional Commits):** `<type>(<scope>): <summary>` (`feat`, `fix`, `perf`, `refactor`, `docs`, `chore`; scopes: `contracts`, `master-data`, `router`, `form-designer`, `form-filler`, `dashboard`, `backend`, ...).
-- **Bước 3 — Guarded Single Push (kiểm `$LASTEXITCODE` sau TỪNG lệnh):**
-  - **Cấu hình Windows Git ổn định:** Repo đã tắt `core.fsmonitor=false` và `core.untrackedCache=false` trong `.git/config`, đồng thời dùng [`.gitattributes`](.gitattributes) (`* text=auto eol=lf`) để chuẩn hóa xuống dòng LF — **KHÔNG dùng `Stop-Process -Name git -Force`** (vì giết daemon sẽ gây treo `git status` và làm sai `untrackedCache`). Chỉ xóa `.git\index.lock` nếu có lock mồ côi khi không có tiến trình git nào đang chạy.
-  - Lệnh sync & push kiểm soát `$LASTEXITCODE` ở **mọi bước** (`WaitMsBeforeAsync: 25000` ms):
+- **Bước 3 — Guarded Optimistic Single Push (Gộp Turn 2 — 1 lệnh duy nhất, kiểm `$LASTEXITCODE` ở mọi bước):**
+  - **Cấu hình Windows Git ổn định:** Repo đã tắt `core.fsmonitor=false` và `core.untrackedCache=false` trong `.git/config`, đồng thời dùng [`.gitattributes`](.gitattributes) (`* text=auto eol=lf`) để chuẩn hóa xuống dòng LF — **KHÔNG dùng `Stop-Process -Name git -Force`** (vì giết daemon sẽ gây treo `git status` và làm sai `untrackedCache`). Chỉ xóa `.git\index.lock` nếu có lock mồ côi khi không có tiến trình git nào đang chạy; định kỳ chạy `git gc` nếu loose objects vượt quá 2000.
+  - Gộp `git add` ➔ `git commit` ➔ Optimistic Push (`git push origin main`, chỉ chạy `git pull --rebase origin main` + push lại khi `$LASTEXITCODE -ne 0`) ➔ `git log -n 3 --oneline` trong **1 lệnh PowerShell duy nhất** (`WaitMsBeforeAsync: 10000`, `NotificationTimeoutSeconds: 30`):
     ```powershell
-    git pull --rebase origin main; if ($LASTEXITCODE -eq 0) { git push origin main; if ($LASTEXITCODE -eq 0) { git log -n 5 --oneline } }
+    git add <paths>; if ($LASTEXITCODE -eq 0) { git commit -m "<type>(<scope>): <summary>"; if ($LASTEXITCODE -eq 0) { git push origin main; if ($LASTEXITCODE -ne 0) { git pull --rebase origin main; if ($LASTEXITCODE -eq 0) { git push origin main } }; if ($LASTEXITCODE -eq 0) { git log -n 3 --oneline } } }
     ```
   - Hoàn tất ➔ báo **Nghiệm thu Online** theo Mục 8.2.
 
