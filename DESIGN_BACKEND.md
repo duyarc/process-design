@@ -9,7 +9,7 @@
 | **Module Name** | Backend & Persistence |
 | **Status** | Active Development |
 | **Document Version** | 1.3 |
-| **Verified At Commit** | (2026-12-06) — Persisted `role_permissions`, `requirePermission` RBAC middleware, `demo_access_settings` table & `/api/auth/demo-session` + `/api/admin/demo-links*` with `enforceDemoAccessFirewall` strict JWT `exp` & module API path isolation, `findOrphanedMedia` scanning `forms.pdf_key`, `contract_templates.source_docx_key`, and `contract_records.snapshot`, plus `contracts.cjs` R2 proxy `/templates/upload-docx` / `masterData.cjs` verified against source |
+| **Verified At Commit** | (2026-12-06) — Persisted `role_permissions`, `requirePermission` RBAC middleware, `demo_access_settings` table & `/api/auth/demo-session` + `/api/admin/demo-links*` with `enforceDemoAccessFirewall`, `findOrphanedMedia` scanning `forms.pdf_key` / `contract_templates.source_docx_key` / `contract_records.snapshot`, `contracts.cjs` R2 proxy `/templates/upload-docx`, and `vite.config.ts` Rolldown `codeSplitting` verified against source |
 
 ### Quick File Index
 
@@ -19,7 +19,7 @@
 | [`server/routes/masterData.cjs`](server/routes/masterData.cjs) | Modular router (`createMasterDataModule`), `master_lists` & `master_records` lazy schema/seed, and Master Data trash helpers |
 | [`server/routes/contracts.cjs`](server/routes/contracts.cjs) | Modular router (`createContractsModule`), `contract_templates` & `document_sequences` lazy schema, R2 `.docx` presign + local binary fallback & proxy download, and Contracts trash helpers |
 | [`api/index.js`](api/index.js) | Vercel serverless entry point; re-exports the Express app from `server.cjs` |
-| [`vite.config.ts`](vite.config.ts) | Dev proxy: `/api` → `http://localhost:3001` |
+| [`vite.config.ts`](vite.config.ts) | Dev proxy (`/api` → `http://127.0.0.1:3001`) & Rolldown `codeSplitting` vendor groups (`vendor-react`, `vendor-tiptap`, `vendor-bpmn`, `vendor-pdf`) |
 
 > **Update rule:** Whenever `server.cjs` is modified, update the "Verified At Commit" field
 > and add an entry to the [Change Log](#8-change-log) at the bottom of this document.
@@ -318,3 +318,4 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 | 2026-12-05 | CURRENT | **Original `.docx` Binary Storage & Proxy (`server/routes/contracts.cjs`, `server.cjs`):** Passed `GetObjectCommand` into `createContractsModule()` and added `POST /api/contracts/templates/upload-docx` (`data/contract-docx/` local fallback) plus `GET /api/contracts/templates/docx-file` (CORS-free binary download stream from R2 or local disk) to support Direction 2 in-place `.docx` patching. |
 | 2026-12-06 | CURRENT | **Persisted `role_permissions` & Scoped Demo Links Firewall (`server.cjs`):** Added `role_permissions` & `demo_access_settings` tables (`data/role_permissions.json`, `data/demo_settings.json` offline fallback), `requirePermission` DB matrix enforcement (including `issue_contract` in default `operator` permissions), `POST /api/auth/demo-session`, Admin `/api/admin/demo-links*`, and `enforceDemoAccessFirewall` validating live `(enabled, epoch, exp)` + module API prefix isolation on every request. |
 | 2026-12-06 | CURRENT | **R2 Proxy Priority for Contract `.docx` & GC Protection (`server/routes/contracts.cjs`, `server.cjs`):** Upgraded `POST /api/contracts/templates/upload-docx` to upload directly to Cloudflare R2 (`uploads/contracts/...`) whenever `r2Client` is configured (falling back to `data/contract-docx/` only when offline/unconfigured, and returning HTTP 503 under `process.env.VERCEL`); fixed `findOrphanedMedia` to read `pdf_key` from `forms` (instead of deleted `process_forms.pdf_key`) and collect `contract_templates.source_docx_key` plus `contract_records.snapshot` R2 keys. |
+| 2026-12-06 | CURRENT | **Vite/Rolldown Vendor Chunk Splitting (`vite.config.ts`):** Added `build.rolldownOptions.output.codeSplitting` separating `vendor-react`, `vendor-tiptap`, `vendor-bpmn`, and `vendor-pdf` into dedicated cacheable chunks. |

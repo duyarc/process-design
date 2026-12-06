@@ -8,7 +8,7 @@
 |---|---|
 | **Module Name** | Form Operations |
 | **Status** | Active Development |
-| **Verified At Commit** | (2026-12-05) — Unified `SubmissionViewer` (`isInternalMode` with Supervisor QMS Verification at `/submissions/:submissionId`), `SubmissionManager` URL navigation, and `/forms/:formId/fill` SPA routing verified against source |
+| **Verified At Commit** | (2026-12-06) — Unified `SubmissionViewer` (`isInternalMode` with Supervisor QMS Verification at `/submissions/:submissionId`), `SubmissionManager` URL navigation & lazy-loaded `PrintFilledForm`, and `/forms/:formId/fill` SPA routing verified against source |
 
 ### Quick File Index
 
@@ -455,3 +455,4 @@ UI/styling history lives in `git log`. Capped at ~15 entries; older rows are dro
 | 2026-11-26 | `CURRENT` | **Unified Submissions View-Verify Loop & Portal Row Controls (`SubmissionManager`, `FormFiller`):** Consolidated row click / `Eye` to full WYSIWYG `FormFiller` + Supervisor QMS Verification card and `⋯` portal menu. |
 | 2026-11-27 | `CURRENT` | **Submissions 5-Gate Visual Refinement (`SubmissionManager`):** Simplified header (`Form / Operator`), `All Statuses` filter, Action-as-Status `Verify`, `2.65rem` indent, quiet `· N` counts, and `SubmissionRowMenuState` portal. |
 | 2026-12-05 | `CURRENT` | **URL-Based Submission Review & SPA Navigation (`SubmissionViewer`, `SubmissionManager`, `FormFiller`):** Promoted internal submission review & Supervisor QMS verification to `SubmissionViewer` (`isInternalMode`) at `/submissions/:submissionId`, replaced inline `FormFiller` state bypasses & `onViewingChange` in `SubmissionManager` with `useNavigate()`, and updated internal form copy links to `/forms/:formId/fill`. |
+| 2026-12-06 | `CURRENT` | **Lazy-Loaded `PrintFilledForm` in `SubmissionManager` (`SubmissionManager.tsx`):** Converted static `PrintFilledForm` import to `React.lazy()` + `<Suspense fallback={null}>`, matching `FormFiller.tsx` and eliminating the `[INEFFECTIVE_DYNAMIC_IMPORT]` bundling collision so PDF/print dependencies load strictly on demand. |

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom';
 import { useNavigate } from 'react-router';
 import type { Submission, Process } from '../types';
@@ -20,7 +20,7 @@ import {
   Share2,
   RotateCcw
 } from 'lucide-react';
-import PrintFilledForm from './print/PrintFilledForm';
+const PrintFilledForm = lazy(() => import('./print/PrintFilledForm'));
 import ConfirmModal from './common/ConfirmModal';
 import DashboardToolbar from './common/DashboardToolbar';
 import { toFormSlug } from '../utils/formUtils';
@@ -545,10 +545,12 @@ export default function SubmissionManager({
   // 4. Print Record render bypass
   if (printSubmission) {
     return (
-      <PrintFilledForm
-        submission={printSubmission}
-        onClose={() => setPrintSubmission(null)}
-      />
+      <Suspense fallback={null}>
+        <PrintFilledForm
+          submission={printSubmission}
+          onClose={() => setPrintSubmission(null)}
+        />
+      </Suspense>
     );
   }
 

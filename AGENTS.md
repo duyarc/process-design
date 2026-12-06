@@ -126,10 +126,11 @@ flowchart TD
   - **Nguyên tắc Single Push:** Toàn bộ thay đổi được đẩy lên bằng **ĐÚNG 1 LẦN `git push` duy nhất** (Vercel chỉ kích hoạt 1 lần deploy cho mỗi lần `git push`).
   - *Task đơn lẻ:* Gộp Code + `DESIGN_*.md` + `SESSION_LOG.md` vào **1 commit duy nhất**.
   - *Gom nhiều module/sprint độc lập:* Cho phép tách thành 2–4 commit sạch theo từng phân hệ (mỗi commit kèm `DESIGN_*.md` tương ứng để dễ `git revert` độc lập), rồi push chung trong **1 lần `git push` duy nhất**.
+  - *Nhịp push khuyến nghị:* Nên hoàn tất nghiệm thu và push gọn theo từng milestone/ngày (tránh dồn 50+ file qua nhiều sprint mới push để không tốn công chia path thủ công và giảm rủi ro lệch ngữ cảnh).
   - Stage rõ phạm vi (`git add <paths>`); chỉ dùng `git add -A` sau khi Bước 1 xác nhận `git status --short` sạch 100%.
   - **Tiêu chuẩn Commit Message (Conventional Commits):** `<type>(<scope>): <summary>` (`feat`, `fix`, `perf`, `refactor`, `docs`, `chore`; scopes: `contracts`, `master-data`, `router`, `form-designer`, `form-filler`, `dashboard`, `backend`, ...).
 - **Bước 3 — Guarded Single Push (kiểm `$LASTEXITCODE` sau TỪNG lệnh):**
-  - **Cấu hình Windows Git ổn định:** Repo đã tắt `core.fsmonitor=false` và `core.untrackedCache=false` trong `.git/config` — **KHÔNG dùng `Stop-Process -Name git -Force`** (vì giết daemon sẽ gây treo `git status` và làm sai `untrackedCache`). Chỉ xóa `.git\index.lock` nếu có lock mồ côi khi không có tiến trình git nào đang chạy.
+  - **Cấu hình Windows Git ổn định:** Repo đã tắt `core.fsmonitor=false` và `core.untrackedCache=false` trong `.git/config`, đồng thời dùng [`.gitattributes`](.gitattributes) (`* text=auto eol=lf`) để chuẩn hóa xuống dòng LF — **KHÔNG dùng `Stop-Process -Name git -Force`** (vì giết daemon sẽ gây treo `git status` và làm sai `untrackedCache`). Chỉ xóa `.git\index.lock` nếu có lock mồ côi khi không có tiến trình git nào đang chạy.
   - Lệnh sync & push kiểm soát `$LASTEXITCODE` ở **mọi bước** (`WaitMsBeforeAsync: 25000` ms):
     ```powershell
     git pull --rebase origin main; if ($LASTEXITCODE -eq 0) { git push origin main; if ($LASTEXITCODE -eq 0) { git log -n 5 --oneline } }

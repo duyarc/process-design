@@ -7,6 +7,36 @@ export default defineConfig({
   optimizeDeps: {
     include: ['jszip', '@tiptap/pm/state', '@tiptap/pm/view'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](react|react-dom|react-router|scheduler|@react-oauth)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-tiptap',
+              test: /node_modules[\\/](@tiptap|prosemirror-|orderedmap|rope-sequence|w3c-keyname)[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-bpmn',
+              test: /node_modules[\\/](bpmn-js|diagram-js|moddle|ids|min-dash|tiny-svg)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-pdf',
+              test: /node_modules[\\/](jspdf|pdf-lib|@pdf-lib|html2canvas|canvg|pako|fflate)[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 3000,
     host: true,
