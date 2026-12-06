@@ -11,11 +11,14 @@ import type {
 import {
   Users,
   ShieldCheck,
+  Link2,
   Plus,
   Pencil,
   X,
-  ChevronLeft,
+  ArrowLeft,
   Check,
+  Copy,
+  RefreshCw,
   Search,
   UserCircle2,
   HardDrive,
@@ -23,18 +26,55 @@ import {
   Loader2,
 } from 'lucide-react';
 import ConfirmModal from './common/ConfirmModal';
+import { useToast } from '../context/ToastContext';
+import { getAuthHeaders } from '../utils/authHeaders';
 
 // ─────────────────────────────────────────────────────────────
-// PERMISSION LABELS for the Role Matrix UI
+// PERMISSION LABELS (chronological lifecycle order per module)
 // ─────────────────────────────────────────────────────────────
 const PERMISSION_ROWS: { key: PermissionKey; group: string; label: string }[] = [
-  { key: 'view_document',   group: 'Thiết kế Tài liệu', label: 'Xem & In ấn tài liệu / biểu mẫu' },
-  { key: 'design_document', group: 'Thiết kế Tài liệu', label: 'Thiết kế (tạo / sửa bản DRAFT)' },
-  { key: 'version_document',group: 'Thiết kế Tài liệu', label: 'Quản lý phiên bản (Publish / Revision)' },
-  { key: 'fill_form',       group: 'Vận hành Biểu mẫu', label: 'Điền biểu mẫu mới' },
-  { key: 'view_records',    group: 'Vận hành Biểu mẫu', label: 'Xem & In bản ghi đã nộp' },
-  { key: 'verify_records',  group: 'Vận hành Biểu mẫu', label: 'Thẩm tra & Ký duyệt bản ghi' },
-  { key: 'manage_users',    group: 'Quản lý Nhân sự',   label: 'Quản lý thành viên' },
+  { key: 'design_document',  group: 'Processes & Forms', label: 'Design drafts (create & edit processes, forms)' },
+  { key: 'version_document', group: 'Processes & Forms', label: 'Publish & version (publish, new version, delete)' },
+  { key: 'view_document',    group: 'Processes & Forms', label: 'View & print processes and forms' },
+  { key: 'fill_form',        group: 'Submissions',       label: 'Fill & submit new records' },
+  { key: 'verify_records',   group: 'Submissions',       label: 'Verify & sign off records' },
+  { key: 'view_records',     group: 'Submissions',       label: 'View & print submitted records' },
+  { key: 'design_contracts', group: 'Contracts',         label: 'Design templates & master data' },
+  { key: 'create_contract',  group: 'Contracts',         label: 'Create & edit contract drafts (+ inline master record)' },
+  { key: 'issue_contract',   group: 'Contracts',         label: 'Issue & void contracts' },
+  { key: 'view_contracts',   group: 'Contracts',         label: 'View, print & download contracts' },
+  { key: 'manage_users',     group: 'Administration',    label: 'Manage users' },
+];
+
+interface DemoLinkSetting {
+  moduleKey: string;
+  roleId: RoleId;
+  enabled: boolean;
+  token: string;
+  epoch: number;
+  updatedAt?: string | null;
+}
+
+const DEMO_MODULES: Array<{
+  key: string;
+  label: string;
+  roles: Array<{ roleId: RoleId; label: string }>;
+  permissions: Array<{ key: PermissionKey; label: string }>;
+}> = [
+  {
+    key: 'contracts',
+    label: 'Contracts',
+    roles: [
+      { roleId: 'supervisor', label: 'Manager' },
+      { roleId: 'operator', label: 'Operator' },
+    ],
+    permissions: [
+      { key: 'design_contracts', label: 'Design' },
+      { key: 'create_contract', label: 'Create' },
+      { key: 'issue_contract', label: 'Issue' },
+      { key: 'view_contracts', label: 'View' },
+    ],
+  },
 ];
 
 // ─────────────────────────────────────────────────────────────
@@ -67,9 +107,10 @@ interface Props {
 }
 
 const UserManagement: React.FC<Props> = ({ onBack }) => {
-  const { currentUser, users, setUsers, rolePermissions, setRolePermissions } = useAuth();
+  const { currentUser, users, setUsers, rolePermissions, setRolePermissions, saveRolePermissions } = useAuth();
+  const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'users' | 'roles'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'demo'>('users');
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -79,6 +120,14 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
   // ── Determine what roles this user can create / edit ──────
   const isAdmin = currentUser?.role_id === 'admin';
   const allowedRoles: RoleId[] = isAdmin ? ['admin', 'supervisor', 'operator'] : ['operator'];
+
+  // ── Admin Demo Links state ────────────────────────────────
+  const [demoLinks, setDemoLinks] = useState<DemoLinkSetting[]>([]);
+  const [loadingDemoLinks, setLoadingDemoLinks] = useState(false);
+  const [togglingDemoKey, setTogglingDemoKey] = useState<string | null>(null);
+  const [copiedDemoKey, setCopiedDemoKey] = useState<string | null>(null);
+  const [rotateTarget, setRotateTarget] = useState<{ moduleKey: string; roleId: RoleId; roleLabel: string } | null>(null);
+  const [rotatingDemo, setRotatingDemo] = useState(false);
 
   // ── Cloudflare R2 Storage Quota & GC state (Admin Only) ──
   const [storageQuota, setStorageQuota] = useState<{
@@ -115,6 +164,77 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
     }
   }, [isAdmin]);
 
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'demo') return;
+    let active = true;
+    const loadDemoLinks = async () => {
+      try {
+        setLoadingDemoLinks(true);
+        const res = await fetch('/api/admin/demo-links', { headers: getAuthHeaders() });
+        if (!res.ok) return;
+        const data: DemoLinkSetting[] = await res.json();
+        if (active && Array.isArray(data)) {
+          setDemoLinks(data);
+        }
+      } catch {
+        // ignore network error
+      } finally {
+        if (active) setLoadingDemoLinks(false);
+      }
+    };
+    loadDemoLinks();
+    return () => { active = false; };
+  }, [isAdmin, activeTab]);
+
+  const handleToggleDemoLink = async (moduleKey: string, roleId: RoleId, nextEnabled: boolean) => {
+    const key = `${moduleKey}::${roleId}`;
+    try {
+      setTogglingDemoKey(key);
+      const res = await fetch('/api/admin/demo-links', {
+        method: 'PUT',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ moduleKey, roleId, enabled: nextEnabled })
+      });
+      const updated = await res.json().catch(() => null);
+      if (!res.ok || !updated) {
+        showToast('Failed to update demo link');
+        return;
+      }
+      setDemoLinks(prev => prev.map(r => (r.moduleKey === moduleKey && r.roleId === roleId ? updated : r)));
+      showToast(nextEnabled ? 'Demo link enabled' : 'Demo link disabled');
+    } catch {
+      showToast('Failed to update demo link');
+    } finally {
+      setTogglingDemoKey(null);
+    }
+  };
+
+  const handleConfirmRotateDemoLink = async () => {
+    if (!rotateTarget) return;
+    try {
+      setRotatingDemo(true);
+      const res = await fetch('/api/admin/demo-links/rotate', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ moduleKey: rotateTarget.moduleKey, roleId: rotateTarget.roleId })
+      });
+      const updated = await res.json().catch(() => null);
+      if (!res.ok || !updated) {
+        showToast('Failed to rotate demo link');
+        return;
+      }
+      setDemoLinks(prev =>
+        prev.map(r => (r.moduleKey === rotateTarget.moduleKey && r.roleId === rotateTarget.roleId ? updated : r))
+      );
+      setRotateTarget(null);
+      showToast('Demo link rotated');
+    } catch {
+      showToast('Failed to rotate demo link');
+    } finally {
+      setRotatingDemo(false);
+    }
+  };
+
   const handleOpenGcModal = async () => {
     setIsGcModalOpen(true);
     setIsGcScanning(true);
@@ -126,10 +246,10 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
         const data = await res.json();
         setGcScanResult(data);
       } else {
-        setGcNotice('Không thể quét bộ nhớ lưu trữ. Vui lòng thử lại sau.');
+        setGcNotice('Unable to scan cloud storage. Please try again later.');
       }
     } catch {
-      setGcNotice('Lỗi kết nối khi quét bộ nhớ lưu trữ.');
+      setGcNotice('Connection error while scanning cloud storage.');
     } finally {
       setIsGcScanning(false);
     }
@@ -142,14 +262,14 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
       if (res.ok) {
         const data = await res.json();
         const freedMB = ((data.freedBytes || 0) / (1024 * 1024)).toFixed(2);
-        setGcNotice(`Đã dọn dẹp thành công ${data.deletedCount} tệp ảnh (${freedMB} MB) khỏi Cloudflare R2.`);
+        setGcNotice(`Removed ${data.deletedCount} orphaned image(s) (${freedMB} MB) from Cloudflare R2.`);
         setGcScanResult(null);
         await fetchStorageQuota();
       } else {
-        setGcNotice('Có lỗi xảy ra trong quá trình dọn dẹp ảnh mồ côi.');
+        setGcNotice('Failed to clean up orphaned images.');
       }
     } catch {
-      setGcNotice('Lỗi kết nối khi dọn dẹp ảnh mồ côi.');
+      setGcNotice('Connection error while cleaning up orphaned images.');
     } finally {
       setIsGcCleaning(false);
     }
@@ -183,22 +303,22 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
 
   // ── Save user (add or edit) ───────────────────────────────
   const handleSave = async () => {
-    if (!formData.full_name?.trim()) { setFormError('Vui lòng nhập Họ tên.'); return; }
-    if (!formData.email?.trim()) { setFormError('Vui lòng nhập Email.'); return; }
-    if (!formData.username?.trim()) { setFormError('Vui lòng nhập Tên đăng nhập.'); return; }
-    if (!editingUser && !formData.password?.trim()) { setFormError('Vui lòng nhập Mật khẩu.'); return; }
+    if (!formData.full_name?.trim()) { setFormError('Full name is required.'); return; }
+    if (!formData.email?.trim()) { setFormError('Email is required.'); return; }
+    if (!formData.username?.trim()) { setFormError('Username is required.'); return; }
+    if (!editingUser && !formData.password?.trim()) { setFormError('Password is required.'); return; }
 
     // Duplicate username check (excluding self when editing)
     const dupCheck = users.find(
       (u) => u.username === formData.username?.trim() && u.id !== editingUser?.id
     );
-    if (dupCheck) { setFormError('Tên đăng nhập này đã tồn tại.'); return; }
+    if (dupCheck) { setFormError('Username already exists.'); return; }
 
     // Duplicate email check (excluding self when editing)
     const dupEmailCheck = users.find(
       (u) => u.email === formData.email?.trim() && u.id !== editingUser?.id
     );
-    if (dupEmailCheck) { setFormError('Email này đã được sử dụng.'); return; }
+    if (dupEmailCheck) { setFormError('Email is already in use.'); return; }
 
     const token = localStorage.getItem('jwt_token');
     try {
@@ -222,7 +342,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
 
       if (!res.ok) {
         const data = await res.json();
-        setFormError(data.error || 'Có lỗi xảy ra khi lưu thông tin.');
+        setFormError(data.error || 'Failed to save user.');
         return;
       }
 
@@ -235,22 +355,27 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
       }
       closeDrawer();
     } catch (err) {
-      setFormError('Không thể kết nối đến máy chủ.');
+      setFormError('Unable to connect to server.');
     }
   };
 
   // ── Toggle a permission for a role in the matrix ──────────
-  const togglePermission = (roleId: RoleId, key: PermissionKey) => {
+  const togglePermission = async (roleId: RoleId, key: PermissionKey) => {
     if (!isAdmin) return; // Only admin can modify the matrix
-    setRolePermissions((prev) => {
-      const updated = new Set(prev[roleId]);
-      if (updated.has(key)) {
-        updated.delete(key);
-      } else {
-        updated.add(key);
-      }
-      return { ...prev, [roleId]: updated };
-    });
+    const previous = rolePermissions;
+    const updated = new Set(previous[roleId]);
+    if (updated.has(key)) {
+      updated.delete(key);
+    } else {
+      updated.add(key);
+    }
+    const nextMatrix = { ...previous, [roleId]: updated };
+    setRolePermissions(nextMatrix);
+    const saved = await saveRolePermissions(nextMatrix);
+    if (!saved) {
+      setRolePermissions(previous);
+      showToast('Failed to save permissions matrix');
+    }
   };
 
   // ── Group permission rows by group label ──────────────────
@@ -264,20 +389,29 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
     <div style={{ padding: '1.5rem 2rem', maxWidth: '1100px', margin: '0 auto' }}>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <button
+            type="button"
             onClick={onBack}
-            className="btn btn-sm btn-secondary"
-            style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', borderRadius: '20px', padding: '0.35rem 0.85rem' }}
+            title="Back"
+            aria-label="Back"
+            style={{
+              width: '32px', height: '32px', borderRadius: '8px', border: 'none',
+              background: 'transparent', color: 'var(--text-secondary)',
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', padding: 0, margin: 0, flexShrink: 0
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.background = '#e2e8f0'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
           >
-            <ChevronLeft size={15} /> Quay lại
+            <ArrowLeft size={17} />
           </button>
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Quản trị Hệ thống
+            <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+              Administration
             </h2>
             <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Tài khoản thành viên & tài nguyên lưu trữ Cloudflare R2
+              Users, role permissions &amp; storage
             </p>
           </div>
         </div>
@@ -345,10 +479,10 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 borderRadius: '6px',
                 cursor: 'pointer',
               }}
-              title="Dọn dẹp ảnh mồ côi trên Cloudflare R2"
+              title="Scan and remove orphaned Cloudflare R2 media"
             >
               <Trash2 size={12} style={{ color: 'var(--text-secondary)' }} />
-              <span>Dọn ảnh mồ côi</span>
+              <span>Cleanup</span>
             </button>
           </div>
         )}
@@ -357,8 +491,9 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
       {/* Tabs */}
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', borderBottom: '2px solid var(--neutral-border)' }}>
         {[
-          { id: 'users' as const, label: 'Nhân viên', icon: <Users size={15} /> },
-          { id: 'roles' as const, label: 'Vai trò & Quyền hạn', icon: <ShieldCheck size={15} /> },
+          { id: 'users' as const, label: 'Users', icon: <Users size={15} /> },
+          { id: 'roles' as const, label: 'Roles & Permissions', icon: <ShieldCheck size={15} /> },
+          ...(isAdmin ? [{ id: 'demo' as const, label: 'Demo Links', icon: <Link2 size={15} /> }] : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -387,7 +522,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             <div style={{ position: 'relative', flex: 1, maxWidth: '320px' }}>
               <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
               <input
-                placeholder="Tìm kiếm theo tên, username, chức vụ..."
+                placeholder="Search name, username, title..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{
@@ -406,7 +541,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               onClick={openAdd}
               style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', borderRadius: '8px', padding: '0.5rem 1rem', whiteSpace: 'nowrap' }}
             >
-              <Plus size={15} /> Thêm thành viên
+              <Plus size={15} /> Add User
             </button>
           </div>
 
@@ -415,7 +550,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
               <thead>
                 <tr style={{ background: 'var(--surface-alt, #f9fafb)' }}>
-                  {['Họ tên', 'Chức vụ', 'Tên đăng nhập', 'Vai trò', 'Trạng thái', ''].map((h) => (
+                  {['Name', 'Title', 'Username', 'Role', 'Status', ''].map((h) => (
                     <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.78rem', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
                       {h}
                     </th>
@@ -426,7 +561,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 {filteredUsers.length === 0 && (
                   <tr>
                     <td colSpan={6} style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                      Không tìm thấy thành viên nào.
+                      No matching users found.
                     </td>
                   </tr>
                 )}
@@ -466,7 +601,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                           color: user.status === 'active' ? '#059669' : '#9ca3af',
                           fontWeight: 600, fontSize: '0.8rem',
                         }}>
-                          {user.status === 'active' ? '● Hoạt động' : '○ Vô hiệu'}
+                          {user.status === 'active' ? '● Active' : '○ Inactive'}
                         </span>
                       </td>
                       <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
@@ -476,7 +611,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                             onClick={() => openEdit(user)}
                             style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', borderRadius: '7px', padding: '0.3rem 0.7rem' }}
                           >
-                            <Pencil size={13} /> Sửa
+                            <Pencil size={13} /> Edit
                           </button>
                         )}
                       </td>
@@ -494,7 +629,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
         <div>
           {!isAdmin && (
             <div style={{ padding: '0.75rem 1rem', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '8px', fontSize: '0.82rem', color: '#92400e', marginBottom: '1rem' }}>
-              Bạn không có quyền thay đổi cấu hình phân quyền. Chỉ Admin mới có thể chỉnh sửa bảng này.
+              Only Admin users can modify role permissions.
             </div>
           )}
           <div style={{ border: '1px solid var(--neutral-border)', borderRadius: '12px', overflow: 'hidden' }}>
@@ -502,7 +637,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               <thead>
                 <tr style={{ background: 'var(--surface-alt, #f9fafb)' }}>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.04em', width: '50%' }}>
-                    Quyền hạn
+                    Permission
                   </th>
                   {ROLES.map((role) => (
                     <th key={role.id} style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 600, fontSize: '0.78rem' }}>
@@ -542,12 +677,12 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                               <button
                                 onClick={() => togglePermission(role.id, row.key)}
                                 disabled={!isAdmin}
-                                title={isAdmin ? (hasIt ? 'Bỏ quyền này' : 'Cấp quyền này') : 'Chỉ Admin mới thay đổi được'}
+                                title={isAdmin ? (hasIt ? 'Revoke permission' : 'Grant permission') : 'Admin only'}
                                 style={{
                                   width: '26px', height: '26px',
                                   borderRadius: '6px',
                                   border: hasIt ? 'none' : '2px solid #d1d5db',
-                                  background: hasIt ? '#3b82f6' : 'transparent',
+                                  background: hasIt ? 'var(--primary)' : 'transparent',
                                   cursor: isAdmin ? 'pointer' : 'default',
                                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                                   transition: 'all 0.15s',
@@ -565,6 +700,171 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* ── TAB: DEMO LINKS (ADMIN ONLY, EXTENSIBLE PER MODULE) ── */}
+      {activeTab === 'demo' && isAdmin && (
+        <div
+          className="paper-card"
+          style={{
+            padding: 0,
+            overflow: 'hidden',
+            borderRadius: '12px',
+            border: '1px solid var(--neutral-border)',
+            marginBottom: 0
+          }}
+        >
+          {loadingDemoLinks && demoLinks.length === 0 ? (
+            <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
+              Loading demo links...
+            </div>
+          ) : (
+            DEMO_MODULES.map((mod, mIdx) => (
+              <div
+                key={mod.key}
+                style={{ borderTop: mIdx === 0 ? 'none' : '1px solid var(--neutral-border)' }}
+              >
+                <div
+                  style={{
+                    padding: '0.5rem 1.15rem',
+                    background: '#f8fafc',
+                    borderBottom: '1px solid var(--neutral-border)',
+                    fontSize: '0.73rem',
+                    fontWeight: 700,
+                    color: 'var(--text-secondary)',
+                    letterSpacing: '0.06em',
+                    textTransform: 'uppercase'
+                  }}
+                >
+                  {mod.label}
+                </div>
+                {mod.roles.map((rSpec, rIdx) => {
+                  const row = demoLinks.find(d => d.moduleKey === mod.key && d.roleId === rSpec.roleId);
+                  const enabled = Boolean(row?.enabled);
+                  const permSummary = mod.permissions
+                    .filter(p => rolePermissions[rSpec.roleId]?.has(p.key))
+                    .map(p => p.label)
+                    .join(' · ') || 'No permissions';
+                  const rowKey = `${mod.key}::${rSpec.roleId}`;
+                  const busy = togglingDemoKey === rowKey;
+                  const demoUrl = row?.token ? `${window.location.origin}/demo/${row.token}` : '';
+
+                  return (
+                    <div
+                      key={rSpec.roleId}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '1rem',
+                        padding: '0.9rem 1.15rem',
+                        background: '#ffffff',
+                        borderTop: rIdx === 0 ? 'none' : '1px solid var(--neutral-border)',
+                        flexWrap: 'wrap'
+                      }}
+                    >
+                      <div style={{ minWidth: '180px' }}>
+                        <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {rSpec.label}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                          {permSummary}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        {enabled && demoUrl && (
+                          <>
+                            <span
+                              title={demoUrl}
+                              style={{
+                                fontFamily: 'monospace',
+                                fontSize: '0.76rem',
+                                color: 'var(--text-secondary)',
+                                background: 'var(--neutral-bg)',
+                                border: '1px solid var(--neutral-border)',
+                                borderRadius: '6px',
+                                padding: '0.28rem 0.55rem',
+                                maxWidth: '300px',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {demoUrl}
+                            </span>
+
+                            <button
+                              type="button"
+                              className="header-icon-btn"
+                              title="Copy"
+                              aria-label="Copy"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(demoUrl);
+                                  setCopiedDemoKey(rowKey);
+                                  showToast('Copied demo link');
+                                  setTimeout(() => setCopiedDemoKey(prev => (prev === rowKey ? null : prev)), 1500);
+                                } catch {
+                                  showToast('Failed to copy link');
+                                }
+                              }}
+                            >
+                              {copiedDemoKey === rowKey ? <Check size={14} style={{ color: 'var(--primary)' }} /> : <Copy size={14} />}
+                            </button>
+
+                            <button
+                              type="button"
+                              className="header-icon-btn"
+                              title="Rotate"
+                              aria-label="Rotate"
+                              onClick={() => setRotateTarget({ moduleKey: mod.key, roleId: rSpec.roleId, roleLabel: rSpec.label })}
+                            >
+                              <RefreshCw size={14} />
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={enabled}
+                          aria-label={`Toggle ${rSpec.label} demo link`}
+                          disabled={busy || !row}
+                          onClick={() => { void handleToggleDemoLink(mod.key, rSpec.roleId, !enabled); }}
+                          style={{
+                            width: '38px',
+                            height: '22px',
+                            borderRadius: '999px',
+                            border: 'none',
+                            padding: '2px',
+                            background: enabled ? 'var(--primary)' : '#cbd5e1',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: enabled ? 'flex-end' : 'flex-start',
+                            cursor: busy || !row ? 'not-allowed' : 'pointer',
+                            transition: 'background-color 0.15s ease',
+                            marginLeft: '0.25rem'
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: '18px',
+                              height: '18px',
+                              borderRadius: '50%',
+                              background: '#ffffff',
+                              boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)'
+                            }}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))
+          )}
         </div>
       )}
 
@@ -590,7 +890,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             {/* Drawer header */}
             <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--neutral-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                {editingUser ? 'Chỉnh sửa thành viên' : 'Thêm thành viên mới'}
+                {editingUser ? 'Edit User' : 'Add User'}
               </h3>
               <button onClick={closeDrawer} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}>
                 <X size={20} />
@@ -600,11 +900,11 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             {/* Drawer body */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem' }}>
               {[
-                { label: 'Họ tên *', field: 'full_name', type: 'text', placeholder: 'Nguyễn Văn A' },
-                { label: 'Chức vụ', field: 'title', type: 'text', placeholder: 'Công nhân vận hành' },
-                { label: 'Email *', field: 'email', type: 'text', placeholder: 'email@gmail.com' },
-                { label: 'Tên đăng nhập *', field: 'username', type: 'text', placeholder: 'username' },
-                { label: editingUser ? 'Mật khẩu' : 'Mật khẩu *', field: 'password', type: 'password', placeholder: '••••••••' },
+                { label: 'Full Name *', field: 'full_name', type: 'text', placeholder: 'Nguyen Van A' },
+                { label: 'Title', field: 'title', type: 'text', placeholder: 'Contract Specialist' },
+                { label: 'Email *', field: 'email', type: 'text', placeholder: 'email@company.com' },
+                { label: 'Username *', field: 'username', type: 'text', placeholder: 'username' },
+                { label: editingUser ? 'Password' : 'Password *', field: 'password', type: 'password', placeholder: '••••••••' },
               ].map(({ label, field, type, placeholder }) => (
                 <div key={field} style={{ marginBottom: '1.1rem' }}>
                   <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
@@ -630,7 +930,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               {/* Role selector */}
               <div style={{ marginBottom: '1.1rem' }}>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                  Vai trò *
+                  Role *
                 </label>
                 <select
                   value={formData.role_id}
@@ -652,7 +952,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 </select>
                 {!isAdmin && (
                   <p style={{ margin: '0.3rem 0 0', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                    Manager chỉ có thể tạo tài khoản Operator.
+                    Manager accounts can only create Operator users.
                   </p>
                 )}
               </div>
@@ -660,7 +960,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               {/* Status toggle */}
               <div style={{ marginBottom: '1.1rem' }}>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                  Trạng thái
+                  Status
                 </label>
                 <select
                   value={formData.status}
@@ -672,8 +972,8 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                     background: 'var(--surface, #fff)',
                   }}
                 >
-                  <option value="active">Hoạt động</option>
-                  <option value="inactive">Vô hiệu hóa</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
                 </select>
               </div>
 
@@ -692,7 +992,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             {/* Drawer footer */}
             <div style={{ padding: '1rem 1.5rem', borderTop: '1px solid var(--neutral-border)', display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
               <button onClick={closeDrawer} className="btn btn-sm btn-secondary" style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}>
-                Hủy
+                Cancel
               </button>
               <button
                 id="btn-save-user"
@@ -700,26 +1000,39 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 className="btn btn-sm btn-primary"
                 style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}
               >
-                {editingUser ? 'Lưu thay đổi' : 'Thêm thành viên'}
+                {editingUser ? 'Save Changes' : 'Add User'}
               </button>
             </div>
           </div>
         </>
       )}
 
+      {/* Rotate Demo Link Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(rotateTarget)}
+        title={`Rotate ${rotateTarget?.roleLabel || ''} demo link?`}
+        message="The previous URL and any active demo sessions using it will stop working immediately."
+        confirmText="Rotate"
+        cancelText="Cancel"
+        variant="warning"
+        loading={rotatingDemo}
+        onConfirm={handleConfirmRotateDemoLink}
+        onCancel={() => !rotatingDemo && setRotateTarget(null)}
+      />
+
       {/* Storage Garbage Collector Confirmation Modal */}
       <ConfirmModal
         isOpen={isGcModalOpen}
-        title="Dọn dẹp ảnh mồ côi trên Cloudflare R2"
+        title="Clean Up Orphaned Cloudflare R2 Media"
         variant={gcScanResult && gcScanResult.totalCount > 0 ? 'warning' : 'info'}
         confirmText={
           gcNotice || !gcScanResult || gcScanResult.totalCount === 0
-            ? 'Đóng'
+            ? 'Close'
             : isGcCleaning
-            ? 'Đang dọn dẹp...'
-            : 'Xác nhận dọn dẹp'
+            ? 'Cleaning...'
+            : 'Clean Up'
         }
-        cancelText="Hủy"
+        cancelText="Cancel"
         hideCancel={!!gcNotice || !gcScanResult || gcScanResult.totalCount === 0}
         loading={isGcCleaning}
         onConfirm={
@@ -734,7 +1047,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
           isGcScanning ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', padding: '1rem 0' }}>
               <Loader2 size={18} className="animate-spin" style={{ color: 'var(--primary)' }} />
-              <span>Đang quét Cloudflare R2 và đối chiếu cơ sở dữ liệu...</span>
+              <span>Scanning Cloudflare R2 storage and database references...</span>
             </div>
           ) : gcNotice ? (
             <div style={{ padding: '0.5rem 0', color: 'var(--text-primary)' }}>
@@ -744,17 +1057,17 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             gcScanResult.totalCount === 0 ? (
               <div style={{ padding: '0.5rem 0', color: 'var(--text-primary)' }}>
                 <p style={{ margin: 0, lineHeight: 1.5 }}>
-                  Không phát hiện ảnh mồ côi nào. Toàn bộ hình ảnh trên Cloudflare R2 đều đang được liên kết an toàn với biểu mẫu và bản ghi.
+                  No orphaned media found. All Cloudflare R2 images are actively referenced by forms and submissions.
                 </p>
                 <p style={{ margin: '0.5rem 0 0 0', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                  (Hệ thống đã tự động loại trừ các tệp mới tải lên trong vòng 2 giờ qua để bảo vệ phiên điền form).
+                  (Files uploaded within the past 2 hours are automatically preserved.)
                 </p>
               </div>
             ) : (
               <div style={{ padding: '0.5rem 0', color: 'var(--text-primary)' }}>
                 <p style={{ margin: '0 0 0.5rem 0', lineHeight: 1.5 }}>
-                  Phát hiện <strong>{gcScanResult.totalCount} ảnh mồ côi</strong> (tổng dung lượng{' '}
-                  <strong>{(gcScanResult.totalSize / (1024 * 1024)).toFixed(2)} MB</strong>) không còn liên kết với bất kỳ bản ghi hoặc biểu mẫu nào.
+                  Found <strong>{gcScanResult.totalCount} orphaned image(s)</strong> (total{' '}
+                  <strong>{(gcScanResult.totalSize / (1024 * 1024)).toFixed(2)} MB</strong>) not linked to any form or submission.
                 </p>
                 <div
                   style={{
@@ -768,15 +1081,15 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                     lineHeight: 1.4,
                   }}
                 >
-                  Vùng đệm an toàn 2 giờ: Hệ thống đã tự động giữ lại các ảnh tải lên gần đây để tránh ảnh hưởng đến người dùng đang điền form.
+                  2-hour safety buffer: recently uploaded files are automatically excluded.
                 </div>
                 <p style={{ margin: 0, fontSize: '0.85rem' }}>
-                  Bạn có muốn xóa vĩnh viễn các tệp ảnh thừa này trên Cloudflare R2 để giải phóng bộ nhớ không?
+                  Delete these orphaned images from Cloudflare R2?
                 </p>
               </div>
             )
           ) : (
-            <p>Không có thông tin quét.</p>
+            <p>No scan results.</p>
           )
         }
       />

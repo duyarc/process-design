@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { Trash2, RotateCcw, GitBranch, FileText, ClipboardList, BarChart2, X } from 'lucide-react';
+import { Trash2, RotateCcw, GitBranch, FileText, ClipboardList, BarChart2, Database, Layers, FileCode, X } from 'lucide-react';
 import type { TrashEntityType, TrashItem, TrashCounts } from '../../types';
 import ConfirmModal from './ConfirmModal';
 
@@ -14,7 +14,11 @@ const ENTITY_META: Record<TrashEntityType, { label: string; bg: string; color: s
   process: { label: 'Process', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe', Icon: GitBranch },
   form: { label: 'Form', bg: '#f0fdfa', color: '#0f766e', border: '#99f6e4', Icon: FileText },
   submission: { label: 'Submission', bg: '#fef3c7', color: '#92400e', border: '#fde68a', Icon: ClipboardList },
-  report: { label: 'Report', bg: '#f3e8ff', color: '#6b21a8', border: '#e9d5ff', Icon: BarChart2 }
+  report: { label: 'Report', bg: '#f3e8ff', color: '#6b21a8', border: '#e9d5ff', Icon: BarChart2 },
+  master_list: { label: 'Master List', bg: '#f1f5f9', color: '#334155', border: '#cbd5e1', Icon: Layers },
+  master_record: { label: 'Master Record', bg: '#f8fafc', color: '#475569', border: '#e2e8f0', Icon: Database },
+  contract_template: { label: 'Template', bg: '#eef2ff', color: '#3730a3', border: '#c7d2fe', Icon: FileCode },
+  contract_record: { label: 'Contract', bg: '#f0fdfa', color: '#0f766e', border: '#99f6e4', Icon: FileText }
 };
 
 /**
@@ -28,7 +32,7 @@ export default function SystemTrashView({
   onToast
 }: SystemTrashViewProps) {
   const [items, setItems] = useState<TrashItem[]>([]);
-  const [counts, setCounts] = useState<TrashCounts>({ total: 0, process: 0, form: 0, submission: 0, report: 0 });
+  const [counts, setCounts] = useState<TrashCounts>({ total: 0, process: 0, form: 0, submission: 0, report: 0, master_list: 0, master_record: 0, contract_template: 0, contract_record: 0 });
   const [loading, setLoading] = useState(true);
   const [activeType, setActiveType] = useState<'all' | TrashEntityType>('all');
   const [restoringKey, setRestoringKey] = useState<string | null>(null);
@@ -161,7 +165,11 @@ export default function SystemTrashView({
     { key: 'process', label: 'Processes', count: counts.process },
     { key: 'form', label: 'Forms', count: counts.form },
     { key: 'submission', label: 'Submissions', count: counts.submission, adminOnly: true },
-    { key: 'report', label: 'Reports', count: counts.report }
+    { key: 'report', label: 'Reports', count: counts.report },
+    { key: 'master_list', label: 'Master Lists', count: counts.master_list ?? 0 },
+    { key: 'master_record', label: 'Master Records', count: counts.master_record ?? 0 },
+    { key: 'contract_template', label: 'Templates', count: counts.contract_template ?? 0 },
+    { key: 'contract_record', label: 'Contracts', count: counts.contract_record ?? 0 }
   ];
 
   const getPermanentWarning = (item: TrashItem) => {
@@ -170,6 +178,9 @@ export default function SystemTrashView({
     }
     if (item.entityType === 'submission') {
       return 'Note: All attached R2 photo evidence will also be permanently deleted.';
+    }
+    if (item.entityType === 'master_list') {
+      return 'Note: Permanently deleting a Master Data list also removes all records inside it.';
     }
     return 'This action permanently deletes the data and cannot be undone.';
   };

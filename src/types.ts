@@ -324,6 +324,7 @@ export interface Submission {
   deletedBy?: string | null;
 }
 
+
 /**
  * Formats a clean version string for display.
  * @param version - clean semver string, e.g. "v0.1"
@@ -560,7 +561,8 @@ export interface ReportTemplateISO {
   deletedBy?: string | null;
 }
 
-export type TrashEntityType = 'process' | 'form' | 'submission' | 'report';
+
+export type TrashEntityType = 'process' | 'form' | 'submission' | 'report' | 'master_list' | 'master_record' | 'contract_template' | 'contract_record';
 
 export interface TrashItem {
   entityType: TrashEntityType;
@@ -579,6 +581,8 @@ export interface TrashItem {
     linkedFormId?: string;
     mediaCount?: number;
     processId?: string;
+    listId?: string;
+    listName?: string;
   };
 }
 
@@ -588,6 +592,10 @@ export interface TrashCounts {
   form: number;
   submission: number;
   report: number;
+  master_list?: number;
+  master_record?: number;
+  contract_template?: number;
+  contract_record?: number;
 }
 
 export interface FieldEvaluationResult {
@@ -621,4 +629,236 @@ export interface ReportDataModel {
   overallCombinedScore?: number;
   evaluations: Record<string, FieldEvaluationResult>;
 }
+
+// ─────────────────────────────────────────────────────────────
+// MASTER DATA MODULE TYPES
+// ─────────────────────────────────────────────────────────────
+export type MasterFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'currency'
+  | 'date'
+  | 'phone'
+  | 'email'
+  | 'select'
+  | 'relation';
+
+export interface MasterFieldDef {
+  id: string;
+  key: string;
+  label: string;
+  type: MasterFieldType;
+  required?: boolean;
+  isTitleField?: boolean;
+  showInTable?: boolean;
+  options?: string[];
+  targetListCode?: string;
+  placeholder?: string;
+}
+
+export interface MasterList {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  fields: MasterFieldDef[];
+  sortOrder?: number;
+  recordCount?: number;
+  createdBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+}
+
+
+export interface MasterRecord {
+  id: string;
+  listId: string;
+  title: string;
+  data: Record<string, string>;
+  createdBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// CONTRACTS & AUTO-NUMBERING MODULE TYPES
+// ─────────────────────────────────────────────────────────────
+export type NumberingResetCycle = 'yearly' | 'monthly' | 'never';
+
+export interface NumberingRule {
+  pattern: string;
+  resetCycle: NumberingResetCycle;
+  nextSeq?: number;
+}
+
+export type MergeFieldSource = 'master' | 'field' | 'auto_number' | 'auto_date' | 'formula' | 'currency_words';
+
+export type TextTransformMode = 'normal' | 'uppercase' | 'title';
+
+export type DateDisplayFormat = 'dd/mm/yyyy' | 'vn_short' | 'vn_long' | 'en_long';
+
+export interface ContractMasterSlot {
+  id: string;
+  label: string;
+  listCode: string;
+  defaultRecordId?: string | null;
+}
+
+export type ContractManualFieldType = 'text' | 'textarea' | 'number' | 'currency' | 'date' | 'select';
+
+export interface ContractFieldDef {
+  id: string;
+  key: string;
+  label: string;
+  type: ContractManualFieldType;
+  required?: boolean;
+  defaultValue?: string;
+  defaultToday?: boolean;
+  options?: string[];
+}
+
+export interface ContractAutoFieldDef {
+  id: string;
+  key: string;
+  label: string;
+  kind: 'auto_number' | 'auto_date' | 'formula' | 'currency_words';
+  expression?: string;
+  sourceKey?: string;
+}
+
+export interface ContractPageSetup {
+  marginTopMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  marginRightMm: number;
+  fontFamily: 'serif' | 'sans';
+  fontSizePt: number;
+  defaultFontName?: string;
+  lineHeight?: number;
+  footerText?: string;
+}
+
+export interface ContractTemplateRevision {
+  version: string;
+  date: string;
+  author: string;
+  change: string;
+  contentJson?: Record<string, any>;
+}
+
+export interface ContractTemplateVersionSummary {
+  templateId: string;
+  version: string;
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+  name: string;
+  effectiveDate?: string | null;
+  change?: string;
+  author?: string | null;
+  createdBy?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ContractFamilyMember {
+  templateId: string;
+  version: string;
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+  name: string;
+  parentTemplateId?: string | null;
+  sortOrder: number;
+}
+
+export interface ContractTemplate {
+  templateId: string;
+  version: string;
+  status: 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+  name: string;
+  description?: string;
+  parentTemplateId?: string | null;
+  sortOrder?: number;
+  sourceDocxKey?: string | null;
+  sourceDocxName?: string | null;
+  contentJson: Record<string, any>;
+  pageSetup: ContractPageSetup;
+  numberingRule: NumberingRule;
+  masterSlots: ContractMasterSlot[];
+  fields: ContractFieldDef[];
+  autoFields: ContractAutoFieldDef[];
+  revisionHistory: ContractTemplateRevision[];
+  effectiveDate?: string | null;
+  createdBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+}
+
+export type ContractRecordStatus = 'DRAFT' | 'ISSUED' | 'VOID';
+
+export interface ContractRecordSnapshotSlot {
+  listCode: string;
+  label: string;
+  recordId: string;
+  title: string;
+  data: Record<string, string>;
+}
+
+export interface ContractRecordSnapshot {
+  templateName: string;
+  templateVersion: string;
+  sourceDocxKey: string | null;
+  sourceDocxName: string | null;
+  contentJson: Record<string, any>;
+  pageSetup: ContractPageSetup;
+  masterSlotRecords: Record<string, ContractRecordSnapshotSlot>;
+  fieldValues: Record<string, string>;
+  resolvedChipValues: Record<string, string>;
+  parentDocumentNumber?: string;
+  parentDocumentDate?: string;
+  issuedAt: string;
+  issuedBy: string | null;
+}
+
+export interface ContractRecordFamilyMember {
+  id: string;
+  documentNumber: string;
+  title: string;
+  templateId: string;
+  status: ContractRecordStatus;
+  parentRecordId?: string | null;
+  documentDate?: string;
+}
+
+export interface ContractRecord {
+  id: string;
+  documentNumber: string;
+  title: string;
+  templateId: string;
+  templateVersion: string;
+  parentRecordId?: string | null;
+  parentDocumentNumber?: string;
+  parentDocumentDate?: string;
+  status: ContractRecordStatus;
+  counterpartyName?: string;
+  documentDate: string;
+  slotSelections: Record<string, string>;
+  fieldValues: Record<string, string>;
+  manualDocumentNumber?: boolean;
+  snapshot?: ContractRecordSnapshot | null;
+  voidReason?: string | null;
+  voidedAt?: string | null;
+  voidedBy?: string | null;
+  createdBy?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+}
+
+
 

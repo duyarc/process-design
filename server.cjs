@@ -9,6 +9,8 @@ const csvParser = require('csv-parser');
 const { Pool } = require('pg');
 const { OAuth2Client } = require('google-auth-library');
 const jwt = require('jsonwebtoken');
+const { createMasterDataModule } = require('./server/routes/masterData.cjs');
+const { createContractsModule } = require('./server/routes/contracts.cjs');
 
 
 const app = express();
@@ -24,6 +26,255 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Gzip compression for all responses (reduces JSON payload transfer by 60-80%)
 const compression = require('compression');
 app.use(compression());
+
+const DEMO_MODULE_SCOPES = {
+  contracts: {
+    label: 'Contracts',
+    roles: ['supervisor', 'operator'],
+    permissions: ['design_contracts', 'create_contract', 'issue_contract', 'view_contracts'],
+    apiPrefixes: ['/api/contracts', '/api/master-data'],
+    homePath: '/contracts'
+  }
+};
+const DEMO_SETTINGS_FILE = path.join(__dirname, 'data', 'demo_settings.json');
+let demoSettingsSchemaPromise = null;
+
+function generateDemoLinkToken() {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+function buildSeededDemoRows() {
+  const rows = [];
+  for (const [moduleKey, scope] of Object.entries(DEMO_MODULE_SCOPES)) {
+    for (const roleId of scope.roles) {
+      rows.push({
+        module_key: moduleKey,
+        role_id: roleId,
+        enabled: false,
+        token: generateDemoLinkToken(),
+        epoch: 1,
+        updated_at: new Date().toISOString()
+      });
+    }
+  }
+  return rows;
+}
+
+function mapDemoSettingRow(row) {
+  return {
+    moduleKey: row.module_key,
+    roleId: row.role_id,
+    enabled: Boolean(row.enabled),
+    token: String(row.token || ''),
+    epoch: Number(row.epoch) || 1,
+    updatedAt: row.updated_at || null
+  };
+}
+
+function readOfflineDemoSettings() {
+  const dir = path.dirname(DEMO_SETTINGS_FILE);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  let existing = [];
+  if (fs.existsSync(DEMO_SETTINGS_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(DEMO_SETTINGS_FILE, 'utf8') || '[]');
+      if (Array.isArray(parsed)) existing = parsed;
+    } catch {
+      existing = [];
+    }
+  }
+  let changed = false;
+  for (const seed of buildSeededDemoRows()) {
+    if (!existing.some(r => r.module_key === seed.module_key && r.role_id === seed.role_id)) {
+      existing.push(seed);
+      changed = true;
+    }
+  }
+  if (changed || !fs.existsSync(DEMO_SETTINGS_FILE)) {
+    fs.writeFileSync(DEMO_SETTINGS_FILE, JSON.stringify(existing, null, 2), 'utf8');
+  }
+  return existing;
+}
+
+function writeOfflineDemoSettings(rows) {
+  const dir = path.dirname(DEMO_SETTINGS_FILE);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(DEMO_SETTINGS_FILE, JSON.stringify(rows, null, 2), 'utf8');
+}
+
+async function ensureDemoSettingsSchema() {
+  if (!dbPool) {
+    readOfflineDemoSettings();
+    return;
+  }
+  if (!demoSettingsSchemaPromise) {
+    demoSettingsSchemaPromise = (async () => {
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS demo_access_settings (
+          module_key TEXT NOT NULL,
+          role_id TEXT NOT NULL,
+          enabled BOOLEAN NOT NULL DEFAULT FALSE,
+          token TEXT NOT NULL,
+          epoch INTEGER NOT NULL DEFAULT 1,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (module_key, role_id)
+        );
+        ALTER TABLE demo_access_settings ENABLE ROW LEVEL SECURITY;
+      `);
+      for (const seed of buildSeededDemoRows()) {
+        await dbPool.query(
+          `INSERT INTO demo_access_settings (module_key, role_id, enabled, token, epoch)
+           VALUES ($1, $2, FALSE, $3, 1)
+           ON CONFLICT (module_key, role_id) DO NOTHING`,
+          [seed.module_key, seed.role_id, seed.token]
+        );
+      }
+    })().catch((err) => {
+      demoSettingsSchemaPromise = null;
+      console.error('ensureDemoSettingsSchema warning:', err.message);
+    });
+  }
+  await demoSettingsSchemaPromise;
+}
+
+async function getAllDemoSettings() {
+  await ensureDemoSettingsSchema();
+  if (dbPool) {
+    const res = await dbPool.query(
+      'SELECT module_key, role_id, enabled, token, epoch, updated_at FROM demo_access_settings ORDER BY module_key ASC, role_id ASC'
+    );
+    return res.rows.map(mapDemoSettingRow);
+  }
+  return readOfflineDemoSettings().map(mapDemoSettingRow);
+}
+
+async function getDemoSettingRow(moduleKey, roleId) {
+  await ensureDemoSettingsSchema();
+  if (dbPool) {
+    const res = await dbPool.query(
+      'SELECT module_key, role_id, enabled, token, epoch, updated_at FROM demo_access_settings WHERE module_key = $1 AND role_id = $2',
+      [moduleKey, roleId]
+    );
+    return res.rows[0] ? mapDemoSettingRow(res.rows[0]) : null;
+  }
+  const found = readOfflineDemoSettings().find(r => r.module_key === moduleKey && r.role_id === roleId);
+  return found ? mapDemoSettingRow(found) : null;
+}
+
+async function getDemoSettingByToken(token) {
+  await ensureDemoSettingsSchema();
+  if (dbPool) {
+    const res = await dbPool.query(
+      'SELECT module_key, role_id, enabled, token, epoch, updated_at FROM demo_access_settings WHERE token = $1 LIMIT 1',
+      [token]
+    );
+    return res.rows[0] ? mapDemoSettingRow(res.rows[0]) : null;
+  }
+  const found = readOfflineDemoSettings().find(r => r.token === token);
+  return found ? mapDemoSettingRow(found) : null;
+}
+
+async function updateDemoSetting(moduleKey, roleId, enabled) {
+  await ensureDemoSettingsSchema();
+  const nextEnabled = Boolean(enabled);
+  if (dbPool) {
+    const res = await dbPool.query(
+      `UPDATE demo_access_settings
+         SET enabled = $3,
+             epoch = CASE WHEN $3 THEN epoch ELSE epoch + 1 END,
+             updated_at = CURRENT_TIMESTAMP
+       WHERE module_key = $1 AND role_id = $2
+       RETURNING module_key, role_id, enabled, token, epoch, updated_at`,
+      [moduleKey, roleId, nextEnabled]
+    );
+    return res.rows[0] ? mapDemoSettingRow(res.rows[0]) : null;
+  }
+  const rows = readOfflineDemoSettings();
+  const target = rows.find(r => r.module_key === moduleKey && r.role_id === roleId);
+  if (!target) return null;
+  target.enabled = nextEnabled;
+  if (!nextEnabled) target.epoch = (Number(target.epoch) || 1) + 1;
+  target.updated_at = new Date().toISOString();
+  writeOfflineDemoSettings(rows);
+  return mapDemoSettingRow(target);
+}
+
+async function rotateDemoSetting(moduleKey, roleId) {
+  await ensureDemoSettingsSchema();
+  const nextToken = generateDemoLinkToken();
+  if (dbPool) {
+    const res = await dbPool.query(
+      `UPDATE demo_access_settings
+         SET token = $3,
+             epoch = epoch + 1,
+             updated_at = CURRENT_TIMESTAMP
+       WHERE module_key = $1 AND role_id = $2
+       RETURNING module_key, role_id, enabled, token, epoch, updated_at`,
+      [moduleKey, roleId, nextToken]
+    );
+    return res.rows[0] ? mapDemoSettingRow(res.rows[0]) : null;
+  }
+  const rows = readOfflineDemoSettings();
+  const target = rows.find(r => r.module_key === moduleKey && r.role_id === roleId);
+  if (!target) return null;
+  target.token = nextToken;
+  target.epoch = (Number(target.epoch) || 1) + 1;
+  target.updated_at = new Date().toISOString();
+  writeOfflineDemoSettings(rows);
+  return mapDemoSettingRow(target);
+}
+
+async function enforceDemoAccessFirewall(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return next();
+    const rawToken = authHeader.split(' ')[1];
+    if (!rawToken) return next();
+    const rawDecoded = jwt.decode(rawToken);
+    if (!rawDecoded || typeof rawDecoded !== 'object' || !rawDecoded.is_demo) return next();
+
+    const apiPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '') || '/';
+    if (req.method === 'POST' && apiPath === '/api/auth/demo-session') {
+      return next();
+    }
+
+    if (process.env.DISABLE_ALL_DEMO === 'true') {
+      return res.status(401).json({ error: 'Demo session expired or disabled' });
+    }
+
+    let verified;
+    try {
+      verified = jwt.verify(rawToken, JWT_SECRET);
+    } catch {
+      return res.status(401).json({ error: 'Demo session expired or disabled' });
+    }
+
+    const scope = DEMO_MODULE_SCOPES[verified.demo_module];
+    if (!scope || !scope.roles.includes(verified.role_id)) {
+      return res.status(401).json({ error: 'Invalid demo scope' });
+    }
+
+    const setting = await getDemoSettingRow(verified.demo_module, verified.role_id);
+    if (!setting || !setting.enabled || Number(setting.epoch) !== Number(verified.demo_epoch)) {
+      return res.status(401).json({ error: 'Demo link has been disabled or rotated' });
+    }
+
+    const isAllowed =
+      (req.method === 'GET' && apiPath === '/api/role-permissions') ||
+      scope.apiPrefixes.some(prefix => apiPath === prefix || apiPath.startsWith(`${prefix}/`));
+
+    if (!isAllowed) {
+      return res.status(403).json({ error: 'Demo access is restricted to this module' });
+    }
+
+    return next();
+  } catch (err) {
+    console.error('Demo firewall error:', err);
+    return res.status(500).json({ error: 'Demo authorization error' });
+  }
+}
+
+app.use('/api', enforceDemoAccessFirewall);
 
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -58,6 +309,165 @@ if (DATABASE_URL) {
 } else {
   console.log('No DATABASE_URL found. Operating in local CSV file-based mode.');
 }
+
+const DEFAULT_ROLE_PERMISSIONS_MAP = {
+  admin: [
+    'view_document', 'design_document', 'version_document',
+    'fill_form', 'view_records', 'verify_records',
+    'view_contracts', 'create_contract', 'issue_contract', 'design_contracts',
+    'manage_users'
+  ],
+  supervisor: [
+    'view_document', 'design_document', 'version_document',
+    'fill_form', 'view_records', 'verify_records',
+    'view_contracts', 'create_contract', 'issue_contract', 'design_contracts',
+    'manage_users'
+  ],
+  operator: [
+    'view_document',
+    'fill_form', 'view_records',
+    'view_contracts', 'create_contract', 'issue_contract'
+  ]
+};
+
+const VALID_ROLE_IDS = ['admin', 'supervisor', 'operator'];
+const ROLE_PERMISSIONS_FILE = path.join(__dirname, 'data', 'role_permissions.json');
+let rolePermissionsSchemaPromise = null;
+let rolePermissionsCache = null;
+
+async function ensureRolePermissionsSchema() {
+  if (!dbPool) {
+    const dir = path.dirname(ROLE_PERMISSIONS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(ROLE_PERMISSIONS_FILE)) {
+      fs.writeFileSync(ROLE_PERMISSIONS_FILE, JSON.stringify(DEFAULT_ROLE_PERMISSIONS_MAP, null, 2), 'utf8');
+    }
+    return;
+  }
+  if (!rolePermissionsSchemaPromise) {
+    rolePermissionsSchemaPromise = (async () => {
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS role_permissions (
+          role_id TEXT PRIMARY KEY,
+          permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        ALTER TABLE role_permissions ENABLE ROW LEVEL SECURITY;
+      `);
+      const existing = await dbPool.query('SELECT role_id FROM role_permissions');
+      const existingSet = new Set(existing.rows.map(r => r.role_id));
+      for (const roleId of VALID_ROLE_IDS) {
+        if (!existingSet.has(roleId)) {
+          await dbPool.query(
+            `INSERT INTO role_permissions (role_id, permissions)
+             VALUES ($1, $2::jsonb)
+             ON CONFLICT (role_id) DO NOTHING`,
+            [roleId, JSON.stringify(DEFAULT_ROLE_PERMISSIONS_MAP[roleId])]
+          );
+        }
+      }
+    })().catch((err) => {
+      rolePermissionsSchemaPromise = null;
+      console.error('ensureRolePermissionsSchema warning:', err.message);
+    });
+  }
+  await rolePermissionsSchemaPromise;
+}
+
+async function getRolePermissionsMap() {
+  if (rolePermissionsCache) return rolePermissionsCache;
+  await ensureRolePermissionsSchema();
+  const result = {
+    admin: [...DEFAULT_ROLE_PERMISSIONS_MAP.admin],
+    supervisor: [...DEFAULT_ROLE_PERMISSIONS_MAP.supervisor],
+    operator: [...DEFAULT_ROLE_PERMISSIONS_MAP.operator]
+  };
+  if (dbPool) {
+    const res = await dbPool.query('SELECT role_id, permissions FROM role_permissions');
+    for (const row of res.rows) {
+      if (VALID_ROLE_IDS.includes(row.role_id) && Array.isArray(row.permissions)) {
+        result[row.role_id] = row.permissions.map(String);
+      }
+    }
+  } else {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ROLE_PERMISSIONS_FILE, 'utf8') || '{}');
+      for (const roleId of VALID_ROLE_IDS) {
+        if (Array.isArray(parsed[roleId])) {
+          result[roleId] = parsed[roleId].map(String);
+        }
+      }
+    } catch {
+      // Keep defaults
+    }
+  }
+  rolePermissionsCache = result;
+  return result;
+}
+
+function decodeAuthToken(req) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const jwtToken = authHeader.split(' ')[1];
+  if (!jwtToken) return null;
+  const preDecoded = jwt.decode(jwtToken);
+  if (preDecoded && typeof preDecoded === 'object' && preDecoded.is_demo) {
+    try {
+      return jwt.verify(jwtToken, JWT_SECRET);
+    } catch (_) {
+      return null;
+    }
+  }
+  try {
+    return jwt.verify(jwtToken, JWT_SECRET, { ignoreExpiration: true });
+  } catch (_) {
+    try {
+      return jwt.verify(jwtToken, 'process_optimization_secure_jwt_secret_key_2026', { ignoreExpiration: true });
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+function requirePermission(allowedKeys) {
+  const required = Array.isArray(allowedKeys) ? allowedKeys : [allowedKeys];
+  return async (req, res, next) => {
+    try {
+      const decoded = decodeAuthToken(req);
+      if (!decoded || !decoded.id) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      const roleId = VALID_ROLE_IDS.includes(decoded.role_id) ? decoded.role_id : 'operator';
+      const matrix = await getRolePermissionsMap();
+      let permSet = new Set(matrix[roleId] || []);
+      if (decoded.is_demo) {
+        const scope = DEMO_MODULE_SCOPES[decoded.demo_module];
+        if (!scope || !scope.roles.includes(roleId)) {
+          return res.status(403).json({ error: 'Insufficient permissions for this action' });
+        }
+        const allowedForModule = new Set(scope.permissions);
+        permSet = new Set([...permSet].filter(k => allowedForModule.has(k)));
+      }
+      req.authUser = decoded;
+      req.userPermissions = permSet;
+      req.userHasPermission = (k) => permSet.has(k);
+
+      if (!required.some(k => permSet.has(k))) {
+        return res.status(403).json({ error: 'Insufficient permissions for this action' });
+      }
+      return next();
+    } catch (err) {
+      console.error('Permission check failed:', err);
+      return res.status(500).json({ error: 'Permission check failed' });
+    }
+  };
+}
+
+const masterDataModule = createMasterDataModule({
+  dbPool,
+  dataDir: path.join(__dirname, 'data'),
+  requirePermission
+});
 
 // Lazy idempotent migration for soft-delete columns (essential on Vercel where initDatabase is skipped)
 let trashColumnsPromise = null;
@@ -104,6 +514,17 @@ if (R2_ACCESS_KEY_ID && R2_SECRET_ACCESS_KEY && R2_ENDPOINT && R2_BUCKET_NAME) {
 } else {
   console.log('Cloudflare R2 credentials missing. File upload endpoints will be disabled.');
 }
+
+const contractsModule = createContractsModule({
+  dbPool,
+  dataDir: path.join(__dirname, 'data'),
+  r2Client,
+  r2BucketName: R2_BUCKET_NAME,
+  getSignedUrl,
+  PutObjectCommand,
+  GetObjectCommand,
+  requirePermission
+});
 
 
 const INITIALIZE_SCHEMA_QUERY = `
@@ -471,6 +892,9 @@ async function initDatabase() {
         console.log('Forms seeded.');
       }
     }
+
+    await masterDataModule.ensureMasterDataSchema();
+    await contractsModule.ensureContractsSchema();
 
     // Database Keep-Alive: Ping every 1 hour (Skip in Vercel Serverless)
     if (!process.env.VERCEL) {
@@ -2492,9 +2916,10 @@ async function findOrphanedMedia() {
       }
     }
 
-    // 3b. Forms (layout_blocks)
-    const formsRes = await dbPool.query(`SELECT layout_blocks FROM forms`);
+    // 3b. Forms (layout_blocks & pdf_key)
+    const formsRes = await dbPool.query(`SELECT layout_blocks, pdf_key FROM forms`);
     for (const row of formsRes.rows) {
+      if (row.pdf_key) activeKeys.add(row.pdf_key);
       const lbStr = typeof row.layout_blocks === 'string' ? row.layout_blocks : JSON.stringify(row.layout_blocks || []);
       const matches = lbStr.match(/uploads\/[^\s"',\\]+/g);
       if (matches) {
@@ -2502,10 +2927,28 @@ async function findOrphanedMedia() {
       }
     }
 
-    // 3c. Process forms (pdf_key)
-    const pfRes = await dbPool.query(`SELECT pdf_key FROM process_forms WHERE pdf_key IS NOT NULL`);
-    for (const row of pfRes.rows) {
-      if (row.pdf_key) activeKeys.add(row.pdf_key);
+    // 3d. Contract templates (source_docx_key)
+    try {
+      const ctRes = await dbPool.query(`SELECT source_docx_key FROM contract_templates WHERE source_docx_key IS NOT NULL`);
+      for (const row of ctRes.rows) {
+        if (row.source_docx_key) activeKeys.add(row.source_docx_key);
+      }
+    } catch {
+      /* contract_templates table may not exist yet */
+    }
+
+    // 3e. Contract records (snapshot)
+    try {
+      const crRes = await dbPool.query(`SELECT snapshot FROM contract_records WHERE snapshot IS NOT NULL`);
+      for (const row of crRes.rows) {
+        const snapStr = typeof row.snapshot === 'string' ? row.snapshot : JSON.stringify(row.snapshot || {});
+        const matches = snapStr.match(/uploads\/[^\s"',\\]+/g);
+        if (matches) {
+          for (const m of matches) activeKeys.add(m);
+        }
+      }
+    } catch {
+      /* contract_records table may not exist yet */
     }
   }
 
@@ -4138,7 +4581,7 @@ function countSubmissionMedia(mediaUrlsRaw) {
 
 async function fetchGroupedTrashData(typeFilter = 'all') {
   const items = [];
-  const counts = { total: 0, process: 0, form: 0, submission: 0, report: 0 };
+  const counts = { total: 0, process: 0, form: 0, submission: 0, report: 0, master_list: 0, master_record: 0, contract_template: 0 };
 
   if (dbPool) {
     await ensureTrashColumns();
@@ -4325,6 +4768,20 @@ async function fetchGroupedTrashData(typeFilter = 'all') {
     if (typeFilter === 'all' || typeFilter === 'report') items.push(...repItems);
   }
 
+  const mdTrash = await masterDataModule.getMasterDataTrashItems();
+  counts.master_list = mdTrash.listItems.length;
+  counts.master_record = mdTrash.recordItems.length;
+  counts.total += counts.master_list + counts.master_record;
+  if (typeFilter === 'all' || typeFilter === 'master_list') items.push(...mdTrash.listItems);
+  if (typeFilter === 'all' || typeFilter === 'master_record') items.push(...mdTrash.recordItems);
+
+  const ctTrash = await contractsModule.getContractsTrashItems();
+  counts.contract_template = ctTrash.templateItems.length;
+  counts.contract_record = ctTrash.recordItems.length;
+  counts.total += counts.contract_template + counts.contract_record;
+  if (typeFilter === 'all' || typeFilter === 'contract_template') items.push(...ctTrash.templateItems);
+  if (typeFilter === 'all' || typeFilter === 'contract_record') items.push(...ctTrash.recordItems);
+
   items.sort((a, b) => new Date(b.deletedAt).getTime() - new Date(a.deletedAt).getTime());
   return { items, counts };
 }
@@ -4363,7 +4820,11 @@ app.post('/api/trash/restore', async (req, res) => {
     }
 
     let restoredCount = 0;
-    if (dbPool) {
+    if (entityType === 'master_list' || entityType === 'master_record') {
+      restoredCount = await masterDataModule.restoreMasterDataTrashItem(entityType, id);
+    } else if (entityType === 'contract_template' || entityType === 'contract_record') {
+      restoredCount = await contractsModule.restoreContractsTrashItem(entityType, id, version);
+    } else if (dbPool) {
       await ensureTrashColumns();
       if (entityType === 'process') {
         const r = await dbPool.query('UPDATE processes SET deleted_at = NULL, deleted_by = NULL WHERE id = $1 AND deleted_at IS NOT NULL', [id]);
@@ -4431,7 +4892,11 @@ app.delete('/api/trash/permanent', async (req, res) => {
     }
 
     let deletedCount = 0;
-    if (dbPool) {
+    if (entityType === 'master_list' || entityType === 'master_record') {
+      deletedCount = await masterDataModule.permanentDeleteMasterDataTrashItem(entityType, id);
+    } else if (entityType === 'contract_template' || entityType === 'contract_record') {
+      deletedCount = await contractsModule.permanentDeleteContractsTrashItem(entityType, id, version);
+    } else if (dbPool) {
       await ensureTrashColumns();
       if (entityType === 'process') {
         const sel = await dbPool.query('SELECT "workflowFormsData" FROM processes WHERE id = $1 AND deleted_at IS NOT NULL', [id]);
@@ -4551,6 +5016,13 @@ app.delete('/api/trash/empty', async (req, res) => {
       }
     }
 
+    if (typeFilter === 'all' || typeFilter === 'master_list' || typeFilter === 'master_record') {
+      deletedCount += await masterDataModule.emptyMasterDataTrash(typeFilter);
+    }
+    if (typeFilter === 'all' || typeFilter === 'contract_template' || typeFilter === 'contract_record') {
+      deletedCount += await contractsModule.emptyContractsTrash(typeFilter);
+    }
+
     res.json({ success: true, type: typeFilter, deletedCount });
   } catch (err) {
     console.error('Error emptying trash:', err);
@@ -4571,6 +5043,171 @@ app.get('/api/cron-ping', async (req, res) => {
     res.status(500).json({ error: 'Failed to ping database.' });
   }
 });
+
+// Role Permissions Matrix API
+app.get('/api/role-permissions', async (_req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const matrix = await getRolePermissionsMap();
+    res.json(matrix);
+  } catch (err) {
+    console.error('Error loading role permissions:', err);
+    res.status(500).json({ error: 'Failed to load role permissions' });
+  }
+});
+
+app.put('/api/role-permissions', async (req, res) => {
+  try {
+    const decoded = decodeAuthToken(req);
+    if (!decoded || !decoded.id) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (decoded.role_id !== 'admin') {
+      return res.status(403).json({ error: 'Only Admin can modify role permissions' });
+    }
+    await ensureRolePermissionsSchema();
+    const payload = req.body || {};
+    const nextMatrix = {};
+    for (const roleId of VALID_ROLE_IDS) {
+      nextMatrix[roleId] = Array.isArray(payload[roleId])
+        ? [...new Set(payload[roleId].map(String))]
+        : [...DEFAULT_ROLE_PERMISSIONS_MAP[roleId]];
+    }
+    if (dbPool) {
+      for (const roleId of VALID_ROLE_IDS) {
+        await dbPool.query(
+          `INSERT INTO role_permissions (role_id, permissions, updated_at)
+           VALUES ($1, $2::jsonb, CURRENT_TIMESTAMP)
+           ON CONFLICT (role_id) DO UPDATE SET
+             permissions = EXCLUDED.permissions,
+             updated_at = CURRENT_TIMESTAMP`,
+          [roleId, JSON.stringify(nextMatrix[roleId])]
+        );
+      }
+    } else {
+      fs.writeFileSync(ROLE_PERMISSIONS_FILE, JSON.stringify(nextMatrix, null, 2), 'utf8');
+    }
+    rolePermissionsCache = nextMatrix;
+    res.json(nextMatrix);
+  } catch (err) {
+    console.error('Error saving role permissions:', err);
+    res.status(500).json({ error: 'Failed to save role permissions' });
+  }
+});
+
+// Public Demo Session Exchange (fails closed unless enabled in DB)
+app.post('/api/auth/demo-session', async (req, res) => {
+  try {
+    if (process.env.DISABLE_ALL_DEMO === 'true') {
+      return res.status(404).json({ error: 'Demo access is disabled' });
+    }
+    const linkToken = String(req.body?.token || '').trim();
+    if (!linkToken) {
+      return res.status(404).json({ error: 'Demo link not found' });
+    }
+    const row = await getDemoSettingByToken(linkToken);
+    if (!row || !row.enabled) {
+      return res.status(404).json({ error: 'Demo link unavailable' });
+    }
+    const scope = DEMO_MODULE_SCOPES[row.moduleKey];
+    if (!scope || !scope.roles.includes(row.roleId)) {
+      return res.status(404).json({ error: 'Demo scope not found' });
+    }
+
+    const signedToken = jwt.sign(
+      {
+        id: `demo_${row.moduleKey}_${row.roleId}`,
+        role_id: row.roleId,
+        is_demo: true,
+        demo_module: row.moduleKey,
+        demo_epoch: row.epoch
+      },
+      JWT_SECRET,
+      { expiresIn: '2h' }
+    );
+
+    const roleLabel = row.roleId === 'supervisor' ? 'Manager' : 'Operator';
+    return res.json({
+      token: signedToken,
+      moduleKey: row.moduleKey,
+      homePath: scope.homePath,
+      user: {
+        id: `demo_${row.moduleKey}_${row.roleId}`,
+        username: `demo_${row.roleId}`,
+        full_name: `Demo · ${roleLabel}`,
+        title: scope.label,
+        role_id: row.roleId,
+        status: 'active'
+      }
+    });
+  } catch (err) {
+    console.error('Error starting demo session:', err);
+    return res.status(500).json({ error: 'Failed to start demo session' });
+  }
+});
+
+// Admin Demo Link Management API
+app.get('/api/admin/demo-links', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const decoded = decodeAuthToken(req);
+    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
+    if (decoded.role_id !== 'admin' || decoded.is_demo) {
+      return res.status(403).json({ error: 'Only Admin can manage demo links' });
+    }
+    const rows = await getAllDemoSettings();
+    res.json(rows);
+  } catch (err) {
+    console.error('Error loading demo links:', err);
+    res.status(500).json({ error: 'Failed to load demo links' });
+  }
+});
+
+app.put('/api/admin/demo-links', async (req, res) => {
+  try {
+    const decoded = decodeAuthToken(req);
+    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
+    if (decoded.role_id !== 'admin' || decoded.is_demo) {
+      return res.status(403).json({ error: 'Only Admin can manage demo links' });
+    }
+    const { moduleKey, roleId, enabled } = req.body || {};
+    const scope = DEMO_MODULE_SCOPES[moduleKey];
+    if (!scope || !scope.roles.includes(roleId)) {
+      return res.status(400).json({ error: 'Invalid demo module or role' });
+    }
+    const updated = await updateDemoSetting(moduleKey, roleId, enabled);
+    if (!updated) return res.status(404).json({ error: 'Demo setting not found' });
+    res.json(updated);
+  } catch (err) {
+    console.error('Error updating demo link:', err);
+    res.status(500).json({ error: 'Failed to update demo link' });
+  }
+});
+
+app.post('/api/admin/demo-links/rotate', async (req, res) => {
+  try {
+    const decoded = decodeAuthToken(req);
+    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
+    if (decoded.role_id !== 'admin' || decoded.is_demo) {
+      return res.status(403).json({ error: 'Only Admin can rotate demo links' });
+    }
+    const { moduleKey, roleId } = req.body || {};
+    const scope = DEMO_MODULE_SCOPES[moduleKey];
+    if (!scope || !scope.roles.includes(roleId)) {
+      return res.status(400).json({ error: 'Invalid demo module or role' });
+    }
+    const rotated = await rotateDemoSetting(moduleKey, roleId);
+    if (!rotated) return res.status(404).json({ error: 'Demo setting not found' });
+    res.json(rotated);
+  } catch (err) {
+    console.error('Error rotating demo link:', err);
+    res.status(500).json({ error: 'Failed to rotate demo link' });
+  }
+});
+
+// Master Data & Contracts API routers
+app.use('/api/master-data', masterDataModule.router);
+app.use('/api/contracts', contractsModule.router);
 
 // Serve static assets from Vite's build directory in production
 app.use(express.static(path.join(__dirname, 'dist')));

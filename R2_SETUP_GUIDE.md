@@ -17,8 +17,10 @@ A complete blueprint to integrate secure PDF/file uploads & downloads using **Cl
    [
      {
        "AllowedOrigins": [
-         "https://my-app.onrender.com",
+         "https://process.wolver.vn",
+         "https://design.wolver.vn",
          "http://localhost:3000",
+         "http://127.0.0.1:3000",
          "http://localhost:5173"
        ],
        "AllowedMethods": ["PUT", "GET", "HEAD", "POST", "DELETE"],

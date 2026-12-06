@@ -75,12 +75,11 @@
   }
 
   /* Setup A4 Paper Page Margins.
-     RÀNG BUỘC: PrintBlankForm.tsx và PrintFilledForm.tsx khai lại @page thành
-     A4 portrait qua <style> nội tuyến và thắng rule này chỉ nhờ thứ tự DOM
-     (cùng specificity). @page không nhận selector nên không scope được theo
-     `.print-doc` — đừng chuyển khối này xuống sau trong tệp. */
+     RÀNG BUỘC: ProcessReader.tsx tự khai lại @page thành A4 landscape trong
+     <style> nội tuyến để in lưu đồ quy trình; các biểu mẫu (PrintBlankForm,
+     PrintFilledForm) và hợp đồng (ContractFiller) mặc định A4 portrait. */
   @page {
-    size: A4 landscape;
+    size: A4 portrait;
     margin: 10mm;
   }
 
@@ -105,7 +104,7 @@
   }
 
   /* Tables layout for paper */
-  table {
+  table:not(.contract-print-canvas *) {
     width: 100% !important;
     border-collapse: collapse !important;
     table-layout: fixed !important;
@@ -122,10 +121,10 @@
   }
 
   /* Bảng chung của ứng dụng (ProcessReader, Dashboard...).
-     Loại trừ `.print-doc` — bản in biểu mẫu tự quản kích thước ô qua inline
-     style; nếu không loại trừ, `!important` ở đây thắng style attribute và
-     mọi padding/border/font-size đã thiết kế đều bị bỏ. Xem DESIGN_UI_UX.md §4. */
-  th:not(.print-doc *), td:not(.print-doc *) {
+     Loại trừ `.print-doc` và `.contract-print-canvas` — bản in biểu mẫu và
+     hợp đồng Word-fidelity tự quản viền/padding qua CSS riêng. Xem DESIGN_UI_UX.md §4. */
+  th:not(.print-doc *):not(.contract-print-canvas *),
+  td:not(.print-doc *):not(.contract-print-canvas *) {
     border: 1px solid #111111 !important;
     padding: 6px 8px !important;
     color: #000000 !important;
@@ -133,7 +132,7 @@
     background: transparent !important;
   }
 
-  th:not(.print-doc *) {
+  th:not(.print-doc *):not(.contract-print-canvas *) {
     font-weight: bold !important;
     background-color: #f0f0f0 !important;
     -webkit-print-color-adjust: exact;
@@ -194,7 +193,12 @@
   }
 
   /* Headers */
-  h1, h2, h3, h4, h5, h6 {
+  h1:not(.contract-print-canvas *),
+  h2:not(.contract-print-canvas *),
+  h3:not(.contract-print-canvas *),
+  h4:not(.contract-print-canvas *),
+  h5:not(.contract-print-canvas *),
+  h6:not(.contract-print-canvas *) {
     color: #000000 !important;
     page-break-after: avoid !important;
   }
@@ -206,6 +210,19 @@
     font-weight: bold !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  /* ContractFiller multi-section A4 print reset */
+  .contract-filler-root,
+  .contract-filler-body,
+  .contract-filler-canvas-scroll,
+  .contract-print-canvas {
+    position: static !important;
+    inset: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
   }
 }
 

@@ -9,7 +9,7 @@ This document is the **single source of truth** for the visual design language o
 
 | Field | Value |
 |---|---|
-| **Verified At Commit** | (2026-11-27) — `.signin-*` Editorial Split Canvas classes (`src/index.css`) & crisp `1px #cbd5e1` `.dashboard-form-spine-cell`, removal of `.dashboard-row-reveal` and decorative `.accent-teal` stripes on Dashboard sheets, flush-left version labels with trailing `6px` draft ring, and quiet `· N` inline counts verified against `src/index.css`, `LoginPage.tsx` & `Dashboard.tsx` |
+| **Verified At Commit** | (2026-12-06) — Global `@media print` exclusions (`:not(.print-doc *):not(.contract-print-canvas *)`, default `@page { size: A4 portrait; }`), `.lifecycle-stepper-tray` (`32px` segmented tray), `.header-icon-btn` & `.header-icon-btn--active` (`32×32px` fixed icon cluster), `.toolbar-create-btn`, `.toolbar-create-btn--accent`, `.empty-state-action-link`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against `src/index.css`, `src/print.css`, `LoginPage.tsx`, `ContractFiller.tsx`, `ContractBuilder.tsx` & `Dashboard.tsx` |
 
 ## 1. Design Principles
 
@@ -115,6 +115,9 @@ All buttons must use the base `.btn` class.
 - `.btn-danger`: Red (`#ef4444`) background. Used for destructive actions (e.g., Delete).
 - `.btn-outline-danger`: White background with red hover states.
 - `.btn-sm`: Smaller padding and font size for compact spaces.
+- `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon buttons scaling visual prominence proportionally to creation frequency (neutral outline for rare configuration views vs. soft tinted teal for high-frequency `Documents` creation).
+- `.empty-state-action-link`: Borderless text-level creation trigger for empty data states so no duplicate solid button competes with the top toolbar.
+- `.lifecycle-stepper-tray` & `.header-icon-btn` (`--danger`, `--primary`): `32px`-tall segmented stepper tray and fixed `32×32px` header utility icon slots (keeping `Print`, `Download`, and `Delete`/`⋯` coordinate-locked across authoring and issued views).
 
 ### Forms & Inputs
 - `.form-group`: Standard vertical spacing for input blocks.
@@ -170,18 +173,17 @@ wider section gap is chosen by CSS, not by the component.
 canvas. Full-width children (subtables) use `.print-field-full` → `grid-column: 1 / -1`, which needs
 a real grid parent to take effect.
 
-### 4.3 The `.print-doc` table exclusion
+### 4.3 The `.print-doc` & `.contract-print-canvas` print exclusions
 
-The global print rules for `th` / `td` are written as `th:not(.print-doc *), td:not(.print-doc *)`.
+The global print rules for tables and headings in `src/print.css` exclude both form print layouts and Word-fidelity contract layouts:
+- `table:not(.contract-print-canvas *)`
+- `th:not(.print-doc *):not(.contract-print-canvas *), td:not(.print-doc *):not(.contract-print-canvas *)`
+- `th:not(.print-doc *):not(.contract-print-canvas *)`
+- `h1..h6:not(.contract-print-canvas *)`
 
-Author `!important` outranks a plain style attribute, so the unscoped version silently overrode every
-inline `padding`, `border`, `font-size` and background in the form print templates — cell geometry on
-paper was `6px 8px / 10pt` regardless of design, and screen preview disagreed with the printout.
-Excluding `.print-doc` descendants hands those properties back to the components' inline styles.
+Author `!important` outranks a plain style attribute, so the unscoped version silently overrode every inline `padding`, `border`, `font-size` and background in the form print templates AND painted forced `1px solid #111111` borders over borderless Word layout tables inside `.contract-print-canvas` (like dual-column letterhead blocks). Excluding both `.print-doc` and `.contract-print-canvas` descendants hands geometry and borders back to their dedicated CSS/inline styles. `src/print.css` also defaults global `@page` to `A4 portrait`, while `ProcessReader.tsx` declares `@page { size: A4 landscape; margin: 10mm; }` locally for SOP swimlane diagrams.
 
-Use a `:not()` exclusion, **not** `revert`. `revert` rolls back to a lower cascade origin (user-agent
-defaults), it does not fall back to the inline style. The `th` background rule needs the same
-exclusion, otherwise designed header tints are still forced to `#f0f0f0`.
+Use a `:not()` exclusion, **not** `revert`. `revert` rolls back to a lower cascade origin (user-agent defaults), it does not fall back to component styles. The `th` background rule needs the same exclusion, otherwise designed header tints are still forced to `#f0f0f0`.
 
 ---
 
@@ -204,10 +206,6 @@ exclusion, otherwise designed header tints are still forced to `#f0f0f0`.
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-08-03 | `CURRENT` | **ConfirmModal Rules:** Added Section 5 detailing the mandatory `ConfirmModal` component and the progressive adoption rule for legacy `window.confirm()` calls. |
-| 2026-08-13 | `4eefc87` | **Automated Checkbox Layout Pattern (Option A vs Option C):** Documented dynamic layout engine. Standard fields use Option A (2-column fixed 35%/65% grid) to align checkbox icons vertically; detailed/long fields use Option C (Top-aligned label + 1rem indented options). |
-| 2026-08-17 | `3504b80` | **Table Group Header Rows UI Pattern:** Documented category banner rows in tables. Full width (`colSpan=cols.length`), medium gray background (`#E5E7EB`), bold text (`fontWeight: 700`), saving 30–40% vertical whitespace. |
-| 2026-08-17 | `f5e93b8` | **Table Group-Level Multi-`<tbody>` Page Break:** Documented `.print-table-group` pattern (`<tbody>` with `page-break-inside: avoid` per section), eliminating dead white space on preceding pages and preserving repeated `<thead>` on new pages. |
 | 2026-08-17 | `237f540` | **`<colgroup>` & `<col>` Dynamic Table Width Standardization:** Standardized `<colgroup>` with dynamic `<col>` tags across all table renderers to guarantee 100% strict column width alignment across all browsers and printouts. |
 | 2026-08-25 | `a18181b` | **Table Border Styles Parity (`.print-table--horizontal` & `.print-table--borderless`):** Standardized horizontal-only table styles with top border on `<table>`, bottom border on `<th>` and `<td>`, and elimination of vertical borders across screen, print media, and PDF export modes. |
 | 2026-08-27 | `CURRENT` | **Executive Editorial Pair 1 H1-H2 Typography & Spacing Standardization:** (1) Standardized **H1** across Canvas, Screen Viewers, and Print/PDF to pure bold uppercase typography (`fontSize: 1.1rem`, `fontWeight: 700`, `letterSpacing: 0.6px`, `color: #0f172a`, `border: 'none'`, `background: 'transparent'`), eliminating divisive horizontal underlines that fragmented the form. (2) Standardized **H2** to use a sleek Left Accent Bar (`borderLeft: '3px solid var(--primary)'`, `padding: '2px 0 2px 8px'`) with transparent background (`background: 'transparent'`, `fontSize: 0.92rem`–`0.95rem`), eliminating gray banner boxes for smooth visual flow. |
@@ -219,3 +217,6 @@ exclusion, otherwise designed header tints are still forced to `#f0f0f0`.
 | 2026-11-26 | `CURRENT` | **Editorial Quote Footer & Edge-to-Edge List Standard:** Replaced `.quote-card` top banner CSS with bottom-anchored `.quote-footer` in `src/index.css`, and standardized edge-to-edge `padding: 0` table cards, dot-pill status badges, and clickable table rows across all Dashboard views. |
 | 2026-11-27 | `CURRENT` | **Editorial Tree Table, Crisp Spine & Overflow Consolidation (`index.css`, `Dashboard`, `SubmissionManager`, `SystemTrashView`):** Added `.dashboard-form-spine-cell` (`1px #cbd5e1` vertical spine) with zero sibling row borders (`.dashboard-subrow-cell-last`), pruned `.dashboard-row-reveal` CSS and decorative `.accent-teal` top stripes on Dashboard data sheets, left-aligned version strings with a softer trailing `6px` hollow draft ring (`opacity: 0.6`), converted boxed count badges to quiet `· N` inline text, gated touch opacity behind `@media (hover: none) and (any-hover: none)` on `.dashboard-more-trigger`, and kept only `Fill`/`Verify` + `⋯` on child rows (`⋯` only on parents). |
 | 2026-11-27 | `CURRENT` | **Sign-In Editorial Split Canvas (`index.css`, `LoginPage`):** Added `.signin-page`, `.signin-shell`, `.signin-brand`, `.signin-principle`, `.signin-card`, `.signin-input`, `.signin-primary-btn`, and `.signin-back-btn` classes (`<= 860px` responsive stack) in `src/index.css`, establishing a single-focal-CTA, 100%-English sign-in flow paired with AB InBev’s 7th principle slogan. |
+| 2026-12-06 | `CURRENT` | **Frequency-Proportional `[ + ]` Creation Tiers & Calm Empty States (`index.css`, `DashboardToolbar`, `Dashboard`, `MasterDataHub`, `ContractRecordsTabView`, `ContractsTabView`):** Added `.toolbar-create-btn` (`36px` neutral outline for rare configuration tabs), `.toolbar-create-btn--accent` (tinted teal for high-frequency `Documents` creation), and `.empty-state-action-link` borderless inline triggers eliminating duplicate empty-state CTA buttons. |
+| 2026-12-06 | `CURRENT` | **Header `.lifecycle-stepper-tray` & `.header-icon-btn` Cluster (`src/index.css`, `ContractFiller`, `ContractBuilder`):** Added `32px` segmented tray styling + `32×32px` fixed icon buttons (`--danger`, `--primary`, `--active`) locking header utility coordinates across Contract authoring and filling without single-item `⋯` menus. |
+| 2026-12-06 | `CURRENT` | **`print.css` Scope & Default Portrait `@page` (`src/print.css`, `ProcessReader`, `ContractDocxExtensions`):** Scoped global table/heading `!important` print overrides out of `.contract-print-canvas *`, moved `A4 landscape` `@page` into `ProcessReader.tsx` so `src/print.css` defaults safely to `A4 portrait`, and kept screen vs paper geometry aligned. |
