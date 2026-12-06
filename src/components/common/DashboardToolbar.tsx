@@ -47,6 +47,7 @@ export default function DashboardToolbar({
       />
       <input
         type="text"
+        className="dashboard-toolbar-search"
         placeholder={placeholder}
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
@@ -125,7 +126,7 @@ export default function DashboardToolbar({
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0, marginLeft: 'auto', flexWrap: 'wrap' }}>
           {utilityActions}
           {utilityActions && ((filtersPlacement === 'right' && filters) || (searchPlacement === 'right' && searchNode) || actions) && (
-            <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', flexShrink: 0 }} />
+            <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', margin: '0 0.25rem', flexShrink: 0 }} />
           )}
           {filtersPlacement === 'right' && filters && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>

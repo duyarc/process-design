@@ -696,6 +696,8 @@ table.print-table--horizontal td {
 .dashboard-tree-row:focus-within .dashboard-more-trigger,
 .dashboard-form-subrow:hover .dashboard-more-trigger,
 .dashboard-form-subrow:focus-within .dashboard-more-trigger,
+.master-strip-tab:hover .dashboard-more-trigger,
+.master-strip-tab:focus-within .dashboard-more-trigger,
 .dashboard-more-trigger.is-open,
 .dashboard-more-trigger:focus-visible {
   opacity: 1;
@@ -1091,6 +1093,12 @@ table.print-table--horizontal td {
 .header-icon-btn--active:hover:not(:disabled) {
   background: rgba(16, 163, 163, 0.18);
   color: var(--primary);
+}
+
+.dashboard-toolbar-search::placeholder {
+  font-style: normal;
+  color: var(--text-muted);
+  opacity: 0.85;
 }
 
 

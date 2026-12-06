@@ -172,6 +172,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [lastActiveTab, setLastActiveTab] = useState<'processes' | 'submissions' | 'contracts' | 'reports'>('processes');
   const requestedContractsSubView = contractsSubViewProp ?? 'documents';
   const [masterFilterMeta, setMasterFilterMeta] = useState<{ label: string; options: string[] } | null>(null);
+  const [masterActiveListName, setMasterActiveListName] = useState<string | null>(null);
   const [masterSelectFilter, setMasterSelectFilter] = useState<string>('ALL');
   const [masterDataCreateTick, setMasterDataCreateTick] = useState<number>(0);
   const [internalContractsTick, setInternalContractsTick] = useState<number>(0);
@@ -1294,7 +1295,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             viewMode === 'submissions'
               ? 'Search submissions...'
               : viewMode === 'contracts'
-                ? (contractsSubView === 'master-data' ? 'Search master data...' : contractsSubView === 'templates' ? 'Search templates...' : 'Search contracts...')
+                ? (contractsSubView === 'master-data'
+                    ? (masterActiveListName ? `Search ${masterActiveListName.toLowerCase()}...` : 'Search master data...')
+                    : contractsSubView === 'templates'
+                      ? 'Search templates...'
+                      : 'Search contracts...')
                 : viewMode === 'reports'
                   ? 'Search reports...'
                   : viewMode === 'trash'
@@ -1525,7 +1530,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               ) ? (
                 <button
                   type="button"
-                  className={contractsSubView === 'documents' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
+                  className={contractsSubView === 'documents' || contractsSubView === 'master-data' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
                   title="New"
                   aria-label="New"
                   onClick={() => {
@@ -1610,6 +1615,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               externalSelectFilter={masterSelectFilter}
               onExternalSelectFilterChange={setMasterSelectFilter}
               onFilterMetaChange={setMasterFilterMeta}
+              onActiveListNameChange={setMasterActiveListName}
               createRecordTick={masterDataCreateTick}
               onTrashChanged={fetchTrashCount}
             />

@@ -19,6 +19,7 @@ interface MasterDataHubProps {
   externalSelectFilter?: string;
   onExternalSelectFilterChange?: (val: string) => void;
   onFilterMetaChange?: (meta: { label: string; options: string[] } | null) => void;
+  onActiveListNameChange?: (name: string | null) => void;
   createRecordTick?: number;
   onTrashChanged?: () => void;
 }
@@ -27,9 +28,30 @@ type MasterActionMenuState =
   | { key: string; kind: 'list'; list: MasterList; top: number; right: number; openUpward: boolean }
   | { key: string; kind: 'record'; record: MasterRecord; top: number; right: number; openUpward: boolean };
 
+function isTabularMasterField(col: MasterFieldDef): boolean {
+  return (
+    col.type === 'number' ||
+    col.type === 'currency' ||
+    col.type === 'date' ||
+    col.type === 'phone' ||
+    /(tax|mst|code|account|bank|phone|id)/i.test(col.key)
+  );
+}
+
+function getMasterColumnWidth(col: MasterFieldDef, idx: number, total: number): string | undefined {
+  if (idx === 0) {
+    if (total >= 4) return '42%';
+    if (total === 3) return '50%';
+    return undefined;
+  }
+  if (col.type === 'select' || col.type === 'date') return '14%';
+  if (isTabularMasterField(col)) return '18%';
+  return undefined;
+}
+
 /**
- * Master-Detail workspace for managing dynamic Master Data lists (Companies, Partners, Services, etc.)
- * and their records, adhering to the Subtraction Design system.
+ * Full-width Single Hero Sheet workspace for managing dynamic Master Data lists (Companies, Partners, Services, etc.)
+ * and their records, using an integrated Top List Strip (PA B) aligned with the Subtraction Design system.
  */
 export default function MasterDataHub({
   onOpenTrash,
@@ -39,6 +61,7 @@ export default function MasterDataHub({
   externalSelectFilter,
   onExternalSelectFilterChange,
   onFilterMetaChange,
+  onActiveListNameChange,
   createRecordTick = 0,
   onTrashChanged
 }: MasterDataHubProps) {
@@ -218,6 +241,8 @@ export default function MasterDataHub({
 
   const onFilterMetaChangeRef = useRef(onFilterMetaChange);
   onFilterMetaChangeRef.current = onFilterMetaChange;
+  const onActiveListNameChangeRef = useRef(onActiveListNameChange);
+  onActiveListNameChangeRef.current = onActiveListNameChange;
 
   useEffect(() => {
     onFilterMetaChangeRef.current?.(
@@ -228,8 +253,13 @@ export default function MasterDataHub({
   }, [filterableSelectField]);
 
   useEffect(() => {
+    onActiveListNameChangeRef.current?.(selectedList?.name || null);
+  }, [selectedList]);
+
+  useEffect(() => {
     return () => {
       onFilterMetaChangeRef.current?.(null);
+      onActiveListNameChangeRef.current?.(null);
     };
   }, []);
 
@@ -432,385 +462,401 @@ export default function MasterDataHub({
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
-        {/* Left Rail: Master Lists */}
-        <aside
-          className="paper-card"
-          style={{
-            width: '230px',
-            flexShrink: 0,
-            padding: '0.5rem',
-            marginBottom: 0,
-            borderRadius: '8px',
-            border: '1px solid var(--neutral-border)'
-          }}
-        >
-          <div style={{ padding: '0.4rem 0.6rem 0.5rem', fontSize: '0.72rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-            Lists
-          </div>
-
-          {loadingLists ? (
-            <div style={{ padding: '1rem 0.6rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-              Loading...
-            </div>
-          ) : lists.length === 0 ? (
-            <div style={{ padding: '0.75rem 0.6rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              No lists yet.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              {lists.map(list => {
-                const isActive = list.id === selectedListId;
-                const menuKey = `ml_${list.id}`;
-                const isMenuOpen = actionMenu?.key === menuKey;
-                return (
-                  <div
-                    key={list.id}
-                    onClick={() => setSelectedListId(list.id)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.35rem',
-                      padding: '0.5rem 0.6rem',
-                      borderRadius: '6px',
-                      cursor: 'pointer',
-                      background: isActive ? '#f1f5f9' : 'transparent',
-                      color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-                      fontWeight: isActive ? 600 : 500,
-                      fontSize: '0.84rem',
-                      transition: 'background 0.15s ease'
-                    }}
-                    onMouseEnter={e => {
-                      if (!isActive) e.currentTarget.style.background = '#f8fafc';
-                    }}
-                    onMouseLeave={e => {
-                      if (!isActive) e.currentTarget.style.background = 'transparent';
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.35rem', minWidth: 0, flex: 1 }}>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {list.name}
-                      </span>
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-                        · {list.recordCount ?? 0}
-                      </span>
-                    </div>
-
-                    {canEdit && (
-                      <button
-                        type="button"
-                        title="More"
-                        aria-label={`More actions for ${list.name}`}
-                        onClick={(e) => openMenu(e, { key: menuKey, kind: 'list', list })}
-                        style={{
-                          background: isMenuOpen ? '#e2e8f0' : 'transparent',
-                          border: 'none',
-                          borderRadius: '5px',
-                          width: '24px',
-                          height: '24px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: 'var(--text-muted)',
-                          cursor: 'pointer',
-                          flexShrink: 0,
-                          padding: 0,
-                          margin: 0
-                        }}
-                      >
-                        <MoreHorizontal size={14} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {canEdit && (
-            <div style={{ borderTop: '1px solid var(--neutral-border)', marginTop: '0.5rem', paddingTop: '0.45rem' }}>
+      {!isEmbedded && (
+        <DashboardToolbar
+          bare
+          hideSearch={!selectedList}
+          searchPlacement="right"
+          filtersPlacement="right"
+          searchWidth="220px"
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          placeholder={selectedList ? `Search ${selectedList.name.toLowerCase()}...` : 'Search...'}
+          utilityActions={
+            canAccessTrash && onOpenTrash ? (
               <button
                 type="button"
-                onClick={() => { setEditingList(null); setSchemaModalOpen(true); }}
+                title="Trash"
+                aria-label="Trash"
+                onClick={onOpenTrash}
                 style={{
-                  width: '100%',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '0.4rem',
-                  padding: '0.45rem 0.6rem',
-                  borderRadius: '6px',
+                  gap: '0.3rem',
+                  height: '36px',
+                  padding: '0 0.55rem',
+                  borderRadius: '8px',
                   border: 'none',
                   background: 'transparent',
                   color: 'var(--text-secondary)',
-                  fontSize: '0.8rem',
-                  fontWeight: 500,
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
                   cursor: 'pointer',
-                  textAlign: 'left',
                   margin: 0
                 }}
-                onMouseEnter={e => { e.currentTarget.style.background = '#f8fafc'; e.currentTarget.style.color = 'var(--text-primary)'; }}
+                onMouseEnter={e => { e.currentTarget.style.background = '#e2e8f0'; e.currentTarget.style.color = 'var(--text-primary)'; }}
                 onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-secondary)'; }}
               >
-                <Plus size={14} />
-                <span>New list</span>
+                <Trash2 size={15} />
+                {trashCount > 0 && (
+                  <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
+                    {trashCount}
+                  </span>
+                )}
               </button>
-            </div>
-          )}
-        </aside>
+            ) : undefined
+          }
+          filters={
+            filterableSelectField ? (
+              <select
+                aria-label={`Filter by ${filterableSelectField.label}`}
+                value={selectFilterVal}
+                onChange={(e) => setSelectFilterVal(e.target.value)}
+                style={{
+                  width: 'auto',
+                  height: '36px',
+                  padding: '0 0.65rem',
+                  fontSize: '0.8rem',
+                  border: '1px solid var(--neutral-border)',
+                  borderRadius: '8px',
+                  background: '#fff',
+                  boxSizing: 'border-box',
+                  outline: 'none',
+                  cursor: 'pointer'
+                }}
+              >
+                <option value="ALL">All Types</option>
+                {(filterableSelectField.options || []).map(opt => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+            ) : undefined
+          }
+          actions={
+            selectedList && canEdit ? (
+              <button
+                type="button"
+                className="toolbar-create-btn toolbar-create-btn--accent"
+                title="New"
+                aria-label="New"
+                onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
+              >
+                <Plus size={16} strokeWidth={2} />
+              </button>
+            ) : undefined
+          }
+        />
+      )}
 
-        {/* Right Workspace: Selected List Records */}
-        <section style={{ flex: 1, minWidth: '300px', display: 'flex', flexDirection: 'column' }}>
-          {!isEmbedded && (
-            <DashboardToolbar
-              bare
-              hideSearch={!selectedList}
-              searchPlacement="right"
-              filtersPlacement="right"
-              searchWidth="220px"
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              placeholder={selectedList ? `Search ${selectedList.name.toLowerCase()}...` : 'Search...'}
-              utilityActions={
-                canAccessTrash && onOpenTrash ? (
-                  <button
-                    type="button"
-                    title="Trash"
-                    aria-label="Trash"
-                    onClick={onOpenTrash}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.3rem',
-                      height: '36px',
-                      padding: '0 0.55rem',
-                      borderRadius: '8px',
-                      border: 'none',
-                      background: 'transparent',
-                      color: 'var(--text-secondary)',
-                      fontSize: '0.78rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      margin: 0
-                    }}
-                    onMouseEnter={e => { e.currentTarget.style.background = '#e2e8f0'; e.currentTarget.style.color = 'var(--text-primary)'; }}
-                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-secondary)'; }}
-                  >
-                    <Trash2 size={15} />
-                    {trashCount > 0 && (
-                      <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
-                        {trashCount}
-                      </span>
-                    )}
-                  </button>
-                ) : undefined
-              }
-              filters={
-                filterableSelectField ? (
-                  <select
-                    aria-label={`Filter by ${filterableSelectField.label}`}
-                    value={selectFilterVal}
-                    onChange={(e) => setSelectFilterVal(e.target.value)}
-                    style={{
-                      width: 'auto',
-                      height: '36px',
-                      padding: '0 0.65rem',
-                      fontSize: '0.8rem',
-                      border: '1px solid var(--neutral-border)',
-                      borderRadius: '8px',
-                      background: '#fff',
-                      boxSizing: 'border-box',
-                      outline: 'none',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <option value="ALL">All Types</option>
-                    {(filterableSelectField.options || []).map(opt => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                ) : undefined
-              }
-              actions={
-                selectedList && canEdit ? (
-                  <button
-                    type="button"
-                    className="toolbar-create-btn"
-                    title="New"
-                    aria-label="New"
-                    onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
-                  >
-                    <Plus size={16} strokeWidth={2} />
-                  </button>
-                ) : undefined
-              }
-            />
-          )}
-
-          {/* Pure Editorial Data Sheet */}
+      {/* Full-Width Single Hero Sheet with Integrated Top List Strip */}
+      <div
+        className="paper-card"
+        style={{
+          width: '100%',
+          padding: 0,
+          overflow: 'hidden',
+          borderRadius: '8px',
+          border: '1px solid var(--neutral-border)',
+          marginBottom: 0,
+          minHeight: '340px',
+          display: 'flex',
+          flexDirection: 'column'
+        }}
+      >
+        {(loadingLists || lists.length > 0) && (
           <div
-            className="paper-card"
-            style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
+            role="tablist"
+            aria-label="Master Data lists"
+            style={{
+              minHeight: '44px',
+              padding: '0.375rem 0.9rem',
+              borderBottom: '1px solid var(--neutral-border)',
+              background: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+              overflowX: 'auto'
+            }}
           >
-            {!selectedList ? (
-              <div style={{ textAlign: 'center', padding: '4rem 2rem' }}>
-                <Database size={44} style={{ color: 'var(--text-muted)', marginBottom: '0.85rem', opacity: 0.5 }} />
-                <h3 style={{ marginBottom: '0.4rem' }}>No Master Data Lists</h3>
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.25rem' }}>
-                  Create a list to manage shared business entities across contracts and forms.
-                </p>
+            {loadingLists ? (
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '0 0.25rem' }}>
+                Loading lists...
+              </span>
+            ) : (
+              <>
+                {lists.map(list => {
+                  const isActive = list.id === selectedListId;
+                  const menuKey = `ml_${list.id}`;
+                  const isMenuOpen = actionMenu?.key === menuKey;
+                  return (
+                    <div
+                      key={list.id}
+                      role="tab"
+                      aria-selected={isActive}
+                      tabIndex={0}
+                      className="master-strip-tab"
+                      onClick={() => setSelectedListId(list.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedListId(list.id);
+                        }
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        height: '30px',
+                        padding: isActive && canEdit ? '0 0.35rem 0 0.65rem' : '0 0.65rem',
+                        borderRadius: '6px',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        background: isActive ? '#f1f5f9' : 'transparent',
+                        color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        fontWeight: isActive ? 600 : 500,
+                        fontSize: '0.82rem',
+                        transition: 'background 0.12s ease, color 0.12s ease'
+                      }}
+                      onMouseEnter={e => {
+                        if (!isActive) {
+                          e.currentTarget.style.background = '#f8fafc';
+                          e.currentTarget.style.color = 'var(--text-primary)';
+                        }
+                      }}
+                      onMouseLeave={e => {
+                        if (!isActive) {
+                          e.currentTarget.style.background = 'transparent';
+                          e.currentTarget.style.color = 'var(--text-secondary)';
+                        }
+                      }}
+                    >
+                      <span>{list.name}</span>
+                      <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
+                        · {list.recordCount ?? 0}
+                      </span>
+                      {isActive && canEdit && (
+                        <button
+                          type="button"
+                          title="More"
+                          aria-label={`More actions for ${list.name}`}
+                          className={`dashboard-more-trigger ${isMenuOpen ? 'is-open' : ''}`}
+                          onClick={(e) => openMenu(e, { key: menuKey, kind: 'list', list })}
+                          style={{
+                            background: isMenuOpen ? '#e2e8f0' : 'transparent',
+                            border: 'none',
+                            borderRadius: '5px',
+                            width: '22px',
+                            height: '22px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: isMenuOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            padding: 0,
+                            margin: 0
+                          }}
+                        >
+                          <MoreHorizontal size={13} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
                 {canEdit && (
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    title="New list"
+                    aria-label="New list"
                     onClick={() => { setEditingList(null); setSchemaModalOpen(true); }}
-                  >
-                    <Plus size={15} />
-                    <span>New list</span>
-                  </button>
-                )}
-              </div>
-            ) : loadingRecords ? (
-              <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
-                Loading {selectedList.name.toLowerCase()}...
-              </div>
-            ) : filteredRecords.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
-                <Database size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
-                <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-                  {effectiveSearchQuery || effectiveSelectFilter !== 'ALL'
-                    ? 'No matching records'
-                    : `No ${selectedList.name.toLowerCase()} yet`}
-                </div>
-                {effectiveSearchQuery || effectiveSelectFilter !== 'ALL' ? (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    style={{ margin: 0 }}
-                    onClick={() => {
-                      if (isEmbedded) {
-                        onClearExternalSearch?.();
-                        onExternalSelectFilterChange?.('ALL');
-                      } else {
-                        setSearchQuery('');
-                        setSelectFilterVal('ALL');
-                      }
+                    style={{
+                      width: '28px',
+                      height: '28px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--text-secondary)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      padding: 0,
+                      margin: 0
                     }}
+                    onMouseEnter={e => { e.currentTarget.style.background = '#f1f5f9'; e.currentTarget.style.color = 'var(--text-primary)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-secondary)'; }}
                   >
-                    Clear
+                    <Plus size={14} />
                   </button>
-                ) : (
-                  canEdit && (
-                    <button
-                      type="button"
-                      className="empty-state-action-link"
-                      onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
-                    >
-                      <Plus size={14} />
-                      <span>New</span>
-                    </button>
-                  )
                 )}
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-                  <thead>
-                    <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
-                      {visibleColumns.map((col, cIdx) => {
-                        const isNumeric = col.type === 'number' || col.type === 'currency';
-                        return (
-                          <th
-                            key={col.id}
-                            style={{
-                              padding: cIdx === 0 ? '0.6rem 0.75rem 0.6rem 1rem' : '0.6rem 0.75rem',
-                              textAlign: isNumeric ? 'right' : 'left',
-                              fontWeight: 600
-                            }}
-                          >
-                            {col.label}
-                          </th>
-                        );
-                      })}
-                      <th style={{ padding: '0.6rem 1rem 0.6rem 0.5rem', width: '56px', textAlign: 'right' }} aria-label="Actions" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRecords.map((rec, rIdx) => {
-                      const menuKey = `mr_${rec.id}`;
-                      const isMenuOpen = actionMenu?.key === menuKey;
-                      return (
-                        <tr
-                          key={rec.id}
-                          className="dashboard-tree-row"
-                          onClick={() => { setEditingRecord(rec); setDrawerOpen(true); }}
-                          style={{
-                            borderBottom: rIdx === filteredRecords.length - 1 ? 'none' : '1px solid var(--neutral-border)',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {visibleColumns.map((col, cIdx) => {
-                            const formatted = formatMasterFieldValue(col, rec.data?.[col.key], relationTitleMap);
-                            const isNumeric = col.type === 'number' || col.type === 'currency';
-                            return (
-                              <td
-                                key={col.id}
-                                style={{
-                                  padding: cIdx === 0 ? '0.75rem 0.75rem 0.75rem 1rem' : '0.75rem 0.75rem',
-                                  textAlign: isNumeric ? 'right' : 'left',
-                                  verticalAlign: 'middle',
-                                  fontWeight: cIdx === 0 ? 600 : 400,
-                                  color: cIdx === 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
-                                  fontVariantNumeric: isNumeric || col.type === 'date' ? 'tabular-nums' : undefined
-                                }}
-                              >
-                                {formatted}
-                              </td>
-                            );
-                          })}
-                          <td
-                            style={{ padding: '0.62rem 1rem 0.62rem 0.5rem', textAlign: 'right', verticalAlign: 'middle' }}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {canEdit && (
-                              <button
-                                type="button"
-                                title="More"
-                                aria-label="More actions"
-                                onClick={(e) => openMenu(e, { key: menuKey, kind: 'record', record: rec })}
-                                style={{
-                                  background: isMenuOpen ? '#f1f5f9' : 'transparent',
-                                  border: 'none',
-                                  borderRadius: '6px',
-                                  width: '28px',
-                                  height: '28px',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  color: isMenuOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  margin: 0
-                                }}
-                                onMouseEnter={e => { e.currentTarget.style.background = '#f1f5f9'; e.currentTarget.style.color = 'var(--text-primary)'; }}
-                                onMouseLeave={e => {
-                                  e.currentTarget.style.background = isMenuOpen ? '#f1f5f9' : 'transparent';
-                                  e.currentTarget.style.color = isMenuOpen ? 'var(--text-primary)' : 'var(--text-secondary)';
-                                }}
-                              >
-                                <MoreHorizontal size={15} />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              </>
             )}
           </div>
-        </section>
+        )}
+
+        {!selectedList ? (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '4rem 2rem' }}>
+            <Database size={44} style={{ color: 'var(--text-muted)', marginBottom: '0.85rem', opacity: 0.5 }} />
+            <h3 style={{ marginBottom: '0.4rem' }}>No Master Data Lists</h3>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.25rem' }}>
+              Create a list to manage shared business entities across contracts and forms.
+            </p>
+            {canEdit && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => { setEditingList(null); setSchemaModalOpen(true); }}
+              >
+                <Plus size={15} />
+                <span>New list</span>
+              </button>
+            )}
+          </div>
+        ) : loadingRecords ? (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+            Loading {selectedList.name.toLowerCase()}...
+          </div>
+        ) : filteredRecords.length === 0 ? (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '4rem 1.5rem' }}>
+            <Database size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
+            <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+              {effectiveSearchQuery || effectiveSelectFilter !== 'ALL'
+                ? 'No matching records'
+                : `No ${selectedList.name.toLowerCase()} yet`}
+            </div>
+            {effectiveSearchQuery || effectiveSelectFilter !== 'ALL' ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ margin: 0 }}
+                onClick={() => {
+                  if (isEmbedded) {
+                    onClearExternalSearch?.();
+                    onExternalSelectFilterChange?.('ALL');
+                  } else {
+                    setSearchQuery('');
+                    setSelectFilterVal('ALL');
+                  }
+                }}
+              >
+                Clear
+              </button>
+            ) : (
+              canEdit && (
+                <button
+                  type="button"
+                  className="empty-state-action-link"
+                  onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
+                >
+                  <Plus size={14} />
+                  <span>New</span>
+                </button>
+              )
+            )}
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-muted)', fontSize: '0.72rem', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+                  {visibleColumns.map((col, cIdx) => {
+                    const isNumeric = col.type === 'number' || col.type === 'currency';
+                    return (
+                      <th
+                        key={col.id}
+                        style={{
+                          height: '40px',
+                          padding: cIdx === 0 ? '0 0.75rem 0 1rem' : '0 0.75rem',
+                          textAlign: isNumeric ? 'right' : 'left',
+                          fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                          width: getMasterColumnWidth(col, cIdx, visibleColumns.length)
+                        }}
+                      >
+                        {col.label}
+                      </th>
+                    );
+                  })}
+                  <th style={{ height: '40px', padding: '0 1rem 0 0.5rem', width: '56px', textAlign: 'right' }} aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRecords.map(rec => {
+                  const menuKey = `mr_${rec.id}`;
+                  const isMenuOpen = actionMenu?.key === menuKey;
+                  return (
+                    <tr
+                      key={rec.id}
+                      className="dashboard-tree-row"
+                      onClick={() => { setEditingRecord(rec); setDrawerOpen(true); }}
+                      style={{
+                        borderBottom: '1px solid var(--neutral-border)',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {visibleColumns.map((col, cIdx) => {
+                        const formatted = formatMasterFieldValue(col, rec.data?.[col.key], relationTitleMap);
+                        const isNumeric = col.type === 'number' || col.type === 'currency';
+                        return (
+                          <td
+                            key={col.id}
+                            style={{
+                              padding: cIdx === 0 ? '0.75rem 0.75rem 0.75rem 1rem' : '0.75rem 0.75rem',
+                              textAlign: isNumeric ? 'right' : 'left',
+                              verticalAlign: 'middle',
+                              fontWeight: cIdx === 0 ? 600 : 400,
+                              color: cIdx === 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
+                              fontVariantNumeric: isTabularMasterField(col) ? 'tabular-nums' : undefined
+                            }}
+                          >
+                            {formatted}
+                          </td>
+                        );
+                      })}
+                      <td
+                        style={{ padding: '0.62rem 1rem 0.62rem 0.5rem', textAlign: 'right', verticalAlign: 'middle' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {canEdit && (
+                          <button
+                            type="button"
+                            title="More"
+                            aria-label="More actions"
+                            className={`dashboard-more-trigger ${isMenuOpen ? 'is-open' : ''}`}
+                            onClick={(e) => openMenu(e, { key: menuKey, kind: 'record', record: rec })}
+                            style={{
+                              background: isMenuOpen ? '#f1f5f9' : 'transparent',
+                              border: 'none',
+                              borderRadius: '6px',
+                              width: '28px',
+                              height: '28px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: isMenuOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
+                              cursor: 'pointer',
+                              padding: 0,
+                              margin: 0
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.background = '#f1f5f9'; e.currentTarget.style.color = 'var(--text-primary)'; }}
+                            onMouseLeave={e => {
+                              e.currentTarget.style.background = isMenuOpen ? '#f1f5f9' : 'transparent';
+                              e.currentTarget.style.color = isMenuOpen ? 'var(--text-primary)' : 'var(--text-secondary)';
+                            }}
+                          >
+                            <MoreHorizontal size={15} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Portal Action Menu */}

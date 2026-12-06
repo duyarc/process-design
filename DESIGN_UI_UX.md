@@ -9,7 +9,7 @@ This document is the **single source of truth** for the visual design language o
 
 | Field | Value |
 |---|---|
-| **Verified At Commit** | (2026-12-06) — Global `@media print` exclusions (`:not(.print-doc *):not(.contract-print-canvas *)`, default `@page { size: A4 portrait; }`), `.lifecycle-stepper-tray` (`32px` segmented tray), `.header-icon-btn` & `.header-icon-btn--active` (`32×32px` fixed icon cluster), `.toolbar-create-btn`, `.toolbar-create-btn--accent`, `.empty-state-action-link`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against `src/index.css`, `src/print.css`, `LoginPage.tsx`, `ContractFiller.tsx`, `ContractBuilder.tsx` & `Dashboard.tsx` |
+| **Verified At Commit** | (2026-12-06) — Global `@media print` exclusions (`:not(.print-doc *):not(.contract-print-canvas *)`, default `@page { size: A4 portrait; }`), `.lifecycle-stepper-tray` (`32px` segmented tray), `.header-icon-btn` & `.header-icon-btn--active` (`32×32px` fixed icon cluster), `.toolbar-create-btn`, `.toolbar-create-btn--accent`, `.dashboard-toolbar-search`, `.master-strip-tab`, `.empty-state-action-link`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against `src/index.css`, `src/print.css`, `LoginPage.tsx`, `ContractFiller.tsx`, `ContractBuilder.tsx`, `MasterDataHub.tsx`, `DashboardToolbar.tsx` & `Dashboard.tsx` |
 
 ## 1. Design Principles
 
@@ -115,7 +115,9 @@ All buttons must use the base `.btn` class.
 - `.btn-danger`: Red (`#ef4444`) background. Used for destructive actions (e.g., Delete).
 - `.btn-outline-danger`: White background with red hover states.
 - `.btn-sm`: Smaller padding and font size for compact spaces.
-- `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon buttons scaling visual prominence proportionally to creation frequency (neutral outline for rare configuration views vs. soft tinted teal for high-frequency `Documents` creation).
+- `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon buttons scaling visual prominence proportionally to creation frequency (neutral outline for rare configuration views vs. soft tinted teal for primary record creation on `Documents` and `Master Data`).
+- `.dashboard-toolbar-search`: Toolbar search input placeholder reset enforcing upright normal-style text (`font-style: normal`) distinct from form field placeholders.
+- `.master-strip-tab`: Integrated Master Data top-strip tab selector pairing with `.dashboard-more-trigger` to reveal `⋯` cleanly on hover/focus.
 - `.empty-state-action-link`: Borderless text-level creation trigger for empty data states so no duplicate solid button competes with the top toolbar.
 - `.lifecycle-stepper-tray` & `.header-icon-btn` (`--danger`, `--primary`): `32px`-tall segmented stepper tray and fixed `32×32px` header utility icon slots (keeping `Print`, `Download`, and `Delete`/`⋯` coordinate-locked across authoring and issued views).
 
@@ -220,3 +222,4 @@ Use a `:not()` exclusion, **not** `revert`. `revert` rolls back to a lower casca
 | 2026-12-06 | `CURRENT` | **Frequency-Proportional `[ + ]` Creation Tiers & Calm Empty States (`index.css`, `DashboardToolbar`, `Dashboard`, `MasterDataHub`, `ContractRecordsTabView`, `ContractsTabView`):** Added `.toolbar-create-btn` (`36px` neutral outline for rare configuration tabs), `.toolbar-create-btn--accent` (tinted teal for high-frequency `Documents` creation), and `.empty-state-action-link` borderless inline triggers eliminating duplicate empty-state CTA buttons. |
 | 2026-12-06 | `CURRENT` | **Header `.lifecycle-stepper-tray` & `.header-icon-btn` Cluster (`src/index.css`, `ContractFiller`, `ContractBuilder`):** Added `32px` segmented tray styling + `32×32px` fixed icon buttons (`--danger`, `--primary`, `--active`) locking header utility coordinates across Contract authoring and filling without single-item `⋯` menus. |
 | 2026-12-06 | `CURRENT` | **`print.css` Scope & Default Portrait `@page` (`src/print.css`, `ProcessReader`, `ContractDocxExtensions`):** Scoped global table/heading `!important` print overrides out of `.contract-print-canvas *`, moved `A4 landscape` `@page` into `ProcessReader.tsx` so `src/print.css` defaults safely to `A4 portrait`, and kept screen vs paper geometry aligned. |
+| 2026-12-06 | `CURRENT` | **Toolbar Upright Placeholders & Master Data Top Strip (`src/index.css`, `DashboardToolbar`, `MasterDataHub`, `Dashboard`):** Added `.dashboard-toolbar-search` upright placeholder reset, extended `.dashboard-more-trigger` hover/focus reveal to `.master-strip-tab`, and elevated `Master Data` to `.toolbar-create-btn--accent` inside a PA B full-width Single Hero Sheet. |

@@ -9,13 +9,13 @@
 | **Module Name** | Master Data |
 | **Status** | Active Development |
 | **Document Version** | 1.0 |
-| **Verified At Commit** | (2026-12-06) — `MasterDataHub` hoisted filter/toolbar sync (`externalSelectFilter`, `onExternalSelectFilterChange`, `onFilterMetaChange`), calm `.empty-state-action-link` empty states, `MasterListSchemaModal`, `MasterRecordDrawer`, `masterDataUtils`, `createMasterDataModule` (`master_lists`, `master_records`), and contracts RBAC guards (`design_contracts` / `create_contract`) verified against source |
+| **Verified At Commit** | (2026-12-06) — `MasterDataHub` PA B Full-Width Single Hero Sheet (`master-strip-tab` Top List Strip, uppercase `thead`, `isTabularMasterField`/`getMasterColumnWidth`, `.dashboard-more-trigger` quiet actions, `onActiveListNameChange`), hoisted `All Types` filter, calm `.empty-state-action-link`, `MasterListSchemaModal`, `MasterRecordDrawer`, `masterDataUtils`, `createMasterDataModule` (`master_lists`, `master_records`), and contracts RBAC guards (`design_contracts` / `create_contract`) verified against source |
 
 ### Quick File Index
 
 | File | Role |
 |---|---|
-| [`src/components/master-data/MasterDataHub.tsx`](src/components/master-data/MasterDataHub.tsx) | Master-Detail 2-column workspace (left Lists rail + right Records sheet, Trash link, Undo toast) |
+| [`src/components/master-data/MasterDataHub.tsx`](src/components/master-data/MasterDataHub.tsx) | Full-width Single Hero Sheet workspace with integrated Top List Strip (`.master-strip-tab`), unified `thead` records table, Trash link, Undo toast |
 | [`src/components/master-data/MasterListSchemaModal.tsx`](src/components/master-data/MasterListSchemaModal.tsx) | Modal editor for creating/editing `MasterList` definitions and dynamic `MasterFieldDef[]` |
 | [`src/components/master-data/MasterRecordDrawer.tsx`](src/components/master-data/MasterRecordDrawer.tsx) | Slide-over drawer for creating, viewing, and editing `MasterRecord` entries |
 | [`src/utils/masterDataUtils.ts`](src/utils/masterDataUtils.ts) | Pure utilities: `slugifyMasterKey`, `getTitleFieldDef`, `extractRecordTitle`, `getVisibleTableFields`, `formatMasterFieldValue`, `validateMasterListSchema`, `validateMasterRecord` |
@@ -47,8 +47,8 @@ It lets authorized users:
 
 ## 2. User-Facing Features
 
-- **Left Lists Rail (`MasterDataHub`):** Displays active lists with quiet inline counts (`· N`), neutral active highlight, `⋯` portal menu (`Edit`, `Delete`), and `+ New list` trigger for designers.
-- **Right Records Sheet (`MasterDataHub`):** Uses right-aligned `DashboardToolbar bare` in standalone mode (`[Trash] | [All Types] [Search] [+]`, or hoists `All Types` cleanly into `Dashboard`'s unified top bar via `externalSelectFilter` / `onExternalSelectFilterChange` / `onFilterMetaChange` when `isEmbedded`) over a `.paper-card` table displaying up to 4 prioritized columns (`getVisibleTableFields`), paired with calm inline `.empty-state-action-link` empty states.
+- **Integrated Top List Strip (`MasterDataHub` — PA B):** Replaces the separate left rail with a compact horizontal `44px` `.master-strip-tab` switcher inside the top of the Single Hero Sheet, showing list names with quiet counts (`· N`), active `⋯` trigger (`Edit`, `Delete`) revealed via `.dashboard-more-trigger`, and a single inline `+` icon trigger for creating a new list.
+- **Full-Width Records Sheet (`MasterDataHub`):** Uses right-aligned `DashboardToolbar bare` in standalone mode (`[Trash] | [All Types] [Search] [+]`, or hoists `All Types` and dynamic `onActiveListNameChange` placeholder into `Dashboard`'s unified top bar alongside `.toolbar-create-btn--accent` when `isEmbedded`) over a `minHeight: 340px` full-width `.paper-card` table displaying uppercase `thead` headers, proportional column widths (`getMasterColumnWidth`), `tabular-nums` alignment (`isTabularMasterField`), quiet hover `⋯` triggers (`.dashboard-more-trigger`), and calm `.empty-state-action-link` empty states.
 - **Dynamic Schema Editor (`MasterListSchemaModal`):** Reorderable field rows, `onBlur` Vietnamese-safe key slugification (`slugifyMasterKey`), `select` comma-separated options, and `relation` target list picker.
 - **Dynamic Record Drawer (`MasterRecordDrawer`):** 2-column form layout using `FormattedNumberInput` for numbers/currencies, `date` inputs, `select` and `relation` dropdowns, and full-width `textarea`/title inputs.
 
@@ -107,3 +107,4 @@ Database tables (created lazily by `ensureMasterDataSchema` in `server/routes/ma
 | 2026-12-05 | `CURRENT` | **Embedded Hosting in `Contracts` Tab (`MasterDataHub.tsx`, `Dashboard.tsx`):** Added `isEmbedded`, `externalSearchQuery`, `onClearExternalSearch`, `createRecordTick`, and `onTrashChanged` props to `MasterDataHub` so it mounts cleanly inside `Dashboard`'s `Contracts` tab without duplicate toolbars. |
 | 2026-12-05 | `CURRENT` | **URL Query Sync (`MasterDataHub.tsx`):** Mounted `MasterDataHub` at `/contracts/master-data` and synchronized `selectedListId` with `?list=:listId` via `useSearchParams` (`replace: true`) so F5 reload preserves the active list. |
 | 2026-12-06 | `CURRENT` | **Hoisted `All Types` Filter, Icon `+` Toolbar & Calm Empty States (`MasterDataHub.tsx`, `Dashboard.tsx`):** Replaced `onSelectedListChange` with `externalSelectFilter`/`onExternalSelectFilterChange`/`onFilterMetaChange` so `All Types` sits inside `DashboardToolbar`'s right query cluster when embedded, converted `+` to a neutral `36×36px` `.toolbar-create-btn` icon, and removed verbose empty-state filler copy in favor of `.empty-state-action-link`. |
+| 2026-12-06 | `CURRENT` | **PA B Full-Width Single Hero Sheet & Top List Strip (`MasterDataHub.tsx`, `Dashboard.tsx`, `DashboardToolbar.tsx`, `src/index.css`):** Replaced the 2-column split cards with a single `minHeight: 340px` full-width sheet featuring an integrated `.master-strip-tab` Top List Strip + inline `+` trigger, unified uppercase `thead`, proportional widths (`getMasterColumnWidth`) & `tabular-nums` (`isTabularMasterField`), quiet `.dashboard-more-trigger` actions, upright `.dashboard-toolbar-search` context placeholder (`onActiveListNameChange`), and `.toolbar-create-btn--accent` CTA. |
