@@ -26,7 +26,12 @@ dist-ssr
 .env.local
 .env.*.local
 
-# Local QMS submission records
+# Local runtime data & offline fallbacks (keep data/processes.csv seed tracked)
 data/submissions.csv
+data/contract-docx/
+data/*.json
 
+# Temp & analysis files
+*.tmp
+*.bak
 stats.html

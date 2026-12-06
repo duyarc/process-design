@@ -35,7 +35,17 @@ The reporting and insights layer for transforming completed form records.
 - **Responsibilities:** 4-stage processing pipeline (Source → Compute → Layout → Distribute), 1-to-1 Record Reports (inspection scorecards, compliance certificates), spec tolerance evaluations, and A4 print export.
 - **Key Components:** *(Components TBD)*.
 
-### 6. [Backend & Persistence](./DESIGN_BACKEND.md)
+### 6. [Master Data](./DESIGN_MASTER_DATA.md)
+The shared business directory for reusable entities across contracts and forms.
+- **Responsibilities:** Managing dynamic Master Lists (`Companies`, `Partners`, `Services`, custom lists) and records with lightweight relation links and Recycle Bin support.
+- **Key Components:** `MasterDataHub.tsx`, `MasterListSchemaModal.tsx`, `MasterRecordDrawer.tsx`.
+
+### 7. [Contracts](./DESIGN_CONTRACTS.md)
+The `.docx`-first contract template builder and merge-field authoring system.
+- **Responsibilities:** Word `.docx` import (`mammoth`), Tiptap inline merge-field mapping (Master Data, manual Fields, Auto Fields including document numbering, formulas, and Vietnamese currency-to-words), live preview, and template versioning.
+- **Key Components:** `ContractBuilder.tsx`, `ContractsTabView.tsx`, `SmartFieldPicker.tsx`.
+
+### 8. [Backend & Persistence](./DESIGN_BACKEND.md)
 The Express API server backing all frontend modules.
 - **Responsibilities:** 30 REST endpoints, Postgres/Supabase schema and migrations, Cloudflare R2 presigned upload and cleanup, JWT issuance, and CSV offline fallback.
 - **Key Components:** `server.cjs`, `api/index.js`.

@@ -16,6 +16,8 @@ Mỗi tệp mã nguồn thuộc về **đúng một** module, và mỗi module c
 | **Form Designer** | `src/components/FormBuilder.tsx`, `src/components/form/table/*`, `src/components/print/PrintBlankForm.tsx` | [`DESIGN_FORM_DESIGNER.md`](DESIGN_FORM_DESIGNER.md) |
 | **Form Operations** | `src/components/FormFiller.tsx`, `src/components/SubmissionManager.tsx`, `src/components/print/PrintFilledForm.tsx`, `src/utils/formUtils.ts` | [`DESIGN_FORM_OPERATIONS.md`](DESIGN_FORM_OPERATIONS.md) |
 | **Report Builder** | `src/components/ReportBuilder.tsx`, `src/components/FormReport.tsx`, `src/components/print/PrintReport.tsx`, `src/components/print/PrintScoring.tsx`, `src/components/report/*`, `src/utils/report*` | [`DESIGN_REPORT_BUILDER.md`](DESIGN_REPORT_BUILDER.md) |
+| **Master Data** | `src/components/master-data/*`, `src/utils/masterDataUtils.ts`, `server/routes/masterData.cjs` | [`DESIGN_MASTER_DATA.md`](DESIGN_MASTER_DATA.md) |
+| **Contracts** | `src/components/contracts/*`, `src/utils/contractUtils.ts`, `src/utils/numberingUtils.ts`, `server/routes/contracts.cjs` | [`DESIGN_CONTRACTS.md`](DESIGN_CONTRACTS.md) |
 | **Form Translator** | `scripts/formTranslator/*` | [`DESIGN_TRANSLATOR.md`](DESIGN_TRANSLATOR.md) |
 | **Backend & Persistence** | `server.cjs`, `api/index.js` | [`DESIGN_BACKEND.md`](DESIGN_BACKEND.md) |
 | **Design System** | `src/index.css`, `src/print.css`, `src/App.css` | [`DESIGN_UI_UX.md`](DESIGN_UI_UX.md) |
@@ -26,11 +28,13 @@ Mỗi interface dùng chung có **đúng một** tài liệu chủ:
 - `FormTemplateISO`, `LayoutBlockISO`, `FormFieldISO`, `FormRevisionEntry`, `MatrixConfigISO`, `TableColumnConfig`, `TableRowConfig`, `SubtableColumn`, `ColumnSummaryRowConfig`, `TitleFormatISO`, `LinkedWorkStepInfo` ➔ [`DESIGN_FORM_DESIGNER.md`](DESIGN_FORM_DESIGNER.md)
 - `Submission`, `SubmissionFieldSnapshot` ➔ [`DESIGN_FORM_OPERATIONS.md`](DESIGN_FORM_OPERATIONS.md)
 - `ReportTemplateISO`, `ReportBlockConfig`, `ReportBlockType`, `ReportRevisionEntry`, `ReportDataModel`, `FieldEvaluationResult`, `ReportFieldRuleOverride` ➔ [`DESIGN_REPORT_BUILDER.md`](DESIGN_REPORT_BUILDER.md)
+- `MasterFieldType`, `MasterFieldDef`, `MasterList`, `MasterRecord` ➔ [`DESIGN_MASTER_DATA.md`](DESIGN_MASTER_DATA.md)
+- `ContractTemplate`, `ContractMasterSlot`, `ContractFieldDef`, `ContractAutoFieldDef`, `ContractPageSetup`, `ContractTemplateRevision`, `NumberingRule`, `NumberingResetCycle`, `MergeFieldSource`, `TextTransformMode`, `DateDisplayFormat` ➔ [`DESIGN_CONTRACTS.md`](DESIGN_CONTRACTS.md)
 *(Lưu ý: User, Role, Permissions Matrix nằm trong `AuthContext.tsx` và thuộc `DESIGN_PLATFORM_SHELL.md`)*
 
 ### 2. Kỷ luật Tài liệu Thiết kế (Documentation Discipline)
 - **Đọc trước khi sửa (Read Before Edit):** Trước khi can thiệp vào file mã nguồn, BẮT BUỘC đọc tài liệu thiết kế của module đó trước. Chỉ đọc symbol liên quan, không đọc cả file. Nếu tài liệu mâu thuẫn mã nguồn: mã nguồn là đúng, cập nhật tài liệu ngay.
-- **Cập nhật sau khi sửa (Update After Edit):** Bắt buộc cập nhật tài liệu thiết kế trong cùng commit:
+- **Cập nhật sau khi sửa (Update After Edit):** Bắt buộc cập nhật tài liệu thiết kế ngay trong cùng lượt sửa (sẵn sàng gộp chung vào 1 commit khi Người dùng ra lệnh push):
   1. *Cập nhật nội dung:* Data model, interface contracts, flow, technical debt bị ảnh hưởng.
   2. *Header Block `Verified At Commit`:* Ghi rõ ngày và tên các mục đã kiểm chứng thực tế:
      `| **Verified At Commit** | (2026-09-18) — FormBuilderProps linkedWorkSteps & UI hint verified against source |`
@@ -65,12 +69,12 @@ Mỗi interface dùng chung có **đúng một** tài liệu chủ:
 - **5.1 Đọc trước khi viết replacement (Rule 12.1):** Luôn `view_file` đúng vùng cần sửa và copy chính xác whitespace/indentation. CẤM viết `TargetContent` từ trí nhớ.
 - **5.2 An toàn Chuỗi & Cấm Index Slicing (Rule 12.2):** Khi dùng script Node.js/Python để patch file, BẮT BUỘC dùng `content.replace(exact_target, replacement, 1)` với xử lý chuẩn hóa dòng CRLF (`.replace(/\r?\n/g, '\r\n')`). TUYỆT ĐỐI CẤM dùng `lines.slice(start, end)` hoặc line-number index slicing trên Windows vì nguy cơ lệch dòng do CRLF/comment làm cắt cụt code xung quanh gây hỏng cú pháp.
 - **5.3 Giới hạn Chunk Patch < 50 dòng (Rule 12.6):** Trên file monolith lớn (>2.000 dòng), mỗi lần thay thế KHÔNG ĐƯỢC VƯỢT QUÁ 50 dòng code, luôn bao gồm tối thiểu 3 dòng context độc nhất trước và sau.
-- **5.4 Kiểm tra TypeScript tức thì sau mỗi file (Rule 12.3):** Sau khi sửa xong mỗi file `.ts`/`.tsx`, BẮT BUỘC chạy ngay `npx tsc --noEmit`. Lỗi phát sinh phải sửa dứt điểm ngay tại file đó trước khi sang file tiếp theo.
+- **5.4 Kiểm tra TypeScript tức thì sau mỗi file (Rule 12.3):** Sau khi sửa xong mỗi file `.ts`/`.tsx`, BẮT BUỘC chạy ngay `npx tsc -p tsconfig.app.json --noEmit` (do `tsconfig.json` gốc dùng project references). Lỗi phát sinh phải sửa dứt điểm ngay tại file đó trước khi sang file tiếp theo.
 - **5.5 Không chạy Python inline chứa JSX (Rule 12.4):** Khi script chứa `()`, `=>`, `{}`, `<>`, cấm chạy `python -c "..."` trên PowerShell. Bắt buộc lưu ra file `.py` tạm rồi thực thi.
 
 ---
 
-## PHẦN III: QUY TRÌNH 2 GIAI ĐOẠN & ATOMIC SINGLE COMMIT (WORKFLOW)
+## PHẦN III: QUY TRÌNH 2 GIAI ĐOẠN & GUARDED SINGLE PUSH (WORKFLOW)
 
 ### 6. Quy trình Phân luồng Thực thi Tinh gọn (Lean Execution Protocol)
 
@@ -86,7 +90,8 @@ flowchart TD
     DirectExec --> Exec
     
     Exec --> Build["npm run build (1 lần duy nhất)"]
-    Build --> Commit["Guarded Atomic Single Commit"]
+    Build --> LocalCheck["Cập nhật Docs & Nghiệm thu Local (Dừng — KHÔNG tự push)"]
+    LocalCheck -.->|Chỉ khi User ra lệnh trực tiếp| Commit["Guarded Single Push (Pre-flight + Logical Commits)"]
 ```
 
 #### 6.1 Luồng Tinh gọn (Fast-Track — Thực thi tức thì)
@@ -95,40 +100,47 @@ flowchart TD
   2. *Đã chốt phương án:* Khi Người dùng đã chọn và chốt rõ phương án cụ thể ngay trong chat (ví dụ: Agent phản biện đưa ra PA1, PA2; Người dùng nhắn *"fix theo phương án 1"* hoặc chỉ định rõ *"đổi nút X sang Y"*).
 - **Hành vi thực thi (Zero Overhead):**
   - **TUYỆT ĐỐI KHÔNG tạo artifact `implementation_plan.md`** để tránh ép Người dùng bấm Proceed lần 2 thừa thãi (Double Confirmation).
-  - Agent đọc `SESSION_LOG.md` để phòng ngừa bẫy cũ, tiến hành sửa mã nguồn trực tiếp, chạy `npx tsc --noEmit` sau mỗi file, chạy `npm run build` ở bước cuối cùng, cập nhật tài liệu thiết kế và commit ngay.
+  - Agent đọc `SESSION_LOG.md` để phòng ngừa bẫy cũ, tiến hành sửa mã nguồn trực tiếp, chạy `npx tsc -p tsconfig.app.json --noEmit` sau mỗi file, chạy `npm run build` ở bước cuối cùng, cập nhật tài liệu thiết kế và dừng lại hướng dẫn **Nghiệm thu Local** (Mục 8.1). **TUYỆT ĐỐI KHÔNG tự động commit/push code lên Git.**
 
 #### 6.2 Luồng Chuẩn (Standard Track — Kế hoạch & Thực thi Trực tiếp)
 - **Điều kiện kích hoạt:** Thay đổi schema Database, tái cấu trúc đa module (≥ 3 file), thêm sub-system lớn (> 150 dòng JSX), hoặc tính năng mới cần lấy ý kiến The Thinker về định hướng kiến trúc.
 - **Bước 1: Kế hoạch Kiến trúc Sơ bộ (Trước khi nhận `Proceed`):**
-  - Trình bày tóm tắt: Root cause, Danh sách file ảnh hưởng (`[MODIFY]`, `[NEW]`, `[DELETE]`), Hướng tiếp cận logic, Bảng Thẩm định Phản biện Phần tử UI & ASCII Wireframe Đối chiếu Trước/Sau.
+  - Trình bày tóm tắt: Root cause, Danh sách file ảnh hưởng (`[MODIFY]`, `[NEW]`, `[DELETE]`), Hướng tiếp cận logic.
+  - **Cổng Wireframe & Phản biện trước khi trình Plan (Pre-Approval UI Critique Gate):** Với mọi tính năng/sprint có UI, BẮT BUỘC vẽ đầy đủ ASCII Wireframe cho mọi màn hình và trạng thái (Toolbar/Navigation, Empty State, Active State, Drawer/Modal), chạy phản biện qua skill `ui-critique` trên toàn bộ wireframe đó trước rồi mới trình bản đã gọt sạch (kèm Bảng Thẩm định Cắt tỉa) trong Plan để Người dùng phê duyệt.
   - **RÀNG BUỘC CỨNG (NEVER):** TUYỆT ĐỐI CẤM viết các đoạn code thay thế dài dòng ở giai đoạn này.
   - Đặt `RequestFeedback: true` và dừng lại chờ Người dùng duyệt `Proceed`.
-- **Bước 2: Thực thi Trực tiếp & 1 Commit Duy nhất (Sau khi nhận `Proceed`):**
+- **Bước 2: Thực thi Trực tiếp & Nghiệm thu Local (Sau khi nhận `Proceed`):**
   - **BÃI BỎ HOÀN TOÀN việc viết lại exact code blocks vào markdown (Triệt tiêu Double Drafting):** Người dùng không đọc lại code trong markdown sau khi đã duyệt Proceed. Agent TUYỆT ĐỐI KHÔNG mất thời gian stream code lặp lại vào `implementation_plan.md`.
   - Agent đọc `SESSION_LOG.md`, đọc mã nguồn thực tế và **sửa thẳng vào file code** theo đúng nguyên tắc Chunk < 50 dòng.
-  - Chạy `npx tsc --noEmit` sau mỗi file; chạy `npm run build` ở bước cuối xác nhận Vite bundle pass 100%.
-  - Cập nhật tài liệu thiết kế module tương ứng (`DESIGN_*.md`).
-  - Chạy đúng **1 lần commit & push nguyên tử duy nhất** theo Mục 7.
-  - Thông báo nghiệm thu rõ ràng (Local hay Online) theo Mục 8.
+  - Chạy `npx tsc -p tsconfig.app.json --noEmit` sau mỗi file; chạy `npm run build` ở bước cuối xác nhận Vite bundle pass 100%.
+  - Cập nhật tài liệu thiết kế module tương ứng (`DESIGN_*.md`) và `SESSION_LOG.md` (nếu có bẫy mới).
+  - **KHÔNG tự động push lên Git:** Dừng lại sau khi build pass và thông báo **Nghiệm thu Local** theo Mục 8.1. Chỉ commit & push theo Mục 7 khi Người dùng ra lệnh trực tiếp (tại session quản lý server).
 
-### 7. Quy trình Native Git Push Chuẩn (Guarded Atomic Single Commit)
-- **Ràng buộc bất biến:** Toàn bộ Code + Tài liệu thiết kế + `SESSION_LOG.md` PHẢI được gộp vào **ĐÚNG 1 COMMIT DUY NHẤT**. Tuyệt đối CẤM tạo commit thứ hai sau khi push để triệt tiêu việc kích hoạt deploy dư thừa trên Vercel / CI.
-- **Tiêu chuẩn Commit Message (Conventional Commits):** Bắt buộc tuân thủ cấu trúc `<type>(<scope>): <summary>`:
-  - *Types:* `feat`, `fix`, `perf`, `refactor`, `docs`, `chore`.
-  - *Scopes:* tên module hoặc tính năng (`form-designer`, `form-filler`, `form-table`, `dashboard`, `ui-ux`, `backend`, ...).
-  - *Summary:* mô tả ngắn gọn, động từ chỉ hành động rõ nghĩa (ví dụ: `feat(form-table): synchronize table guidance styling`).
-- **Vệ sinh tiến trình nền & Lock (Process Hygiene — Bắt buộc):** Trên Windows, các tiến trình `git.exe` chạy ngầm có thể giữ file lock khiến `git status` hoặc `git commit` bị treo vĩnh viễn. Bắt buộc dọn dẹp bằng `Stop-Process` trước khi chạy lệnh git.
-- **Rà soát file trước khi Stage:** Luôn quan sát `git status --short` để đảm bảo không lọt file tạm, file debug (`.py`, `.tmp`, dump data) vào staging.
-- **Lệnh thực thi Guarded duy nhất trong PowerShell** (`WaitMsBeforeAsync: 25000` ms) kiểm soát `$LASTEXITCODE` và đồng bộ an toàn:
-  ```powershell
-  Stop-Process -Name git -Force -ErrorAction SilentlyContinue; Remove-Item -Path .git\index.lock -Force -ErrorAction SilentlyContinue; git add -A; if ($LASTEXITCODE -eq 0) { git commit -m "<type>(<scope>): <summary>"; if ($LASTEXITCODE -eq 0) { git pull --rebase origin main; git push origin main; git log -n 1 --oneline } }
-  ```
+### 7. Quy trình Native Git Push Chuẩn (Guarded Single Push)
+- **Cổng kiểm soát Push thủ công (No Auto-Push Gate — Bắt buộc):** **TUYỆT ĐỐI CẤM** tự động chạy `git push` (hoặc tự động commit & push) sau khi sửa code hay chạy `npm run build`. Quy trình này **CHỈ được thực thi khi Người dùng ra lệnh push trực tiếp** (tập trung tại session quản lý server).
+- **Bước 1 — Pre-flight Audit (Bắt buộc trước mọi lần commit/push):**
+  1. Xác nhận nhánh hiện tại là `main` (`git branch --show-current`).
+  2. Rà soát `git status --short` — đảm bảo không lọt file tạm (`.py`, `.tmp`, `.bak`), file bí mật (`.env`), dữ liệu runtime (`data/contract-docx/`, `data/*.json`), hay file nhị phân lớn (> 1 MB ngoài assets chuẩn).
+  3. Chạy `npm run build` 1 lần trên toàn bộ working tree tổng hợp để đảm bảo Vercel build xanh 100%.
+- **Bước 2 — Logical Commit(s) & Conventional Commits (Single Push):**
+  - **Nguyên tắc Single Push:** Toàn bộ thay đổi được đẩy lên bằng **ĐÚNG 1 LẦN `git push` duy nhất** (Vercel chỉ kích hoạt 1 lần deploy cho mỗi lần `git push`).
+  - *Task đơn lẻ:* Gộp Code + `DESIGN_*.md` + `SESSION_LOG.md` vào **1 commit duy nhất**.
+  - *Gom nhiều module/sprint độc lập:* Cho phép tách thành 2–4 commit sạch theo từng phân hệ (mỗi commit kèm `DESIGN_*.md` tương ứng để dễ `git revert` độc lập), rồi push chung trong **1 lần `git push` duy nhất**.
+  - Stage rõ phạm vi (`git add <paths>`); chỉ dùng `git add -A` sau khi Bước 1 xác nhận `git status --short` sạch 100%.
+  - **Tiêu chuẩn Commit Message (Conventional Commits):** `<type>(<scope>): <summary>` (`feat`, `fix`, `perf`, `refactor`, `docs`, `chore`; scopes: `contracts`, `master-data`, `router`, `form-designer`, `form-filler`, `dashboard`, `backend`, ...).
+- **Bước 3 — Guarded Single Push (kiểm `$LASTEXITCODE` sau TỪNG lệnh):**
+  - **Cấu hình Windows Git ổn định:** Repo đã tắt `core.fsmonitor=false` và `core.untrackedCache=false` trong `.git/config` — **KHÔNG dùng `Stop-Process -Name git -Force`** (vì giết daemon sẽ gây treo `git status` và làm sai `untrackedCache`). Chỉ xóa `.git\index.lock` nếu có lock mồ côi khi không có tiến trình git nào đang chạy.
+  - Lệnh sync & push kiểm soát `$LASTEXITCODE` ở **mọi bước** (`WaitMsBeforeAsync: 25000` ms):
+    ```powershell
+    git pull --rebase origin main; if ($LASTEXITCODE -eq 0) { git push origin main; if ($LASTEXITCODE -eq 0) { git log -n 5 --oneline } }
+    ```
+  - Hoàn tất ➔ báo **Nghiệm thu Online** theo Mục 8.2.
 
 ### 8. Quy Chuẩn Chỉ Dẫn Nghiệm Thu Cuối Phiên (End-of-Session Verification Protocol)
 Vào cuối mỗi phản hồi/kết thúc phiên làm việc, Agent **BẮT BUỘC** thông báo rõ ràng cho Người dùng nên kiểm tra kết quả tại đâu (**Local** hay **Online**):
 
 #### 8.1 Trường hợp Kiểm tra trên Local (Check Local)
-- **Áp dụng khi:** Đang trong quá trình phát triển/tinh chỉnh, vừa sửa code chưa push, hoặc tính năng cần người dùng tương tác thử nghiệm trực tiếp trên máy trước khi bàn giao.
+- **Áp dụng khi (Mặc định sau mọi phiên sửa code & build):** Đang trong quá trình phát triển/tinh chỉnh, vừa sửa code & build xong chưa push (theo quy tắc No Auto-Push), hoặc tính năng cần người dùng tương tác thử nghiệm trực tiếp trên máy trước khi ra lệnh push.
 - **Tự động kiểm tra Local Server:**
   Agent chủ động chạy lệnh kiểm tra cổng dev server trong hệ thống (Vite port `3000`, Express API port `3001`):
   ```powershell
@@ -141,7 +153,7 @@ Vào cuối mỗi phản hồi/kết thúc phiên làm việc, Agent **BẮT BU�
   - *Nếu Server chưa chạy:* Báo rõ "Server đang tắt" và cung cấp sẵn lệnh 1 chạm để người dùng khởi động: `npm run dev`, kèm link `http://127.0.0.1:3000`.
 
 #### 8.2 Trường hợp Kiểm tra trên Môi trường Trực tuyến (Check Online)
-- **Áp dụng khi:** Đã hoàn tất sprint, hoàn thành Atomic Single Commit & Push lên nhánh `main`, hoặc tính năng cần kiểm chứng thực tế trên domain production (Cloudflare R2 presigned URLs, Google OAuth redirect, kiểm thử đa thiết bị).
+- **Áp dụng khi:** Người dùng vừa ra lệnh push trực tiếp (tại session quản lý server) và Agent vừa hoàn thành Guarded Single Push lên nhánh `main`, hoặc cần kiểm chứng thực tế trên domain production (Cloudflare R2 presigned URLs, Google OAuth redirect, kiểm thử đa thiết bị).
 - **Hành động phản hồi:**
   - Cung cấp liên kết commit mới nhất: [GitHub Commits](https://github.com/duyarc/process-design/commits/main).
   - Cung cấp liên kết trực tiếp tới phiên bản online trên Vercel: [Process Design](https://process.wolver.vn/).
@@ -161,7 +173,7 @@ Bộ nhớ phiên duy nhất là [`SESSION_LOG.md`](SESSION_LOG.md) tại repo r
 - **Lưu vết lịch sử công việc:** Do `git log` đảm nhận tự động 100% qua Conventional Commits.
 - **Lưu vết kiến trúc & hợp đồng dữ liệu:** Do `DESIGN_*.md` (mục Change Log) đảm nhận.
 - **Trước khi làm (Giai đoạn 2):** Bắt buộc đọc `## Bài học Tích lũy` trong `SESSION_LOG.md` để nhận diện cạm bẫy kỹ thuật đã từng gặp và phòng ngừa tái diễn.
-- **Trước khi push (Giai đoạn 3):**
+- **Sau khi hoàn tất task / Trước khi kết thúc phiên (Giai đoạn 3):**
   1. *Phân tích & ghi nhận bẫy mới (nếu có):* Nếu phiên làm việc gặp lỗi hoặc bẫy kỹ thuật mới, phân loại theo nhóm (`LOGIC`, `SCOPE`, `UI`, `BLOAT`, `ENV`) và thêm ngay giải pháp vào bảng `## Bài học Tích lũy` (duy trì tối đa ~20-25 bài học thực chiến nhất). Nếu phiên suôn sẻ không có lỗi mới, KHÔNG chỉnh sửa file này.
   2. *Quy tắc tiến hóa (Rule Evolution):* Khi cùng 1 cạm bẫy lặp lại **≥ 2 lần**, BẮT BUỘC luật hóa thành quy tắc cố định trong `AGENTS.md` và loại bỏ khỏi bảng bài học để tránh trùng lặp.
 
