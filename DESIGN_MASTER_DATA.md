@@ -1,0 +1,109 @@
+# Master Data — Module Design Document
+
+---
+
+## Header Block
+
+| Field | Value |
+|---|---|
+| **Module Name** | Master Data |
+| **Status** | Active Development |
+| **Document Version** | 1.0 |
+| **Verified At Commit** | (2026-12-06) — `MasterDataHub` hoisted filter/toolbar sync (`externalSelectFilter`, `onExternalSelectFilterChange`, `onFilterMetaChange`), calm `.empty-state-action-link` empty states, `MasterListSchemaModal`, `MasterRecordDrawer`, `masterDataUtils`, `createMasterDataModule` (`master_lists`, `master_records`), and contracts RBAC guards (`design_contracts` / `create_contract`) verified against source |
+
+### Quick File Index
+
+| File | Role |
+|---|---|
+| [`src/components/master-data/MasterDataHub.tsx`](src/components/master-data/MasterDataHub.tsx) | Master-Detail 2-column workspace (left Lists rail + right Records sheet, Trash link, Undo toast) |
+| [`src/components/master-data/MasterListSchemaModal.tsx`](src/components/master-data/MasterListSchemaModal.tsx) | Modal editor for creating/editing `MasterList` definitions and dynamic `MasterFieldDef[]` |
+| [`src/components/master-data/MasterRecordDrawer.tsx`](src/components/master-data/MasterRecordDrawer.tsx) | Slide-over drawer for creating, viewing, and editing `MasterRecord` entries |
+| [`src/utils/masterDataUtils.ts`](src/utils/masterDataUtils.ts) | Pure utilities: `slugifyMasterKey`, `getTitleFieldDef`, `extractRecordTitle`, `getVisibleTableFields`, `formatMasterFieldValue`, `validateMasterListSchema`, `validateMasterRecord` |
+| [`server/routes/masterData.cjs`](server/routes/masterData.cjs) | Express router (`createMasterDataModule`), lazy Postgres DDL + seed-once starter data, offline JSON fallback, Trash integration |
+| [`src/types.ts`](src/types.ts) | Shared types: `MasterFieldType`, `MasterFieldDef`, `MasterList`, `MasterRecord` (**owning doc** for these types) |
+
+> **Update rule:** Whenever any of the above files is modified in a session, update the "Verified At Commit" field and add an entry to the [Change Log](#7-change-log) at the bottom of this document. Cite symbol names, never line numbers.
+
+---
+
+## 1. Purpose & Scope
+
+### What This Module Does
+Master Data is the **shared business directory and entity repository** for reusable legal entities, counterparties, and service definitions across Contracts and Forms.
+
+It lets authorized users:
+- Manage dynamic **Master Lists** (`MasterList`) with custom field schemas (`text`, `textarea`, `number`, `currency`, `date`, `phone`, `email`, `select`, and lightweight `relation` references between lists).
+- Maintain **Master Records** (`MasterRecord`) via a clean Master-Detail interface with instant search, single-select filtering, duplicate, soft-delete to unified Trash, and 4-second Undo toast.
+- Start immediately with 3 pre-seeded business lists:
+  1. **`Companies` (`companies`)**: Internal legal entities + embedded bank payment accounts (seeded with Farmnet Digital Advisory).
+  2. **`Partners` (`partners`)**: Unified Customers & Suppliers list with `partner_type` (`Customer`, `Supplier`, `Both`).
+  3. **`Services` (`services`)**: ERP modules/packages with setup fee, recurring fee, VAT, solution summary, standard features, and warranty scope (seeded with FARMOS & Cerify Order Management).
+
+### What This Module Does NOT Do
+- **Does not manage contract templates or contract documents** — handled by the upcoming Contracts module.
+- **Does not manage user accounts or RBAC** — handled by Platform Shell (`AuthContext.tsx`, `UserManagement.tsx`).
+
+---
+
+## 2. User-Facing Features
+
+- **Left Lists Rail (`MasterDataHub`):** Displays active lists with quiet inline counts (`· N`), neutral active highlight, `⋯` portal menu (`Edit`, `Delete`), and `+ New list` trigger for designers.
+- **Right Records Sheet (`MasterDataHub`):** Uses right-aligned `DashboardToolbar bare` in standalone mode (`[Trash] | [All Types] [Search] [+]`, or hoists `All Types` cleanly into `Dashboard`'s unified top bar via `externalSelectFilter` / `onExternalSelectFilterChange` / `onFilterMetaChange` when `isEmbedded`) over a `.paper-card` table displaying up to 4 prioritized columns (`getVisibleTableFields`), paired with calm inline `.empty-state-action-link` empty states.
+- **Dynamic Schema Editor (`MasterListSchemaModal`):** Reorderable field rows, `onBlur` Vietnamese-safe key slugification (`slugifyMasterKey`), `select` comma-separated options, and `relation` target list picker.
+- **Dynamic Record Drawer (`MasterRecordDrawer`):** 2-column form layout using `FormattedNumberInput` for numbers/currencies, `date` inputs, `select` and `relation` dropdowns, and full-width `textarea`/title inputs.
+
+---
+
+## 3. Data Model
+
+Defined in [`src/types.ts`](src/types.ts):
+- `MasterFieldType`: `'text' | 'textarea' | 'number' | 'currency' | 'date' | 'phone' | 'email' | 'select' | 'relation'`
+- `MasterFieldDef`: `{ id, key, label, type, required?, isTitleField?, showInTable?, options?, targetListCode?, placeholder? }`
+- `MasterList`: `{ id, code, name, description?, fields: MasterFieldDef[], sortOrder?, recordCount?, deletedAt?, deletedBy? }`
+- `MasterRecord`: `{ id, listId, title, data: Record<string, string>, deletedAt?, deletedBy? }`
+
+Database tables (created lazily by `ensureMasterDataSchema` in `server/routes/masterData.cjs`):
+- `master_lists` (PK `id`, UNIQUE `code`, `fields` JSONB, `deleted_at`, `deleted_by`)
+- `master_records` (PK `id`, FK `list_id` → `master_lists(id)` `ON DELETE CASCADE`, `data` JSONB, `deleted_at`, `deleted_by`)
+
+---
+
+## 4. API Surface (`/api/master-data`)
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/master-data/lists` | List active `MasterList` rows with active `recordCount` |
+| `POST` | `/api/master-data/lists` | Create a new `MasterList` (409 on duplicate `code`) |
+| `PUT` | `/api/master-data/lists/:id` | Update `MasterList` metadata/fields and re-sync record titles |
+| `DELETE` | `/api/master-data/lists/:id` | Soft-delete `MasterList` (`deleted_at`, `deleted_by`) |
+| `GET` | `/api/master-data/lists/:id/records` | List active records for a given `listId` |
+| `GET` | `/api/master-data/records` | List all active records (optional `?listId=` or `?listCode=`) for `relation` resolution |
+| `POST` | `/api/master-data/lists/:id/records` | Create a new `MasterRecord` |
+| `PUT` | `/api/master-data/records/:id` | Update a `MasterRecord` |
+| `DELETE` | `/api/master-data/records/:id` | Soft-delete a `MasterRecord` (`deleted_at`, `deleted_by`) |
+
+---
+
+## 5. Key Invariants
+
+- **Vercel Lazy Schema & Seed-Once Guard:** `ensureMasterDataSchema()` runs lazily on every `/api/master-data/*` and `/api/trash/*` call and checks `SELECT COUNT(*) FROM master_lists` (including soft-deleted rows) so deleting all lists never auto-respawns starter data.
+- **Stable Field Keying:** `MasterListSchemaModal` uses `field.id` as the React key and computes `slugifyMasterKey` on `onBlur` so Vietnamese IME typing never loses focus.
+- **Relation Storage:** `relation` fields store the target `MasterRecord.id` inside `data[field.key]` without SQL join tables.
+
+---
+
+## 6. Known Design Constraints
+
+- **Offline Mode:** When `DATABASE_URL` is absent, persistence uses `data/master_data.json`.
+- **RBAC:** Write actions (`+ New`, `Edit`, `Duplicate`, `Delete`, `New list`) require `hasPermission('design_document')` in UI; backend endpoints are open like the rest of `server.cjs`.
+
+---
+
+## 7. Change Log
+
+| Date | Commit | Change |
+|---|---|---|
+| 2026-12-04 | `CURRENT` | **Initial Master Data Module (Sprint 1):** Added `master_lists` & `master_records` schema, `server/routes/masterData.cjs` router + Trash integration, `MasterDataHub`, `MasterListSchemaModal`, `MasterRecordDrawer`, `masterDataUtils.ts`, and seeded `Companies`, `Partners`, and `Services` starter lists. |
+| 2026-12-05 | `CURRENT` | **Embedded Hosting in `Contracts` Tab (`MasterDataHub.tsx`, `Dashboard.tsx`):** Added `isEmbedded`, `externalSearchQuery`, `onClearExternalSearch`, `createRecordTick`, and `onTrashChanged` props to `MasterDataHub` so it mounts cleanly inside `Dashboard`'s `Contracts` tab without duplicate toolbars. |
+| 2026-12-05 | `CURRENT` | **URL Query Sync (`MasterDataHub.tsx`):** Mounted `MasterDataHub` at `/contracts/master-data` and synchronized `selectedListId` with `?list=:listId` via `useSearchParams` (`replace: true`) so F5 reload preserves the active list. |
+| 2026-12-06 | `CURRENT` | **Hoisted `All Types` Filter, Icon `+` Toolbar & Calm Empty States (`MasterDataHub.tsx`, `Dashboard.tsx`):** Replaced `onSelectedListChange` with `externalSelectFilter`/`onExternalSelectFilterChange`/`onFilterMetaChange` so `All Types` sits inside `DashboardToolbar`'s right query cluster when embedded, converted `+` to a neutral `36×36px` `.toolbar-create-btn` icon, and removed verbose empty-state filler copy in favor of `.empty-state-action-link`. |
