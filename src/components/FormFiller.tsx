@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, Component, Suspense, lazy } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 import type { Process, FormTemplateISO, LayoutBlockISO, ReportTemplateISO, SubmissionFieldSnapshot, Submission, BlockVisibilityCondition } from '../types';
+import { buildFormFillPath } from '../utils/routeUtils';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -478,20 +480,20 @@ function FormFillerInner({
   const [submitResult, setSubmitResult] = useState<{ id: string } | null>(null);
   const [localSubmissions, setLocalSubmissions] = useState<Array<{ id: string; token?: string; status: string; submittedAt: string; signedOff: boolean }>>([]);
 
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { currentUser } = useAuth();
   const canAdminEdit = currentUser?.role_id === 'admin' || currentUser?.role_id === 'supervisor';
   const canAmend = canAdminEdit || Boolean((canEditSubmission ?? true) && !initialSubmission?.supervisorSignoff);
   const [isEditModeActive, setIsEditModeActive] = useState<boolean>(Boolean(initialEditMode && canAmend));
-  const fromProcessParam = useMemo(() => {
-    return new URLSearchParams(window.location.search).get('fromProcess');
-  }, []);
+  const fromProcessParam = searchParams.get('fromProcess');
   const handleBackNavigation = () => {
     if (fromProcessParam) {
-      window.location.href = '/p/' + encodeURIComponent(fromProcessParam);
+      navigate('/p/' + encodeURIComponent(fromProcessParam));
     } else if (onBack) {
       onBack();
     } else {
-      window.location.href = '/';
+      navigate('/processes');
     }
   };
   const [submissionTab, setSubmissionTab] = useState<'form' | 'report'>(initialSubmissionTab || 'form');
@@ -946,7 +948,7 @@ function FormFillerInner({
     const rawTitle = rawFormTemplate?.formTitle || formName;
     const slug = toFormSlug(rawTitle) || encodeURIComponent(formName);
     const cleanPublicUrl = `${window.location.origin}/f/${slug}`;
-    const internalUrl = `${window.location.origin}/?page=fill&processId=${encodeURIComponent(processId)}&formName=${encodeURIComponent(formName)}`;
+    const internalUrl = `${window.location.origin}${buildFormFillPath(formName, processId)}`;
     const shareUrl = isPublic ? cleanPublicUrl : internalUrl;
     navigator.clipboard.writeText(shareUrl)
       .then(() => {

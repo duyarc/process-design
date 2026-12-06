@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { BookOpen, Lock, User, Mail, AlertCircle, ArrowLeft, FileText } from 'lucide-react';
 import { GoogleLogin } from '@react-oauth/google';
@@ -7,6 +8,7 @@ type AuthStep = 'EMAIL' | 'LOGIN' | 'REGISTER';
 
 const LoginPage: React.FC = () => {
   const { login, register, loginWithGoogle } = useAuth();
+  const [searchParams] = useSearchParams();
 
   const [step, setStep] = useState<AuthStep>('EMAIL');
   const [email, setEmail] = useState('');
@@ -26,15 +28,36 @@ const LoginPage: React.FC = () => {
   const [googleBtnWidth, setGoogleBtnWidth] = useState<number>(340);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const qPage = params.get('page');
-    const qProcessId = params.get('processId');
-    const qFormName = params.get('formName');
+    const qPage = searchParams.get('page');
+    const qProcessId = searchParams.get('processId');
+    const qFormName = searchParams.get('formName');
 
     if (qPage === 'fill' && qProcessId && qFormName) {
       setFillContext({ processId: qProcessId, formName: qFormName });
+      return;
     }
-  }, []);
+
+    const redirectRaw = searchParams.get('redirect');
+    if (redirectRaw) {
+      const formFillMatch = redirectRaw.match(/^\/forms\/([^/?]+)\/fill(?:\?(.*))?$/);
+      if (formFillMatch) {
+        const fName = decodeURIComponent(formFillMatch[1]);
+        const innerParams = new URLSearchParams(formFillMatch[2] || '');
+        setFillContext({
+          processId: innerParams.get('processId') || 'unlinked',
+          formName: fName
+        });
+        return;
+      }
+      const shortFormMatch = redirectRaw.match(/^\/f\/([^/?]+)/);
+      if (shortFormMatch) {
+        setFillContext({
+          processId: 'unlinked',
+          formName: decodeURIComponent(shortFormMatch[1])
+        });
+      }
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     const el = googleBtnWrapperRef.current;

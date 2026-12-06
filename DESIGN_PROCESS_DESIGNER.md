@@ -9,7 +9,7 @@
 | **Module Name** | Process Designer |
 | **Status** | Active Development |
 | **Document Version** | 1.0 |
-| **Verified At Commit** | (2026-11-26) — ProcessEditor soft-delete ConfirmModal adoption (`executeDeleteProcess`), deletedBy attribution & swr_processes cleanup verified against source |
+| **Verified At Commit** | (2026-12-06) — `ProcessReader` local `@page { size: A4 landscape; margin: 10mm; }` print rule + ProcessEditor soft-delete `ConfirmModal` adoption (`executeDeleteProcess`), deletedBy attribution & swr_processes cleanup verified against source |
 
 > **⚠️ Note:** Several architectural facts here are not obvious from the code — see Sections 4.5, 6.2, and 7.
 
@@ -541,3 +541,4 @@ full diff of any entry below.
 | 2026-11-05 | CURRENT | **Process Sharing Management & Attached Forms Perms (`ProcessReader.tsx`, `ShareProcessModal.tsx`, `App.tsx`):** (1) Integrated `ShareProcessModal` on ProcessReader header with 2-way sync of process and attached forms sharing. (2) Added `/p/:identifier` public view route in `App.tsx` rendering guest ProcessReader without edit/settings controls. (3) Enforced clean slug-invariant navigation to `/f/:slug?fromProcess=:id` for attached forms, supporting view-only (Eye) and fill (FilePlus) modes with direct back navigation. |
 | 2026-11-06 | CURRENT | **Unified Form-Filling Canvas & Legacy Modal Prune (ProcessReader.tsx, App.tsx):** Eliminated divergent legacy popup form filler modal from ProcessReader.tsx (-1,895 lines dead code). Unified 100% of form-filling interactions across internal logged-in staff (onOpenFormFiller) and external public guests (/f/:slug?fromProcess=:id) to the full-page A4 FormFiller canvas, with seamless two-way back navigation to ProcessReader. |
 | 2026-11-26 | CURRENT | **Process Draft Soft-Delete & `ConfirmModal` Adoption (`ProcessEditor.tsx`, `types.ts`):** Added optional `deletedAt`/`deletedBy` to `Process`; replaced `window.confirm()` in `handleDeleteProcess` with `ConfirmModal` (`executeDeleteProcess`) moving drafts to system Trash without cascading submissions and pruning `swr_processes` cache. |
+| 2026-12-06 | CURRENT | **`ProcessReader` Local `@page` Isolation (`ProcessReader.tsx`, `src/print.css`):** Moved `@page { size: A4 landscape; margin: 10mm; }` directly into `ProcessReader` inline `@media print` so global `src/print.css` defaults cleanly to `A4 portrait` without affecting BPMN swimlane printing. |

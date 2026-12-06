@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import ReactDOM from 'react-dom';
+import { useNavigate } from 'react-router';
 import type { Submission, Process } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { 
@@ -7,9 +8,7 @@ import {
   CheckCircle, 
   AlertTriangle, 
   Printer, 
-  CheckCircle2,
   XCircle,
-  UserCheck,
   Trash2,
   FileText,
   FilePlus,
@@ -23,9 +22,9 @@ import {
 } from 'lucide-react';
 import PrintFilledForm from './print/PrintFilledForm';
 import ConfirmModal from './common/ConfirmModal';
-import FormFiller from './FormFiller';
 import DashboardToolbar from './common/DashboardToolbar';
 import { toFormSlug } from '../utils/formUtils';
+import { buildFormFillPath } from '../utils/routeUtils';
 
 interface SubmissionManagerProps {
   onBack?: () => void;
@@ -38,8 +37,6 @@ interface SubmissionManagerProps {
   externalSearchTerm?: string;
   externalSignoffFilter?: 'ALL' | 'PENDING' | 'VERIFIED';
   onOpenReport?: (submissionId: string) => void;
-  onOpenReportBuilder?: (formId: string) => void;
-  onViewingChange?: (isViewing: boolean) => void;
   onOpenFormFiller?: (processId: string, formName: string) => void;
   onTrashChanged?: () => void;
 }
@@ -70,11 +67,10 @@ export default function SubmissionManager({
   externalSearchTerm,
   externalSignoffFilter,
   onOpenReport, 
-  onOpenReportBuilder, 
-  onViewingChange, 
   onOpenFormFiller,
   onTrashChanged
 }: SubmissionManagerProps) {
+  const navigate = useNavigate();
   const { currentUser, hasPermission } = useAuth();
   const canVerify = hasPermission('verify_records') || currentUser?.role_id === 'admin' || currentUser?.role_id === 'supervisor';
   
@@ -104,17 +100,8 @@ export default function SubmissionManager({
     catch { return true; }
   });
   
-  // Unified Full Form View & Verification State
-  const [viewingSubmission, setViewingSubmission] = useState<Submission | null>(null);
-
   // Print Mode State
   const [printSubmission, setPrintSubmission] = useState<Submission | null>(null);
-
-  // Copy / Clone Submission State
-  const [copyingSubmission, setCopyingSubmission] = useState<Submission | null>(null);
-
-  // Direct Fill Form State (from group header)
-  const [fillingForm, setFillingForm] = useState<{ processId: string; formName: string } | null>(null);
 
   // Group Accordion Collapse State (formKey -> boolean, persisted in localStorage)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
@@ -184,19 +171,6 @@ export default function SubmissionManager({
     transition: 'background 0.15s ease, color 0.15s ease'
   };
 
-  // Notify parent container (e.g. Dashboard) when full-screen form view is active
-  useEffect(() => {
-    onViewingChange?.(Boolean(viewingSubmission || copyingSubmission || printSubmission || fillingForm));
-    return () => {
-      onViewingChange?.(false);
-    };
-  }, [viewingSubmission, copyingSubmission, printSubmission, fillingForm, onViewingChange]);
-  
-  // Supervisor verification states
-  const [supervisorName, setSupervisorName] = useState(currentUser?.role_id === 'admin' || currentUser?.role_id === 'supervisor' ? currentUser.full_name : '');
-  const [verificationNotes, setVerificationNotes] = useState('');
-  const [signingOff, setSigningOff] = useState(false);
-  
   // Filter States — prioritize external props when hoisted, fallback to internal states
   const [internalSearchTerm, setInternalSearchTerm] = useState(initialFormFilter || '');
   const [internalSignoffFilter, setInternalSignoffFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED'>('ALL');
@@ -297,16 +271,19 @@ export default function SubmissionManager({
     }
   };
 
-  // Open full WYSIWYG form view & verification directly
-  const handleOpenSubmission = async (sub: Submission) => {
-    const full = sub.formData.length > 0 ? sub : await fetchFullSubmission(sub);
-    setViewingSubmission(full);
+  // Open full WYSIWYG form view & verification via dedicated URL route
+  const handleOpenSubmission = (sub: Submission) => {
+    navigate(
+      `/submissions/${encodeURIComponent(sub.id)}?form=${encodeURIComponent(sub.formId)}`
+    );
   };
 
   // Duplicate record with full formData loaded
   const handleDuplicateSubmission = async (sub: Submission) => {
     const full = sub.formData.length > 0 ? sub : await fetchFullSubmission(sub);
-    setCopyingSubmission(full);
+    navigate(buildFormFillPath(sub.formId, sub.processId), {
+      state: { copyFromSubmission: full, returnTo: '/submissions' }
+    });
   };
 
   // Date format helper: DD/MM/YYYY only (no time)
@@ -404,7 +381,9 @@ export default function SubmissionManager({
     if (onOpenFormFiller) {
       onOpenFormFiller(group.processId, group.formId);
     } else {
-      setFillingForm({ processId: group.processId, formName: group.formId });
+      navigate(buildFormFillPath(group.formId, group.processId), {
+        state: { returnTo: '/submissions' }
+      });
     }
   };
 
@@ -514,48 +493,6 @@ export default function SubmissionManager({
     });
   }, [filteredSubmissions, processes, forms, formMetaMap, searchTerm, initialFormFilter]);
 
-  // 3. Supervisor sign-off handler
-  const handleSignOffSubmit = async (subId: string) => {
-    if (!supervisorName.trim()) {
-      setToast({ message: 'Please enter supervisor signature name.', type: 'error' });
-      return;
-    }
-
-    try {
-      setSigningOff(true);
-      const res = await fetch(`/api/submissions/${subId}/signoff`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          signedBy: supervisorName,
-          notes: verificationNotes
-        })
-      });
-
-      if (!res.ok) throw new Error('Failed to verify record');
-      const { signoffData } = await res.json();
-      
-      setToast({ message: 'Record verified and signed off.', type: 'success' });
-      
-      // Update local state & active FormFiller preview
-      setSubmissions(prev => {
-        const next = prev.map(sub => sub.id === subId ? { ...sub, supervisorSignoff: signoffData } : sub);
-        try { sessionStorage.setItem('swr_submissions', JSON.stringify(next)); } catch (_) {}
-        return next;
-      });
-      if (viewingSubmission && viewingSubmission.id === subId) {
-        setViewingSubmission(prev => prev ? { ...prev, supervisorSignoff: signoffData } : null);
-      }
-      
-      setVerificationNotes('');
-    } catch (err) {
-      console.error(err);
-      setToast({ message: 'Error verifying record.', type: 'error' });
-    } finally {
-      setSigningOff(false);
-    }
-  };
-
   // Delete submission record handler (soft delete -> Trash, preserves R2 media)
   const handleDeleteSubmission = async () => {
     if (!submissionToDelete) return;
@@ -604,149 +541,6 @@ export default function SubmissionManager({
       setToast({ message: 'Error restoring record.', type: 'error' });
     }
   };
-
-  // Unified Full WYSIWYG Form Viewer & Supervisor QMS Verification
-  if (viewingSubmission) {
-    return (
-      <>
-        <FormFiller
-          processId={viewingSubmission.processId}
-          formName={viewingSubmission.formId}
-          initialSubmission={viewingSubmission}
-          editSubmissionId={viewingSubmission.id}
-          editToken={viewingSubmission.accessToken || (viewingSubmission as any).access_token}
-          canEditSubmission={!viewingSubmission.supervisorSignoff}
-          readOnly={true}
-          onOpenReportBuilder={onOpenReportBuilder}
-          onBack={() => {
-            setViewingSubmission(null);
-            fetchData(true);
-          }}
-        />
-
-        {(viewingSubmission.supervisorSignoff || canVerify) && (
-          <div
-            className="paper-card no-print"
-            style={{
-              maxWidth: '820px',
-              margin: '1rem auto 2rem auto',
-              padding: '1.1rem 1.5rem',
-              border: '1px solid var(--neutral-border)'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', paddingBottom: '0.5rem', borderBottom: '1px solid var(--neutral-border)' }}>
-              <h4 style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', margin: 0, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                <UserCheck size={14} style={{ color: 'var(--primary)' }} />
-                <span>Supervisor QMS Verification</span>
-              </h4>
-              {viewingSubmission.supervisorSignoff ? (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', padding: '0.15rem 0.5rem', borderRadius: '12px', fontSize: '0.72rem', fontWeight: 600, background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' }}>
-                  <CheckCircle2 size={12} />
-                  <span>Verified & Sealed</span>
-                </span>
-              ) : (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: '#b45309' }}>
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
-                  <span>Pending Review</span>
-                </span>
-              )}
-            </div>
-
-            {viewingSubmission.supervisorSignoff ? (
-              <div style={{ fontSize: '0.82rem', color: 'var(--text-primary)', display: 'flex', flexWrap: 'wrap', gap: '0.75rem 1.5rem', alignItems: 'center' }}>
-                <div>
-                  <span style={{ color: 'var(--text-secondary)' }}>Verified by: </span>
-                  <strong>{viewingSubmission.supervisorSignoff.signedBy}</strong>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-secondary)' }}>Date: </span>
-                  <span>{new Date(viewingSubmission.supervisorSignoff.signedAt).toLocaleString('en-GB')}</span>
-                </div>
-                {viewingSubmission.supervisorSignoff.notes && (
-                  <div style={{ width: '100%', background: '#f8fafc', padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid var(--neutral-border)', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    <strong>Notes:</strong> {viewingSubmission.supervisorSignoff.notes}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(220px, 1.5fr) auto', gap: '0.65rem', alignItems: 'end' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                  <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Supervisor Signature Name *</label>
-                  <input
-                    type="text"
-                    value={supervisorName}
-                    onChange={(e) => setSupervisorName(e.target.value)}
-                    placeholder="Enter supervisor name"
-                    style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
-                  />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                  <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Review Notes (optional)</label>
-                  <input
-                    type="text"
-                    value={verificationNotes}
-                    onChange={(e) => setVerificationNotes(e.target.value)}
-                    placeholder="Review observations..."
-                    style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={signingOff}
-                  onClick={() => handleSignOffSubmit(viewingSubmission.id)}
-                  className="btn btn-primary btn-sm"
-                  style={{ height: '34px', padding: '0 1rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', margin: 0, whiteSpace: 'nowrap' }}
-                >
-                  <CheckCircle size={14} />
-                  <span>{signingOff ? 'Signing off...' : 'Verify & Sign Off'}</span>
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {toast && (
-          <div style={{ position: 'fixed', bottom: '1.5rem', right: '1.5rem', zIndex: 9999, display: 'flex', alignItems: 'center', gap: '0.6rem', padding: '0.75rem 1.1rem', background: toast.type === 'success' ? '#065f46' : '#991b1b', color: '#ffffff', borderRadius: '8px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)', fontSize: '0.85rem', fontWeight: 500 }}>
-            {toast.type === 'success' ? <CheckCircle size={18} /> : <AlertTriangle size={18} />}
-            <span>{toast.message}</span>
-            <button type="button" onClick={() => setToast(null)} style={{ background: 'transparent', border: 'none', color: '#ffffff', cursor: 'pointer', marginLeft: '0.5rem', padding: 0, display: 'flex', alignItems: 'center' }}>
-              <XCircle size={16} />
-            </button>
-          </div>
-        )}
-      </>
-    );
-  }
-
-  // Copy / Clone Submission mode render bypass
-  if (copyingSubmission) {
-    return (
-      <FormFiller
-        processId={copyingSubmission.processId}
-        formName={copyingSubmission.formId}
-        initialSubmission={copyingSubmission}
-        onBack={() => {
-          setCopyingSubmission(null);
-          fetchData();
-        }}
-      />
-    );
-  }
-
-  // Direct Fill Form mode render bypass
-  if (fillingForm) {
-    return (
-      <FormFiller
-        processId={fillingForm.processId}
-        formName={fillingForm.formName}
-        onOpenReportBuilder={onOpenReportBuilder}
-        onBack={() => {
-          setFillingForm(null);
-          fetchData();
-        }}
-      />
-    );
-  }
 
   // 4. Print Record render bypass
   if (printSubmission) {

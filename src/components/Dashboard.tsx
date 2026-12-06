@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom';
-import type { Process, ReportTemplateISO, TrashEntityType } from '../types';
+import { Link } from 'react-router';
+import type { ContractRecordStatus, Process, ReportTemplateISO, TrashEntityType } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { Plus, FileText, Printer, Edit2, ChevronDown, ChevronRight, SlidersHorizontal, Copy, Check, Trash2, RotateCcw, ArrowLeft, MoreHorizontal } from 'lucide-react';
 import SubmissionManager from './SubmissionManager';
@@ -10,6 +11,11 @@ import ConfirmModal from './common/ConfirmModal';
 import SystemTrashView from './common/SystemTrashView';
 import { generateNextFormId, duplicateFormTemplate, linkDuplicatedFormToSteps } from '../utils/formUtils';
 
+const MasterDataHub = lazy(() => import('./master-data/MasterDataHub'));
+const ContractsTabView = lazy(() => import('./contracts/ContractsTabView'));
+const ContractRecordsTabView = lazy(() => import('./contracts/ContractRecordsTabView'));
+const NewContractModal = lazy(() => import('./contracts/NewContractModal'));
+
 interface DashboardProps {
   onSelectProcess: (id: string) => void;
   onPrintProcess?: (id: string) => void;
@@ -18,11 +24,13 @@ interface DashboardProps {
   onOpenFormFiller?: (processId: string, formName: string, preloadedFormTemplate?: any) => void;
   onOpenReportBuilder?: (formId?: string, reportId?: string) => void;
   onOpenFormReport?: (submissionId: string) => void;
-  viewMode?: 'processes' | 'submissions' | 'reports' | 'guide' | 'trash';
-  onViewModeChange?: (mode: 'processes' | 'submissions' | 'reports' | 'guide' | 'trash') => void;
+  onOpenContractBuilder?: (templateId?: string, version?: string) => void;
+  onOpenContractFiller?: (recordId?: string, opts?: { templateId?: string; parentRecordId?: string; autoPrint?: boolean }) => void;
+  onNavigateContractsSubView?: (subView: 'documents' | 'templates' | 'master-data') => void;
+  viewMode?: 'processes' | 'submissions' | 'contracts' | 'reports' | 'guide' | 'trash';
+  contractsSubView?: 'documents' | 'templates' | 'master-data';
   initialFormFilter?: string | null;
   onClearFormFilter?: () => void;
-  onViewingSubmissionChange?: (isViewing: boolean) => void;
 }
 
 const formatStandardDate = (dateInput?: string | number | null): string => {
@@ -95,11 +103,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenFormFiller,
   onOpenReportBuilder,
   onOpenFormReport,
+  onOpenContractBuilder,
+  onOpenContractFiller,
+  onNavigateContractsSubView,
   viewMode = 'processes',
-  onViewModeChange,
+  contractsSubView: contractsSubViewProp,
   initialFormFilter = null,
-  onClearFormFilter,
-  onViewingSubmissionChange
+  onClearFormFilter
 }) => {
   const [processes, setProcesses] = useState<Process[]>(() => {
     try {
@@ -130,17 +140,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [initialFormFilter]);
 
+  const needsProcessesData = viewMode === 'processes' || viewMode === 'submissions' || viewMode === 'reports';
+  const hasFetchedProcessesRef = useRef(false);
+  const hasFetchedTrashRef = useRef(false);
+
   const [loading, setLoading] = useState(() => {
     try {
-      return !sessionStorage.getItem('swr_processes');
+      return needsProcessesData && !sessionStorage.getItem('swr_processes');
     } catch {
-      return true;
+      return needsProcessesData;
     }
   });
   const [error, setError] = useState<string | null>(null);
   const [selectedProcessVersions, setSelectedProcessVersions] = useState<Record<string, string>>({});
   const [retiredCollapsed, setRetiredCollapsed] = useState(true);
-  const [isViewingSubmission, setIsViewingSubmission] = useState(false);
   const [duplicatingFormId, setDuplicatingFormId] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
@@ -156,7 +169,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   });
   const [trashCount, setTrashCount] = useState<number>(0);
-  const [lastActiveTab, setLastActiveTab] = useState<'processes' | 'submissions' | 'reports'>('processes');
+  const [lastActiveTab, setLastActiveTab] = useState<'processes' | 'submissions' | 'contracts' | 'reports'>('processes');
+  const requestedContractsSubView = contractsSubViewProp ?? 'documents';
+  const [masterFilterMeta, setMasterFilterMeta] = useState<{ label: string; options: string[] } | null>(null);
+  const [masterSelectFilter, setMasterSelectFilter] = useState<string>('ALL');
+  const [masterDataCreateTick, setMasterDataCreateTick] = useState<number>(0);
+  const [internalContractsTick, setInternalContractsTick] = useState<number>(0);
+  const [contractStatusFilter, setContractStatusFilter] = useState<'ALL' | ContractRecordStatus>('ALL');
+  const [newContractModalState, setNewContractModalState] = useState<{
+    isOpen: boolean;
+    parentTemplateId?: string;
+    parentRecordId?: string;
+    parentLabel?: string;
+  }>({ isOpen: false });
   const [deleteTarget, setDeleteTarget] = useState<{
     entityType: 'process' | 'form' | 'report';
     id: string;
@@ -254,11 +279,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [toast]);
 
   const getFormattedVersionString = (proc: Process) => formatCleanVersion(proc.version);
-  const { hasPermission, currentUser } = useAuth();
-  const canAccessTrash = hasPermission('design_document') || currentUser?.role_id === 'admin';
+  const { hasPermission, hasAnyPermission, currentUser, isDemoSession, demoModule } = useAuth();
+  const isContractsDemo = isDemoSession && demoModule === 'contracts';
+  const canAccessTrash = !isDemoSession && (hasPermission('design_document') || hasPermission('design_contracts') || currentUser?.role_id === 'admin');
+  const canViewContractsTab = hasAnyPermission(['view_contracts', 'design_contracts']);
+  const canDesignContracts = hasPermission('design_contracts');
+  const canCreateContract = hasPermission('create_contract');
+  const effectiveContractsSubView =
+    requestedContractsSubView === 'documents' && !hasPermission('view_contracts') && canDesignContracts
+      ? 'templates'
+      : requestedContractsSubView;
+  const contractsSubView = effectiveContractsSubView;
 
   useEffect(() => {
-    if (viewMode === 'processes' || viewMode === 'submissions' || viewMode === 'reports') {
+    if (viewMode === 'processes' || viewMode === 'submissions' || viewMode === 'contracts' || viewMode === 'reports') {
       setLastActiveTab(viewMode);
     }
   }, [viewMode]);
@@ -316,11 +350,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   useEffect(() => {
+    if (isContractsDemo) {
+      setLoading(false);
+      return;
+    }
+    if (!hasFetchedTrashRef.current) {
+      hasFetchedTrashRef.current = true;
+      fetchTrashCount();
+    }
+    if (!needsProcessesData) {
+      setLoading(false);
+      return;
+    }
+    if (hasFetchedProcessesRef.current) return;
+    hasFetchedProcessesRef.current = true;
     const hasCache = !!sessionStorage.getItem('swr_processes');
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchProcesses(hasCache);
-    fetchTrashCount();
-  }, []);
+  }, [isContractsDemo, needsProcessesData]);
 
 
 
@@ -402,6 +449,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       });
       if (!res.ok) throw new Error('Unable to undo delete');
       setToast({ message: 'Item restored successfully.', type: 'success' });
+      setInternalContractsTick(t => t + 1);
       await Promise.all([fetchProcesses(true), fetchTrashCount()]);
     } catch (err) {
       console.error(err);
@@ -1226,51 +1274,144 @@ export const Dashboard: React.FC<DashboardProps> = ({
     transition: 'all 0.15s ease',
     background: active ? '#ffffff' : 'transparent',
     color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-    boxShadow: active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none'
+    boxShadow: active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+    textDecoration: 'none'
   });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 145px)' }}>
       <div style={{ flex: 1 }}>
       {/* Unified Single-Row Control Bar */}
-      {!(isViewingSubmission && viewMode === 'submissions') && (
-        <DashboardToolbar
+      <DashboardToolbar
           bare
           hideSearch={viewMode === 'guide'}
+          searchPlacement="right"
+          filtersPlacement="right"
+          searchWidth={viewMode === 'contracts' ? '220px' : '240px'}
           searchQuery={viewMode === 'submissions' ? submissionSearchTerm : searchQuery}
           onSearchChange={viewMode === 'submissions' ? setSubmissionSearchTerm : setSearchQuery}
           placeholder={
             viewMode === 'submissions'
               ? 'Search submissions...'
-              : viewMode === 'reports'
-                ? 'Search reports...'
-                : viewMode === 'trash'
-                  ? 'Search trash...'
-                  : 'Search processes or forms...'
+              : viewMode === 'contracts'
+                ? (contractsSubView === 'master-data' ? 'Search master data...' : contractsSubView === 'templates' ? 'Search templates...' : 'Search contracts...')
+                : viewMode === 'reports'
+                  ? 'Search reports...'
+                  : viewMode === 'trash'
+                    ? 'Search trash...'
+                    : 'Search processes or forms...'
           }
           leading={
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', background: '#eef2f6', padding: '3px', borderRadius: '8px', border: '1px solid var(--neutral-border)', height: '36px', boxSizing: 'border-box', flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => { onViewModeChange && onViewModeChange('processes'); setSearchQuery(''); onClearFormFilter && onClearFormFilter(); }}
-                style={segmentedTabBtnStyle(viewMode === 'processes')}
-              >
-                Processes
-              </button>
-              <button
-                type="button"
-                onClick={() => { onViewModeChange && onViewModeChange('submissions'); setSearchQuery(''); }}
-                style={segmentedTabBtnStyle(viewMode === 'submissions')}
-              >
-                Submissions
-              </button>
-              <button
-                type="button"
-                onClick={() => { onViewModeChange && onViewModeChange('reports'); setSearchQuery(''); }}
-                style={segmentedTabBtnStyle(viewMode === 'reports')}
-              >
-                Reports
-              </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+              {!isContractsDemo && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px', background: '#eef2f6', padding: '3px', borderRadius: '8px', border: '1px solid var(--neutral-border)', height: '36px', boxSizing: 'border-box', flexShrink: 0 }}>
+                  <Link
+                    to="/processes"
+                    onClick={() => { setSearchQuery(''); onClearFormFilter && onClearFormFilter(); }}
+                    style={segmentedTabBtnStyle(viewMode === 'processes')}
+                  >
+                    Processes
+                  </Link>
+                  <Link
+                    to="/submissions"
+                    onClick={() => setSearchQuery('')}
+                    style={segmentedTabBtnStyle(viewMode === 'submissions')}
+                  >
+                    Submissions
+                  </Link>
+                  {canViewContractsTab && (
+                    <Link
+                      to={hasPermission('view_contracts') ? '/contracts' : '/contracts/templates'}
+                      onClick={() => setSearchQuery('')}
+                      style={segmentedTabBtnStyle(viewMode === 'contracts')}
+                    >
+                      Contracts
+                    </Link>
+                  )}
+                  <Link
+                    to="/reports"
+                    onClick={() => setSearchQuery('')}
+                    style={segmentedTabBtnStyle(viewMode === 'reports')}
+                  >
+                    Reports
+                  </Link>
+                </div>
+              )}
+
+              {viewMode === 'contracts' && (
+                canDesignContracts ? (
+                  <>
+                    {!isContractsDemo && (
+                      <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', flexShrink: 0 }} />
+                    )}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}>
+                      {hasPermission('view_contracts') && (
+                        <Link
+                          to="/contracts"
+                          onClick={() => setSearchQuery('')}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            borderBottom: contractsSubView === 'documents' ? '2px solid var(--text-primary)' : '2px solid transparent',
+                            borderRadius: 0,
+                            padding: '0.45rem 0.55rem',
+                            fontSize: '0.83rem',
+                            fontWeight: contractsSubView === 'documents' ? 600 : 500,
+                            color: contractsSubView === 'documents' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                            cursor: 'pointer',
+                            margin: 0,
+                            textDecoration: 'none'
+                          }}
+                        >
+                          Documents
+                        </Link>
+                      )}
+                      <Link
+                        to="/contracts/templates"
+                        onClick={() => setSearchQuery('')}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          borderBottom: contractsSubView === 'templates' ? '2px solid var(--text-primary)' : '2px solid transparent',
+                          borderRadius: 0,
+                          padding: '0.45rem 0.55rem',
+                          fontSize: '0.83rem',
+                          fontWeight: contractsSubView === 'templates' ? 600 : 500,
+                          color: contractsSubView === 'templates' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          cursor: 'pointer',
+                          margin: 0,
+                          textDecoration: 'none'
+                        }}
+                      >
+                        Templates
+                      </Link>
+                      <Link
+                        to="/contracts/master-data"
+                        onClick={() => setSearchQuery('')}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          borderBottom: contractsSubView === 'master-data' ? '2px solid var(--text-primary)' : '2px solid transparent',
+                          borderRadius: 0,
+                          padding: '0.45rem 0.55rem',
+                          fontSize: '0.83rem',
+                          fontWeight: contractsSubView === 'master-data' ? 600 : 500,
+                          color: contractsSubView === 'master-data' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          cursor: 'pointer',
+                          margin: 0,
+                          textDecoration: 'none'
+                        }}
+                      >
+                        Master Data
+                      </Link>
+                    </div>
+                  </>
+                ) : isContractsDemo ? (
+                  <span style={{ fontSize: '0.92rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Documents
+                  </span>
+                ) : null
+              )}
             </div>
           }
           filters={
@@ -1285,129 +1426,134 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <option value="PENDING">Pending Review</option>
                 <option value="VERIFIED">Verified</option>
               </select>
+            ) : viewMode === 'contracts' && contractsSubView === 'documents' ? (
+              <select
+                aria-label="Filter by contract status"
+                value={contractStatusFilter}
+                onChange={(e) => setContractStatusFilter(e.target.value as any)}
+                style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="DRAFT">Draft</option>
+                <option value="ISSUED">Issued</option>
+                <option value="VOID">Void</option>
+              </select>
+            ) : viewMode === 'contracts' && contractsSubView === 'master-data' && masterFilterMeta ? (
+              <select
+                aria-label={`Filter by ${masterFilterMeta.label}`}
+                value={masterSelectFilter}
+                onChange={(e) => setMasterSelectFilter(e.target.value)}
+                style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
+              >
+                <option value="ALL">All Types</option>
+                {masterFilterMeta.options.map(opt => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+            ) : undefined
+          }
+          utilityActions={
+            viewMode !== 'guide' && canAccessTrash ? (
+              <Link
+                to={viewMode === 'trash' ? `/${lastActiveTab}` : '/trash'}
+                title="Trash"
+                aria-label="Trash"
+                onClick={() => setSearchQuery('')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  height: '36px',
+                  padding: '0 0.55rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent',
+                  color: viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  margin: 0,
+                  textDecoration: 'none',
+                  transition: 'background 0.15s ease, color 0.15s ease'
+                }}
+                onMouseEnter={e => {
+                  if (viewMode !== 'trash') {
+                    e.currentTarget.style.background = '#e2e8f0';
+                    e.currentTarget.style.color = 'var(--text-primary)';
+                  }
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.background = viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent';
+                  e.currentTarget.style.color = viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)';
+                }}
+              >
+                <Trash2 size={15} />
+                {trashCount > 0 && (
+                  <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
+                    {trashCount}
+                  </span>
+                )}
+              </Link>
             ) : undefined
           }
           actions={
             <>
-              {viewMode !== 'guide' && canAccessTrash && (
-                <button
-                  type="button"
-                  title="Trash"
-                  aria-label="Trash"
-                  onClick={() => {
-                    if (viewMode === 'trash') {
-                      onViewModeChange && onViewModeChange(lastActiveTab);
-                    } else {
-                      onViewModeChange && onViewModeChange('trash');
-                    }
-                    setSearchQuery('');
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    height: '36px',
-                    padding: '0 0.55rem',
-                    borderRadius: '8px',
-                    border: 'none',
-                    background: viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent',
-                    color: viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)',
-                    fontSize: '0.78rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    margin: 0,
-                    transition: 'background 0.15s ease, color 0.15s ease'
-                  }}
-                  onMouseEnter={e => {
-                    if (viewMode !== 'trash') {
-                      e.currentTarget.style.background = '#e2e8f0';
-                      e.currentTarget.style.color = 'var(--text-primary)';
-                    }
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.background = viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent';
-                    e.currentTarget.style.color = viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)';
-                  }}
-                >
-                  <Trash2 size={15} />
-                  {trashCount > 0 && (
-                    <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
-                      {trashCount}
-                    </span>
-                  )}
-                </button>
-              )}
-
               {viewMode === 'trash' ? (
-                <button
-                  type="button"
+                <Link
+                  to={`/${lastActiveTab}`}
                   className="btn btn-secondary"
-                  onClick={() => {
-                    onViewModeChange && onViewModeChange(lastActiveTab);
-                    setSearchQuery('');
-                  }}
-                  style={{ margin: 0, height: '36px', padding: '0 0.8rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.35rem', boxShadow: 'none' }}
+                  onClick={() => setSearchQuery('')}
+                  style={{ margin: 0, height: '36px', padding: '0 0.8rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.35rem', boxShadow: 'none', textDecoration: 'none' }}
                 >
                   <ArrowLeft size={14} />
                   <span>Back</span>
-                </button>
+                </Link>
               ) : viewMode === 'processes' && hasPermission('design_document') ? (
                 <button
                   type="button"
+                  className="toolbar-create-btn"
+                  title="New"
+                  aria-label="New"
                   onClick={() => onEditProcess(null)}
-                  style={{
-                    margin: 0,
-                    height: '36px',
-                    padding: '0 0.85rem',
-                    borderRadius: '8px',
-                    border: 'none',
-                    background: 'var(--primary)',
-                    color: '#ffffff',
-                    fontSize: '0.8rem',
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    cursor: 'pointer',
-                    transition: 'background 0.15s ease'
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--secondary)'; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--primary)'; }}
                 >
-                  <Plus size={15} strokeWidth={2.25} />
-                  <span>New</span>
+                  <Plus size={16} strokeWidth={2} />
+                </button>
+              ) : viewMode === 'contracts' && (
+                (contractsSubView === 'documents' && canCreateContract) ||
+                (contractsSubView === 'templates' && canDesignContracts && Boolean(onOpenContractBuilder)) ||
+                (contractsSubView === 'master-data' && canDesignContracts)
+              ) ? (
+                <button
+                  type="button"
+                  className={contractsSubView === 'documents' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
+                  title="New"
+                  aria-label="New"
+                  onClick={() => {
+                    if (contractsSubView === 'documents') {
+                      setNewContractModalState({ isOpen: true });
+                    } else if (contractsSubView === 'master-data') {
+                      setMasterDataCreateTick(t => t + 1);
+                    } else if (onOpenContractBuilder) {
+                      onOpenContractBuilder();
+                    }
+                  }}
+                >
+                  <Plus size={16} strokeWidth={2} />
                 </button>
               ) : viewMode === 'reports' && hasPermission('design_document') && onOpenReportBuilder ? (
                 <button
                   type="button"
+                  className="toolbar-create-btn"
+                  title="New"
+                  aria-label="New"
                   onClick={() => onOpenReportBuilder()}
-                  style={{
-                    margin: 0,
-                    height: '36px',
-                    padding: '0 0.85rem',
-                    borderRadius: '8px',
-                    border: 'none',
-                    background: 'var(--primary)',
-                    color: '#ffffff',
-                    fontSize: '0.8rem',
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    cursor: 'pointer',
-                    transition: 'background 0.15s ease'
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.background = 'var(--secondary)'; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = 'var(--primary)'; }}
                 >
-                  <Plus size={15} strokeWidth={2.25} />
-                  <span>New</span>
+                  <Plus size={16} strokeWidth={2} />
                 </button>
               ) : null}
             </>
           }
         />
-      )}
 
       {error && (
         <div className="paper-card" style={{ borderColor: 'var(--danger)', color: 'var(--danger)', background: '#fee2e2' }}>
@@ -1415,7 +1561,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
 
-      {loading ? (
+      {loading && needsProcessesData ? (
         <div style={{ textAlign: 'center', padding: '3rem' }}>
           <p>Loading processes database...</p>
         </div>
@@ -1433,13 +1579,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             onClearFormFilter?.();
           }}
           onOpenReport={onOpenFormReport}
-          onOpenReportBuilder={onOpenReportBuilder}
           onOpenFormFiller={onOpenFormFiller}
           onTrashChanged={fetchTrashCount}
-          onViewingChange={(isViewing) => {
-            setIsViewingSubmission(isViewing);
-            onViewingSubmissionChange?.(isViewing);
-          }}
         />
       ) : viewMode === 'trash' ? (
         <SystemTrashView
@@ -1453,6 +1594,81 @@ export const Dashboard: React.FC<DashboardProps> = ({
         />
       ) : viewMode === 'guide' ? (
         <BPMNGuide />
+      ) : viewMode === 'contracts' ? (
+        contractsSubView === 'master-data' ? (
+          <Suspense
+            fallback={
+              <div className="paper-card" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)', marginBottom: 0 }}>
+                Loading master data...
+              </div>
+            }
+          >
+            <MasterDataHub
+              isEmbedded
+              externalSearchQuery={searchQuery}
+              onClearExternalSearch={() => setSearchQuery('')}
+              externalSelectFilter={masterSelectFilter}
+              onExternalSelectFilterChange={setMasterSelectFilter}
+              onFilterMetaChange={setMasterFilterMeta}
+              createRecordTick={masterDataCreateTick}
+              onTrashChanged={fetchTrashCount}
+            />
+          </Suspense>
+        ) : contractsSubView === 'templates' ? (
+          <Suspense
+            fallback={
+              <div className="paper-card" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)', marginBottom: 0 }}>
+                Loading templates...
+              </div>
+            }
+          >
+            <ContractsTabView
+              searchQuery={searchQuery}
+              refreshTick={internalContractsTick}
+              onClearSearch={() => setSearchQuery('')}
+              onOpenBuilder={(tplId, ver) => onOpenContractBuilder && onOpenContractBuilder(tplId, ver)}
+              onTrashChanged={fetchTrashCount}
+              onToast={(t) => setToast(t)}
+            />
+          </Suspense>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="paper-card" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)', marginBottom: 0 }}>
+                Loading contracts...
+              </div>
+            }
+          >
+            <ContractRecordsTabView
+              searchQuery={searchQuery}
+              statusFilter={contractStatusFilter}
+              refreshTick={internalContractsTick}
+              onClearSearch={() => {
+                setSearchQuery('');
+                setContractStatusFilter('ALL');
+              }}
+              onOpenRecord={(recId, autoPrint) => onOpenContractFiller && onOpenContractFiller(recId, { autoPrint })}
+              onRequestNewContract={() => setNewContractModalState({ isOpen: true })}
+              onCreateChildContract={({ parentRecord, childTemplates }) => {
+              if (childTemplates.length === 1) {
+                onOpenContractFiller?.(undefined, {
+                  templateId: childTemplates[0].templateId,
+                  parentRecordId: parentRecord.id
+                });
+              } else if (childTemplates.length > 1) {
+                setNewContractModalState({
+                  isOpen: true,
+                  parentTemplateId: parentRecord.templateId,
+                  parentRecordId: parentRecord.id,
+                  parentLabel: parentRecord.documentNumber || parentRecord.title
+                });
+              }
+            }}
+            onTrashChanged={fetchTrashCount}
+            onToast={(t) => setToast(t)}
+          />
+          </Suspense>
+        )
       ) : viewMode === 'reports' ? (
         (() => {
           const filteredReports = reportTemplates.filter(r => {
@@ -1470,37 +1686,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 className="paper-card"
                 style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
               >
-                <div style={{ textAlign: 'center', padding: '4rem 2rem' }}>
-                  <FileText size={48} style={{ color: 'var(--text-secondary)', marginBottom: '1rem', opacity: 0.5 }} />
-                  <h3>No Report Templates Found</h3>
-                  <p style={{ maxWidth: '480px', margin: '0 auto 1.5rem auto', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-                    {searchQuery
-                      ? 'No report templates match your search query. Try clearing the filter or checking your spelling.'
-                      : 'There are currently no report templates created. Click below to design your first report template.'}
-                  </p>
+                <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
+                  <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
+                  <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                    {searchQuery ? 'No matching reports' : 'No reports yet'}
+                  </div>
                   {searchQuery ? (
-                    <button className="btn btn-secondary" onClick={() => setSearchQuery('')}>Clear Search</button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearchQuery('')} style={{ margin: 0 }}>
+                      Clear
+                    </button>
                   ) : (
                     hasPermission('design_document') && onOpenReportBuilder && (
                       <button
                         type="button"
+                        className="empty-state-action-link"
                         onClick={() => onOpenReportBuilder()}
-                        style={{
-                          height: '36px',
-                          padding: '0 0.9rem',
-                          borderRadius: '8px',
-                          border: 'none',
-                          background: 'var(--primary)',
-                          color: '#ffffff',
-                          fontSize: '0.82rem',
-                          fontWeight: 600,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.35rem',
-                          cursor: 'pointer'
-                        }}
                       >
-                        <Plus size={15} strokeWidth={2.25} />
+                        <Plus size={14} />
                         <span>New</span>
                       </button>
                     )
@@ -1622,37 +1824,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="paper-card"
               style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
             >
-              <div style={{ textAlign: 'center', padding: '4rem 2rem' }}>
-                <FileText size={48} style={{ color: 'var(--text-secondary)', marginBottom: '1rem', opacity: 0.5 }} />
-                <h3>No Processes Found</h3>
-                <p style={{ maxWidth: '480px', margin: '0 auto 1.5rem auto' }}>
-                  {searchQuery
-                    ? 'No results match your search query. Try clearing the filter or checking your spelling.'
-                    : 'The repository is currently empty. Get started by creating your first process standard.'}
-                </p>
+              <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
+                <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
+                <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                  {searchQuery ? 'No matching processes' : 'No processes yet'}
+                </div>
                 {searchQuery ? (
-                  <button className="btn btn-secondary" onClick={() => setSearchQuery('')}>Clear Search</button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearchQuery('')} style={{ margin: 0 }}>
+                    Clear
+                  </button>
                 ) : (
                   hasPermission('design_document') && (
                     <button
                       type="button"
+                      className="empty-state-action-link"
                       onClick={() => onEditProcess(null)}
-                      style={{
-                        height: '36px',
-                        padding: '0 0.9rem',
-                        borderRadius: '8px',
-                        border: 'none',
-                        background: 'var(--primary)',
-                        color: '#ffffff',
-                        fontSize: '0.82rem',
-                        fontWeight: 600,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.35rem',
-                        cursor: 'pointer'
-                      }}
                     >
-                      <Plus size={15} strokeWidth={2.25} />
+                      <Plus size={14} />
                       <span>New</span>
                     </button>
                   )
@@ -2091,14 +2279,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
         document.body
       )}
 
-      {!(isViewingSubmission && viewMode === 'submissions') && (
-        <footer className="quote-footer no-print" style={{ marginTop: '2.5rem' }}>
-          <span>
-            “We believe <strong>common sense</strong> and <strong>simplicity</strong> are usually better guidelines than unnecessary sophistication and complexity.”
-          </span>
-          <span className="quote-attribution">— AB InBev’s 7<sup>th</sup> principle</span>
-        </footer>
-      )}
+      <footer className="quote-footer no-print" style={{ marginTop: '2.5rem' }}>
+        <span>
+          “We believe <strong>common sense</strong> and <strong>simplicity</strong> are usually better guidelines than unnecessary sophistication and complexity.”
+        </span>
+        <span className="quote-attribution">— AB InBev’s 7<sup>th</sup> principle</span>
+      </footer>
       <ConfirmModal
         isOpen={Boolean(deleteTarget)}
         title="Delete item?"
@@ -2122,6 +2308,27 @@ export const Dashboard: React.FC<DashboardProps> = ({
         onCancel={() => setDeleteTarget(null)}
       />
 
+      {newContractModalState.isOpen && (
+        <Suspense fallback={null}>
+          <NewContractModal
+            isOpen={newContractModalState.isOpen}
+            canDesignTemplates={canDesignContracts}
+            parentTemplateIdFilter={newContractModalState.parentTemplateId || null}
+            parentRecordLabel={newContractModalState.parentLabel || null}
+            onClose={() => setNewContractModalState({ isOpen: false })}
+            onSelectTemplate={(tplId) => {
+              const pId = newContractModalState.parentRecordId;
+              setNewContractModalState({ isOpen: false });
+              onOpenContractFiller?.(undefined, { templateId: tplId, parentRecordId: pId });
+            }}
+            onOpenDraftTemplate={(tplId, ver) => {
+              setNewContractModalState({ isOpen: false });
+              onOpenContractBuilder?.(tplId, ver);
+            }}
+            onGoToTemplates={() => onNavigateContractsSubView?.('templates')}
+          />
+        </Suspense>
+      )}
       {toast && (
         <div style={{
           position: 'fixed',

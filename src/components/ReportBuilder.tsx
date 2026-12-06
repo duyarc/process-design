@@ -37,6 +37,7 @@ import ConfirmModal from './common/ConfirmModal';
 import PrintReport from './print/PrintReport';
 import PrintScoring from './print/PrintScoring';
 import { useAuth } from '../context/AuthContext';
+import { useUnsavedNavigationGuard } from '../hooks/useUnsavedNavigationGuard';
 import {
   FileText,
   Grid,
@@ -744,6 +745,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string>(() => getReportSnapshot(template));
   const currentSnapshot = getReportSnapshot(template);
   const isSaved = lastSavedSnapshot !== '' && lastSavedSnapshot === currentSnapshot;
+  const navGuard = useUnsavedNavigationGuard(!loading && !isSaved);
 
   const [showPrintPreview, setShowPrintPreview] = useState<boolean>(false);
   const [confirmModal, setConfirmModal] = useState<{
@@ -6659,6 +6661,18 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
         onCancel={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
+      />
+
+      {/* Browser Back / Forward / Route Navigation Guard */}
+      <ConfirmModal
+        isOpen={navGuard.isBlocked}
+        title="Thoát không lưu?"
+        message="Bạn có các thay đổi chưa được lưu trong báo cáo. Bạn có chắc muốn thoát mà không lưu?"
+        confirmText="Thoát không lưu"
+        cancelText="Ở lại"
+        variant="warning"
+        onConfirm={navGuard.proceed}
+        onCancel={navGuard.reset}
       />
     </div>
   );

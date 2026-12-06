@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router';
 import type { Process } from '../types';
 import { sanitizeLabel, to5SFileName, toFormSlug } from '../utils/formUtils';
 import { useAuth } from '../context/AuthContext';
@@ -39,6 +40,7 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
   initialTriggerPrint,
   isSharedView = false
 }) => {
+  const navigate = useNavigate();
   const [process, setProcess] = useState<Process | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [allVersions, setAllVersions] = useState<Process[]>([]);
@@ -74,11 +76,11 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     const slug = toFormSlug(displayName) || targetFormId;
 
     if (isSharedView) {
-      window.location.href = '/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId);
+      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
     } else if (onOpenFormFiller) {
       onOpenFormFiller(process?.id || processId, targetFormId, liveForm || formData);
     } else {
-      window.location.href = '/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId);
+      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
     }
   };
 
@@ -382,6 +384,10 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     <div className="print-container">
       <style>{`
         @media print {
+          @page {
+            size: A4 landscape;
+            margin: 10mm;
+          }
           .app-container,
           .main-content {
             display: block !important;

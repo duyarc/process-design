@@ -9,7 +9,7 @@
 | **Module Name** | Report Builder |
 | **Status** | Implemented & Verified |
 | **Document Version** | 5.16 |
-| **Verified At Commit** | (2026-11-06) — renderReportField unlabeled field height reservation with \u00A0 verified against printShared source |
+| **Verified At Commit** | (2026-12-05) — `ReportBuilder` URL routes (`/reports/new`, `/reports/:reportId/edit`), `FormReport` (`/submissions/:submissionId/report`), and `useUnsavedNavigationGuard` (`ConfirmModal`) verified against source |
 
 ### Quick File Index
 
@@ -128,6 +128,7 @@ Mọi thành phần biểu đồ trong hệ thống (Bar Chart, Radar Chart, Ins
 
 | Date | Change |
 |---|---|
+| 2026-12-05 | **URL Routing & Unsaved Navigation Guard (`ReportBuilder`, `WorkspaceRoutes`):** Wired `/reports/new`, `/reports/:reportId/edit`, and `/submissions/:submissionId/report` routes, and added `useUnsavedNavigationGuard(!loading && !isSaved)` with `ConfirmModal` in `ReportBuilder.tsx`. |
 | 2026-11-06 | **INFO_GRID Unlabeled Field Label Reservation in `printShared.tsx` (`printShared`):** Updated `renderReportField` to retain label row with `\u00A0`, `minHeight: '1.2em'`, and `userSelect: cleanLabel ? 'auto' : 'none'` when `!isLabelHidden` even if `cleanLabel` is empty, ensuring field inputs/boxes align horizontally with adjacent fields across reports. |
 | 2026-10-13 | **`INFO_GRID` Long Label Wrapping in `PrintScoring.tsx` (`PrintScoring`):** Synchronized `PrintScoring.tsx` with `PrintBlankForm.tsx` and `PrintFilledForm.tsx` by detecting long single-line text/number question labels (`isLongTextLabel` when `cleanLabel.length > 45 || cleanLabel.includes('\n')`) and rendering them with `whiteSpace: 'pre-wrap'`, `wordBreak: 'break-word'`, `flexDirection: 'column'`, and full-width (`width: '100%'`) dotted baseline so long assessment questions never overflow the A4 print sheet width. |
 | 2026-09-29 | **Unified Chart Semantic Color Specification (`reportChartUtils`, `BarChartBlock`, `RadarChartBlock`, `BarChartInspector`, `RadarChartInspector`):** (1) Eliminated hardcoded `var(--primary)` (`#0d9488`) on overall chart summary elements in `BarChartBlock.tsx` (overall score text, overall progress bar fill, commentary box `borderLeft`, and `displayNum` badge) and `RadarChartBlock.tsx` (overall score text and `displayNum` badge), synchronizing 100% of chart visuals to `getScoreColorHex(activeOverallScore)` (`>= 3.5` `#0d9488`, `2.0–3.4` `#d97706`, `< 2.0` `#ef4444`). (2) Updated `BarChartInspector.tsx` and `RadarChartInspector.tsx` summary score badge to use `getScoreColorHex(boundField ? boundField.score : combinedScore)` instead of hardcoded `#d97706`. (3) Documented Section 3.1 in `DESIGN_REPORT_BUILDER.md` as the Single Source of Truth for chart score colors. |
