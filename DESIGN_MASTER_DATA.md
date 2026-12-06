@@ -9,7 +9,7 @@
 | **Module Name** | Master Data |
 | **Status** | Active Development |
 | **Document Version** | 1.0 |
-| **Verified At Commit** | (2026-12-06) — `MasterDataHub` PA B Full-Width Single Hero Sheet (`master-strip-tab` Top List Strip, uppercase `thead`, `isTabularMasterField`/`getMasterColumnWidth`, `.dashboard-more-trigger` quiet actions, `onActiveListNameChange`), hoisted `All Types` filter, calm `.empty-state-action-link`, `MasterListSchemaModal`, `MasterRecordDrawer`, `masterDataUtils`, `createMasterDataModule` (`master_lists`, `master_records`), and contracts RBAC guards (`design_contracts` / `create_contract`) verified against source |
+| **Verified At Commit** | (2026-12-06) — Master Data speed optimization (`GET /api/master-data/bootstrap`, `idx_master_records_list_active`, `swr_master_lists`/`swr_master_records`, lazy `MasterListSchemaModal`/`MasterRecordDrawer`, client-side `allRecords` tab switch, `!isEmbedded` trash guard), `MasterDataHub` PA B Full-Width Single Hero Sheet (`master-strip-tab` Top List Strip, uppercase `thead`, `isTabularMasterField`/`getMasterColumnWidth`, `.dashboard-more-trigger`, `onActiveListNameChange`), hoisted `All Types` filter, calm `.empty-state-action-link`, `masterDataUtils`, `createMasterDataModule` (`master_lists`, `master_records`), and contracts RBAC guards verified against source |
 
 ### Quick File Index
 
@@ -72,6 +72,7 @@ Database tables (created lazily by `ensureMasterDataSchema` in `server/routes/ma
 
 | Method | Endpoint | Purpose |
 |---|---|---|
+| `GET` | `/api/master-data/bootstrap` | Single-round payload returning active `lists` (with computed `recordCount`) and active `records` |
 | `GET` | `/api/master-data/lists` | List active `MasterList` rows with active `recordCount` |
 | `POST` | `/api/master-data/lists` | Create a new `MasterList` (409 on duplicate `code`) |
 | `PUT` | `/api/master-data/lists/:id` | Update `MasterList` metadata/fields and re-sync record titles |
@@ -86,7 +87,8 @@ Database tables (created lazily by `ensureMasterDataSchema` in `server/routes/ma
 
 ## 5. Key Invariants
 
-- **Vercel Lazy Schema & Seed-Once Guard:** `ensureMasterDataSchema()` runs lazily on every `/api/master-data/*` and `/api/trash/*` call and checks `SELECT COUNT(*) FROM master_lists` (including soft-deleted rows) so deleting all lists never auto-respawns starter data.
+- **Vercel Lazy Schema & Seed-Once Guard:** `ensureMasterDataSchema()` runs lazily on every `/api/master-data/*` and `/api/trash/*` call and checks `SELECT COUNT(*) FROM master_lists` (including soft-deleted rows) so deleting all lists never auto-respawns starter data. Composite index `idx_master_records_list_active` accelerates per-list active record scans.
+- **Single-Round Bootstrap, SWR Cache & Zero-Latency Tab Switching:** `MasterDataHub` hydrates immediately from `sessionStorage` (`swr_master_lists`, `swr_master_records`), revalidates via `GET /api/master-data/bootstrap` (falling back to `/lists` + `/records` on `404`), skips `/api/trash/count` when `isEmbedded`, filters `records` client-side from `allRecords` via `useMemo` (`0 ms` list tab switching without redundant `/lists/:id/records` fetches), and lazy-loads `MasterListSchemaModal` and `MasterRecordDrawer` on demand.
 - **Stable Field Keying:** `MasterListSchemaModal` uses `field.id` as the React key and computes `slugifyMasterKey` on `onBlur` so Vietnamese IME typing never loses focus.
 - **Relation Storage:** `relation` fields store the target `MasterRecord.id` inside `data[field.key]` without SQL join tables.
 
@@ -108,3 +110,4 @@ Database tables (created lazily by `ensureMasterDataSchema` in `server/routes/ma
 | 2026-12-05 | `CURRENT` | **URL Query Sync (`MasterDataHub.tsx`):** Mounted `MasterDataHub` at `/contracts/master-data` and synchronized `selectedListId` with `?list=:listId` via `useSearchParams` (`replace: true`) so F5 reload preserves the active list. |
 | 2026-12-06 | `CURRENT` | **Hoisted `All Types` Filter, Icon `+` Toolbar & Calm Empty States (`MasterDataHub.tsx`, `Dashboard.tsx`):** Replaced `onSelectedListChange` with `externalSelectFilter`/`onExternalSelectFilterChange`/`onFilterMetaChange` so `All Types` sits inside `DashboardToolbar`'s right query cluster when embedded, converted `+` to a neutral `36×36px` `.toolbar-create-btn` icon, and removed verbose empty-state filler copy in favor of `.empty-state-action-link`. |
 | 2026-12-06 | `CURRENT` | **PA B Full-Width Single Hero Sheet & Top List Strip (`MasterDataHub.tsx`, `Dashboard.tsx`, `DashboardToolbar.tsx`, `src/index.css`):** Replaced the 2-column split cards with a single `minHeight: 340px` full-width sheet featuring an integrated `.master-strip-tab` Top List Strip + inline `+` trigger, unified uppercase `thead`, proportional widths (`getMasterColumnWidth`) & `tabular-nums` (`isTabularMasterField`), quiet `.dashboard-more-trigger` actions, upright `.dashboard-toolbar-search` context placeholder (`onActiveListNameChange`), and `.toolbar-create-btn--accent` CTA. |
+| 2026-12-06 | `CURRENT` | **Master Data Load Optimization (`server/routes/masterData.cjs`, `MasterDataHub.tsx`):** Added `GET /api/master-data/bootstrap` & `idx_master_records_list_active`, removed redundant second-round `/lists/:id/records` & embedded `/api/trash/count` fetches via `useMemo`-filtered `allRecords`, added `sessionStorage` SWR (`swr_master_lists`, `swr_master_records`), and lazy-loaded `MasterListSchemaModal` & `MasterRecordDrawer`. |

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom';
 import { useSearchParams } from 'react-router';
 import { Plus, MoreHorizontal, Edit2, Copy, Trash2, Check, RotateCcw, Database } from 'lucide-react';
@@ -6,10 +6,25 @@ import type { MasterFieldDef, MasterList, MasterRecord, TrashEntityType } from '
 import { useAuth } from '../../context/AuthContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
-import MasterListSchemaModal from './MasterListSchemaModal';
-import MasterRecordDrawer from './MasterRecordDrawer';
 import { getVisibleTableFields, formatMasterFieldValue } from '../../utils/masterDataUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
+
+const MasterListSchemaModal = lazy(() => import('./MasterListSchemaModal'));
+const MasterRecordDrawer = lazy(() => import('./MasterRecordDrawer'));
+
+const SWR_MASTER_LISTS_KEY = 'swr_master_lists';
+const SWR_MASTER_RECORDS_KEY = 'swr_master_records';
+
+function readCachedJsonArray<T>(key: string): T[] | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 interface MasterDataHubProps {
   onOpenTrash?: () => void;
@@ -70,12 +85,21 @@ export default function MasterDataHub({
   const canEdit = hasPermission('design_contracts');
   const canAccessTrash = canEdit || currentUser?.role_id === 'admin';
 
-  const [lists, setLists] = useState<MasterList[]>([]);
-  const [selectedListId, setSelectedListId] = useState<string | null>(null);
-  const [records, setRecords] = useState<MasterRecord[]>([]);
-  const [allRecords, setAllRecords] = useState<MasterRecord[]>([]);
-  const [loadingLists, setLoadingLists] = useState(true);
-  const [loadingRecords, setLoadingRecords] = useState(false);
+  const initialListParamRef = useRef<string | null>(searchParams.get('list'));
+  const initialCachedLists = useMemo(() => readCachedJsonArray<MasterList>(SWR_MASTER_LISTS_KEY), []);
+  const initialCachedRecords = useMemo(() => readCachedJsonArray<MasterRecord>(SWR_MASTER_RECORDS_KEY), []);
+  const hasInitialCache = Boolean(initialCachedLists && initialCachedRecords);
+  const hasLoadedOnceRef = useRef<boolean>(hasInitialCache);
+
+  const [lists, setLists] = useState<MasterList[]>(() => initialCachedLists ?? []);
+  const [selectedListId, setSelectedListId] = useState<string | null>(() => {
+    if (!initialCachedLists || initialCachedLists.length === 0) return null;
+    const preferred = initialListParamRef.current;
+    if (preferred && initialCachedLists.some(l => l.id === preferred)) return preferred;
+    return initialCachedLists[0]?.id || null;
+  });
+  const [allRecords, setAllRecords] = useState<MasterRecord[]>(() => initialCachedRecords ?? []);
+  const [loadingLists, setLoadingLists] = useState<boolean>(() => !hasInitialCache);
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,6 +152,7 @@ export default function MasterDataHub({
   }, [actionMenu]);
 
   const fetchTrashCount = useCallback(async () => {
+    if (isEmbedded) return;
     try {
       const res = await fetch('/api/trash/count');
       if (res.ok) {
@@ -137,23 +162,54 @@ export default function MasterDataHub({
     } catch {
       // ignore non-critical badge fetch
     }
-  }, []);
+  }, [isEmbedded]);
 
   const fetchListsAndRelations = useCallback(async (preferredListId?: string | null) => {
     try {
-      setLoadingLists(true);
-      setError(null);
-      const [listsRes, allRecsRes] = await Promise.all([
-        fetch('/api/master-data/lists'),
-        fetch('/api/master-data/records')
-      ]);
-      if (!listsRes.ok) throw new Error('Failed to load Master Data lists');
-      const listsData: MasterList[] = await listsRes.json();
-      setLists(Array.isArray(listsData) ? listsData : []);
-      if (allRecsRes.ok) {
-        const recsData: MasterRecord[] = await allRecsRes.json();
-        setAllRecords(Array.isArray(recsData) ? recsData : []);
+      if (!hasLoadedOnceRef.current) {
+        setLoadingLists(true);
       }
+      setError(null);
+
+      let listsData: MasterList[] = [];
+      let recsData: MasterRecord[] | null = null;
+
+      const bootRes = await fetch('/api/master-data/bootstrap');
+      if (bootRes.ok) {
+        const boot = await bootRes.json();
+        listsData = Array.isArray(boot?.lists) ? boot.lists : [];
+        recsData = Array.isArray(boot?.records) ? boot.records : [];
+      } else if (bootRes.status === 404) {
+        const [listsRes, allRecsRes] = await Promise.all([
+          fetch('/api/master-data/lists'),
+          fetch('/api/master-data/records')
+        ]);
+        if (!listsRes.ok) throw new Error('Failed to load Master Data lists');
+        const rawLists = await listsRes.json();
+        listsData = Array.isArray(rawLists) ? rawLists : [];
+        if (allRecsRes.ok) {
+          const rawRecs = await allRecsRes.json();
+          recsData = Array.isArray(rawRecs) ? rawRecs : [];
+        }
+      } else {
+        throw new Error('Failed to load Master Data lists');
+      }
+
+      setLists(listsData);
+      if (recsData !== null) {
+        setAllRecords(recsData);
+        try {
+          sessionStorage.setItem(SWR_MASTER_RECORDS_KEY, JSON.stringify(recsData));
+        } catch {
+          // ignore storage quota
+        }
+      }
+      try {
+        sessionStorage.setItem(SWR_MASTER_LISTS_KEY, JSON.stringify(listsData));
+      } catch {
+        // ignore storage quota
+      }
+      hasLoadedOnceRef.current = true;
 
       setSelectedListId(prev => {
         const target = preferredListId !== undefined ? preferredListId : prev;
@@ -161,36 +217,34 @@ export default function MasterDataHub({
         return listsData[0]?.id || null;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load Master Data');
+      const msg = err instanceof Error ? err.message : 'Unable to load Master Data';
+      if (!hasLoadedOnceRef.current) {
+        setError(msg);
+      } else {
+        setToast({ message: msg, type: 'error' });
+      }
     } finally {
       setLoadingLists(false);
     }
   }, []);
 
-  const fetchRecordsForList = useCallback(async (listId: string | null) => {
-    if (!listId) {
-      setRecords([]);
-      return;
-    }
-    try {
-      setLoadingRecords(true);
-      const res = await fetch(`/api/master-data/lists/${encodeURIComponent(listId)}/records`);
-      if (!res.ok) throw new Error('Failed to load records');
-      const data: MasterRecord[] = await res.json();
-      setRecords(Array.isArray(data) ? data : []);
-    } catch (err) {
-      setToast({ message: err instanceof Error ? err.message : 'Failed to load records', type: 'error' });
-    } finally {
-      setLoadingRecords(false);
-    }
-  }, []);
-
-  const initialListParamRef = useRef<string | null>(searchParams.get('list'));
-
   useEffect(() => {
     fetchListsAndRelations(initialListParamRef.current);
-    fetchTrashCount();
-  }, [fetchListsAndRelations, fetchTrashCount]);
+    if (!isEmbedded) {
+      fetchTrashCount();
+    }
+  }, [fetchListsAndRelations, fetchTrashCount, isEmbedded]);
+
+  const records = useMemo<MasterRecord[]>(() => {
+    if (!selectedListId) return [];
+    return allRecords
+      .filter(r => r.listId === selectedListId)
+      .sort((a, b) => {
+        const ta = new Date(a.updatedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.updatedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      });
+  }, [allRecords, selectedListId]);
 
   useEffect(() => {
     if (!selectedListId) return;
@@ -221,13 +275,16 @@ export default function MasterDataHub({
 
   const onExternalSelectFilterChangeRef = useRef(onExternalSelectFilterChange);
   onExternalSelectFilterChangeRef.current = onExternalSelectFilterChange;
+  const prevSelectedListIdRef = useRef<string | null>(selectedListId);
 
   useEffect(() => {
-    setSearchQuery('');
-    setSelectFilterVal('ALL');
-    onExternalSelectFilterChangeRef.current?.('ALL');
-    fetchRecordsForList(selectedListId);
-  }, [selectedListId, fetchRecordsForList]);
+    if (prevSelectedListIdRef.current !== null && prevSelectedListIdRef.current !== selectedListId) {
+      setSearchQuery('');
+      setSelectFilterVal('ALL');
+      onExternalSelectFilterChangeRef.current?.('ALL');
+    }
+    prevSelectedListIdRef.current = selectedListId;
+  }, [selectedListId]);
 
   const selectedList = useMemo(
     () => lists.find(l => l.id === selectedListId) || null,
@@ -343,9 +400,6 @@ export default function MasterDataHub({
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Unable to save list');
     await fetchListsAndRelations(data.id);
-    if (data.id === selectedListId) {
-      await fetchRecordsForList(data.id);
-    }
     setToast({ message: isEdit ? 'List updated.' : 'List created.', type: 'success' });
   };
 
@@ -365,7 +419,7 @@ export default function MasterDataHub({
     });
     const saved = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(saved.error || 'Unable to save record');
-    await Promise.all([fetchListsAndRelations(selectedList.id), fetchRecordsForList(selectedList.id)]);
+    await fetchListsAndRelations(selectedList.id);
     setToast({ message: isEdit ? 'Record updated.' : 'Record created.', type: 'success' });
   };
 
@@ -386,7 +440,7 @@ export default function MasterDataHub({
         })
       });
       if (!res.ok) throw new Error('Unable to duplicate record');
-      await Promise.all([fetchListsAndRelations(selectedList.id), fetchRecordsForList(selectedList.id)]);
+      await fetchListsAndRelations(selectedList.id);
       setToast({ message: 'Record duplicated.', type: 'success' });
     } catch (err) {
       setToast({ message: err instanceof Error ? err.message : 'Unable to duplicate record', type: 'error' });
@@ -416,7 +470,6 @@ export default function MasterDataHub({
       const nextPreferred = deleted.entityType === 'master_list' && deleted.id === selectedListId ? null : selectedListId;
       await Promise.all([
         fetchListsAndRelations(nextPreferred),
-        deleted.entityType === 'master_record' ? fetchRecordsForList(selectedListId) : Promise.resolve(),
         fetchTrashCount()
       ]);
       onTrashChanged?.();
@@ -445,7 +498,6 @@ export default function MasterDataHub({
       setToast({ message: 'Restored.', type: 'success' });
       await Promise.all([
         fetchListsAndRelations(restoredId),
-        fetchRecordsForList(restoredId),
         fetchTrashCount()
       ]);
       onTrashChanged?.();
@@ -696,7 +748,11 @@ export default function MasterDataHub({
           </div>
         )}
 
-        {!selectedList ? (
+        {loadingLists && !hasLoadedOnceRef.current ? (
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
+            Loading master data...
+          </div>
+        ) : !selectedList ? (
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '4rem 2rem' }}>
             <Database size={44} style={{ color: 'var(--text-muted)', marginBottom: '0.85rem', opacity: 0.5 }} />
             <h3 style={{ marginBottom: '0.4rem' }}>No Master Data Lists</h3>
@@ -713,10 +769,6 @@ export default function MasterDataHub({
                 <span>New list</span>
               </button>
             )}
-          </div>
-        ) : loadingRecords ? (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '3rem', color: 'var(--text-secondary)', fontSize: '0.88rem' }}>
-            Loading {selectedList.name.toLowerCase()}...
           </div>
         ) : filteredRecords.length === 0 ? (
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '4rem 1.5rem' }}>
@@ -965,23 +1017,31 @@ export default function MasterDataHub({
         document.body
       )}
 
-      <MasterListSchemaModal
-        isOpen={schemaModalOpen}
-        editingList={editingList}
-        availableLists={lists}
-        onClose={() => setSchemaModalOpen(false)}
-        onSave={handleSaveList}
-      />
+      {schemaModalOpen && (
+        <Suspense fallback={null}>
+          <MasterListSchemaModal
+            isOpen={schemaModalOpen}
+            editingList={editingList}
+            availableLists={lists}
+            onClose={() => setSchemaModalOpen(false)}
+            onSave={handleSaveList}
+          />
+        </Suspense>
+      )}
 
-      <MasterRecordDrawer
-        isOpen={drawerOpen}
-        list={selectedList}
-        editingRecord={editingRecord}
-        allRecordsByListCode={allRecordsByListCode}
-        readOnly={!canEdit}
-        onClose={() => setDrawerOpen(false)}
-        onSave={handleSaveRecord}
-      />
+      {drawerOpen && (
+        <Suspense fallback={null}>
+          <MasterRecordDrawer
+            isOpen={drawerOpen}
+            list={selectedList}
+            editingRecord={editingRecord}
+            allRecordsByListCode={allRecordsByListCode}
+            readOnly={!canEdit}
+            onClose={() => setDrawerOpen(false)}
+            onSave={handleSaveRecord}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         isOpen={Boolean(deleteTarget)}

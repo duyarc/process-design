@@ -254,6 +254,7 @@ function createMasterDataModule({ dbPool, dataDir, requirePermission }) {
           );
 
           CREATE INDEX IF NOT EXISTS idx_master_records_list_id ON master_records(list_id);
+          CREATE INDEX IF NOT EXISTS idx_master_records_list_active ON master_records(list_id, deleted_at, updated_at DESC);
 
           ALTER TABLE master_lists ENABLE ROW LEVEL SECURITY;
           ALTER TABLE master_records ENABLE ROW LEVEL SECURITY;
@@ -286,6 +287,57 @@ function createMasterDataModule({ dbPool, dataDir, requirePermission }) {
     }
     await schemaPromise;
   }
+
+  // GET /api/master-data/bootstrap (Single-round active lists + active records payload)
+  router.get('/bootstrap', async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      await ensureMasterDataSchema();
+      if (dbPool) {
+        const [listsRes, recsRes] = await Promise.all([
+          dbPool.query(
+            `SELECT * FROM master_lists WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC`
+          ),
+          dbPool.query(
+            `SELECT r.*
+             FROM master_records r
+             JOIN master_lists l ON l.id = r.list_id
+             WHERE r.deleted_at IS NULL AND l.deleted_at IS NULL
+             ORDER BY r.updated_at DESC, r.created_at DESC`
+          )
+        ]);
+        const countMap = new Map();
+        for (const r of recsRes.rows) {
+          countMap.set(r.list_id, (countMap.get(r.list_id) || 0) + 1);
+        }
+        return res.json({
+          lists: listsRes.rows.map(row => mapListRow(row, countMap)),
+          records: recsRes.rows.map(mapRecordRow)
+        });
+      }
+
+      const store = readOfflineStore();
+      const activeListIds = new Set(store.lists.filter(l => !l.deleted_at).map(l => l.id));
+      const countMap = new Map();
+      const activeRecords = store.records
+        .filter(r => !r.deleted_at && activeListIds.has(r.list_id))
+        .sort((a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime());
+      for (const r of activeRecords) {
+        countMap.set(r.list_id, (countMap.get(r.list_id) || 0) + 1);
+      }
+      const lists = store.lists
+        .filter(l => !l.deleted_at)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+        .map(l => mapListRow(l, countMap));
+      return res.json({
+        lists,
+        records: activeRecords.map(mapRecordRow)
+      });
+    } catch (err) {
+      console.error('Error bootstrapping Master Data:', err);
+      res.status(500).json({ error: 'Failed to load Master Data' });
+    }
+  });
 
   // GET /api/master-data/lists
   router.get('/lists', async (req, res) => {
@@ -474,6 +526,57 @@ function createMasterDataModule({ dbPool, dataDir, requirePermission }) {
     } catch (err) {
       console.error('Error deleting master_list:', err);
       res.status(500).json({ error: 'Failed to delete Master Data list' });
+    }
+  });
+
+  // GET /api/master-data/bootstrap (Single-round active lists + active records payload)
+  router.get('/bootstrap', async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      await ensureMasterDataSchema();
+      if (dbPool) {
+        const [listsRes, recsRes] = await Promise.all([
+          dbPool.query(
+            `SELECT * FROM master_lists WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC`
+          ),
+          dbPool.query(
+            `SELECT r.*
+             FROM master_records r
+             JOIN master_lists l ON l.id = r.list_id
+             WHERE r.deleted_at IS NULL AND l.deleted_at IS NULL
+             ORDER BY r.updated_at DESC, r.created_at DESC`
+          )
+        ]);
+        const countMap = new Map();
+        for (const r of recsRes.rows) {
+          countMap.set(r.list_id, (countMap.get(r.list_id) || 0) + 1);
+        }
+        return res.json({
+          lists: listsRes.rows.map(row => mapListRow(row, countMap)),
+          records: recsRes.rows.map(mapRecordRow)
+        });
+      }
+
+      const store = readOfflineStore();
+      const activeListIds = new Set(store.lists.filter(l => !l.deleted_at).map(l => l.id));
+      const countMap = new Map();
+      const activeRecords = store.records
+        .filter(r => !r.deleted_at && activeListIds.has(r.list_id))
+        .sort((a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime());
+      for (const r of activeRecords) {
+        countMap.set(r.list_id, (countMap.get(r.list_id) || 0) + 1);
+      }
+      const lists = store.lists
+        .filter(l => !l.deleted_at)
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+        .map(l => mapListRow(l, countMap));
+      return res.json({
+        lists,
+        records: activeRecords.map(mapRecordRow)
+      });
+    } catch (err) {
+      console.error('Error bootstrapping Master Data:', err);
+      res.status(500).json({ error: 'Failed to load Master Data' });
     }
   });
 
