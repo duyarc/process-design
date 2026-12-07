@@ -72,6 +72,7 @@ import {
   DEFAULT_TEMPLATE_PREFIX,
   ensureDocSectionContent,
   extractMergeChipsFromDoc,
+  extractSanitizedDocxTextStyle,
   extractTemplatePrefix,
   findBracketPlaceholdersInText,
   generateNextChildTemplateId,
@@ -961,21 +962,51 @@ export default function ContractBuilder({
 
     const replaceTarget = replaceChipTargetRef.current;
     const inheritedMarkNames: Array<'bold' | 'italic' | 'underline'> = [];
+    const candidateMarkLists: Array<readonly any[] | undefined | null> = [];
+    let fallbackAnchorPos: number | null = null;
     if (replaceTarget) {
       for (const markName of ['bold', 'italic', 'underline'] as const) {
         if (replaceTarget.marks[markName]) inheritedMarkNames.push(markName);
       }
+      candidateMarkLists.push(editor.state.doc.nodeAt(replaceTarget.pos)?.marks);
     } else if (slashTriggerRangeRef.current) {
+      fallbackAnchorPos = slashTriggerRangeRef.current.from;
       const activeAtSlash =
         editor.state.storedMarks ||
-        editor.state.doc.resolve(slashTriggerRangeRef.current.from).marks();
+        editor.state.doc.resolve(fallbackAnchorPos).marks();
       for (const markName of ['bold', 'italic', 'underline'] as const) {
         if (activeAtSlash.some(m => m.type.name === markName)) inheritedMarkNames.push(markName);
       }
+      candidateMarkLists.push(editor.state.storedMarks, activeAtSlash);
     } else {
       for (const markName of ['bold', 'italic', 'underline'] as const) {
         if (editor.isActive(markName)) inheritedMarkNames.push(markName);
       }
+      const { from, to } = editor.state.selection;
+      fallbackAnchorPos = from;
+      editor.state.doc.nodesBetween(from, to, (node) => {
+        if (node.isInline && node.marks.length > 0) candidateMarkLists.push(node.marks);
+        return true;
+      });
+      candidateMarkLists.push(editor.state.storedMarks, editor.state.doc.resolve(from).marks());
+    }
+
+    let inheritedTextStyle = extractSanitizedDocxTextStyle(candidateMarkLists);
+    if (!inheritedTextStyle && fallbackAnchorPos !== null) {
+      const $anchor = editor.state.doc.resolve(fallbackAnchorPos);
+      const siblingMarks: any[] = [];
+      $anchor.parent?.forEach((child) => {
+        if (child.isText && child.marks.length > 0) siblingMarks.push(...child.marks);
+      });
+      const sibStyle = extractSanitizedDocxTextStyle([siblingMarks]);
+      if (sibStyle && (sibStyle.fontSize || sibStyle.fontFamily)) {
+        inheritedTextStyle = { fontSize: sibStyle.fontSize, fontFamily: sibStyle.fontFamily, color: null, backgroundColor: null };
+      }
+    }
+
+    const chipMarks: Array<Record<string, any>> = inheritedMarkNames.map(type => ({ type }));
+    if (inheritedTextStyle) {
+      chipMarks.push({ type: 'docxTextStyle', attrs: inheritedTextStyle });
     }
 
     const chipNode: Record<string, any> = {
@@ -990,7 +1021,7 @@ export default function ContractBuilder({
         dateFormat: 'dd/mm/yyyy',
         originalText: replaceTarget ? (replaceTarget.originalText || pickerState.selectedText || '') : (pickerState.selectedText || '')
       },
-      ...(inheritedMarkNames.length > 0 ? { marks: inheritedMarkNames.map(type => ({ type })) } : {})
+      ...(chipMarks.length > 0 ? { marks: chipMarks } : {})
     };
 
     if (replaceTarget) {

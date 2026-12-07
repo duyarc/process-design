@@ -12,11 +12,11 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Eye,
   MoreHorizontal,
   PanelLeft,
   Plus,
   Printer,
-  RotateCcw,
   Trash2
 } from 'lucide-react';
 import type {
@@ -40,8 +40,7 @@ import {
   computeContractNumericContext,
   ensureDocSectionContent,
   extractCounterpartyName,
-  filterSlotRecordsByRelation,
-  formatSlotRecordOptionLabel,
+  extractMergeChipsFromDoc,
   getActiveContractInputs,
   resolveContractChipValue,
   validateRequiredContractInputs
@@ -49,7 +48,8 @@ import {
 import ConfirmModal from '../common/ConfirmModal';
 import MasterRecordDrawer from '../master-data/MasterRecordDrawer';
 import AutoSaveButton from './AutoSaveButton';
-import { FormattedNumberInput } from '../form/FormattedNumberInput';
+import ContractFillNavigator, { type FillNavItem } from './ContractFillNavigator';
+import CanvasFieldPopover, { type CanvasPopoverTarget } from './CanvasFieldPopover';
 import {
   ContractEditorContext,
   type HardPageBreakLayout,
@@ -126,7 +126,6 @@ export default function ContractFiller({
 
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const lastAppliedPaginationRef = useRef<string>('');
-  const inputRefs = useRef<Record<string, HTMLElement | null>>({});
   const autoPrintedRef = useRef<boolean>(false);
 
   const [loading, setLoading] = useState<boolean>(true);
@@ -177,12 +176,15 @@ export default function ContractFiller({
 
   // Interaction & Validation state
   const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
+  const [cleanPreview, setCleanPreview] = useState<boolean>(false);
   const [highlightedChipKey, setHighlightedChipKey] = useState<string | null>(null);
+  const [activePopover, setActivePopover] = useState<{
+    navKey: string;
+    target: CanvasPopoverTarget;
+    anchorRect: DOMRect;
+  } | null>(null);
   const [hardBreakLayouts, setHardBreakLayouts] = useState<Record<number, HardPageBreakLayout>>({});
   const [docTick, setDocTick] = useState<number>(0);
-  const [missingSlots, setMissingSlots] = useState<Set<string>>(new Set());
-  const [missingFields, setMissingFields] = useState<Set<string>>(new Set());
-  const [missingParentError, setMissingParentError] = useState<boolean>(false);
 
   // Modals & Drawers
   const [issueConfirmOpen, setIssueConfirmOpen] = useState<boolean>(false);
@@ -267,7 +269,6 @@ export default function ContractFiller({
     tpl: ContractTemplate | null
   ) => {
     setParentRecordId(chosenId);
-    setMissingParentError(false);
     markDirty();
 
     if (!chosenId || chosenId === '__external__') {
@@ -329,9 +330,9 @@ export default function ContractFiller({
 
       try {
         setLoading(true);
-        setMissingSlots(new Set());
-        setMissingFields(new Set());
-        setMissingParentError(false);
+        setActivePopover(null);
+        setHighlightedChipKey(null);
+        setCleanPreview(false);
         setAddKitMenuRect(null);
 
         if (recordId) {
@@ -699,49 +700,187 @@ export default function ContractFiller({
     numericContext
   ]);
 
-  const focusLeftInput = useCallback((refKey: string) => {
-    setLeftRailOpen(true);
-    requestAnimationFrame(() => {
-      const el = inputRefs.current[refKey];
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        const target = el.matches('input, select, textarea')
-          ? el
-          : (el.querySelector('input, select, textarea') as HTMLElement | null);
-        target?.focus();
+  const navItems = useMemo<FillNavItem[]>(() => {
+    if (!template) return [];
+    const items: FillNavItem[] = [
+      {
+        key: 'doc:number',
+        section: 'document',
+        label: 'No.',
+        missing: false,
+        chipMatchKey: 'auto_number::document_number',
+        navType: 'doc_number'
+      },
+      {
+        key: 'doc:date',
+        section: 'document',
+        label: 'Date',
+        missing: !documentDate,
+        chipMatchKey: 'auto_date::document_date',
+        navType: 'doc_date'
       }
-    });
-  }, []);
-
-  const highlightCanvasChip = useCallback((matchKey: string | null) => {
-    setHighlightedChipKey(matchKey);
-    if (!matchKey || !sheetRef.current) return;
-    const selector = matchKey.startsWith('slot:')
-      ? `[data-slot-key="${CSS.escape(matchKey)}"]`
-      : `[data-field-key="${CSS.escape(matchKey)}"]`;
-    const chipEl = sheetRef.current.querySelector(selector) as HTMLElement | null;
-    if (chipEl) {
-      chipEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    ];
+    if (template.parentTemplateId) {
+      items.push({
+        key: 'parent:contract',
+        section: 'document',
+        label: 'Contract',
+        missing: parentCandidateRecords.length > 0 && !parentRecordId,
+        chipMatchKey: 'field::parent_document_number',
+        navType: 'parent_contract'
+      });
     }
-  }, []);
+    for (const slot of activeMasterSlots) {
+      const selected = (slotSelections[slot.id] || slot.defaultRecordId || '').trim();
+      items.push({
+        key: `slot:${slot.id}`,
+        section: 'parties',
+        label: slot.label,
+        missing: !selected,
+        chipMatchKey: `slot:${slot.id}`,
+        navType: 'slot',
+        slotId: slot.id
+      });
+    }
+    for (const f of activeFields) {
+      const raw = fieldValues[f.key] !== undefined ? String(fieldValues[f.key]) : (f.defaultValue || '');
+      const isDateAuto = f.type === 'date' && f.defaultToday && !raw.trim();
+      items.push({
+        key: `field:${f.key}`,
+        section: 'details',
+        label: f.label,
+        missing: Boolean(f.required && !isDateAuto && !raw.trim()),
+        chipMatchKey: `field::${f.key}`,
+        navType: 'field',
+        fieldKey: f.key
+      });
+    }
+    return items;
+  }, [template, documentDate, parentCandidateRecords.length, parentRecordId, activeMasterSlots, slotSelections, activeFields, fieldValues]);
+
+  const tabOrderKeys = useMemo<string[]>(() => {
+    if (!template) return [];
+    const navKeySet = new Set(navItems.map(i => i.key));
+    const chips = extractMergeChipsFromDoc(template.contentJson);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const ch of chips) {
+      let nk = '';
+      if (ch.source === 'master' && ch.slotId) nk = `slot:${ch.slotId}`;
+      else if (ch.source === 'auto_number') nk = 'doc:number';
+      else if (ch.source === 'auto_date') nk = 'doc:date';
+      else if (ch.source === 'field' && (ch.fieldKey === 'parent_document_number' || ch.fieldKey === 'parent_document_date') && template.parentTemplateId) nk = 'parent:contract';
+      else if (ch.source === 'field' && ch.fieldKey) nk = `field:${ch.fieldKey}`;
+      if (nk && navKeySet.has(nk) && !seen.has(nk)) { seen.add(nk); ordered.push(nk); }
+    }
+    for (const it of navItems) {
+      if (!seen.has(it.key)) { seen.add(it.key); ordered.push(it.key); }
+    }
+    return ordered;
+  }, [template, navItems]);
+
+  const buildPopoverTarget = useCallback((navKey: string): CanvasPopoverTarget | null => {
+    if (navKey === 'doc:number') return { kind: 'doc_number' };
+    if (navKey === 'doc:date') return { kind: 'doc_date' };
+    if (navKey === 'parent:contract') return { kind: 'parent_contract' };
+    if (navKey.startsWith('slot:')) {
+      const slot = activeMasterSlots.find(s => s.id === navKey.slice(5));
+      return slot ? { kind: 'slot', slot } : null;
+    }
+    if (navKey.startsWith('field:')) {
+      const field = activeFields.find(f => f.key === navKey.slice(6));
+      return field ? { kind: 'field', field } : null;
+    }
+    return null;
+  }, [activeMasterSlots, activeFields]);
+
+  const openFieldByNavKey = useCallback((navKey: string, fallbackRect?: DOMRect) => {
+    if (status !== 'DRAFT') return;
+    setCleanPreview(false);
+    const target = buildPopoverTarget(navKey);
+    const item = navItems.find(i => i.key === navKey);
+    if (!target || !item) return;
+    setHighlightedChipKey(item.chipMatchKey);
+
+    let chipEl: HTMLElement | null = null;
+    if (sheetRef.current) {
+      if (navKey === 'parent:contract') {
+        chipEl = sheetRef.current.querySelector('[data-field-key="field::parent_document_number"], [data-field-key="field::parent_document_date"]') as HTMLElement | null;
+      } else {
+        const sel = item.chipMatchKey.startsWith('slot:')
+          ? `[data-slot-key="${CSS.escape(item.chipMatchKey)}"]`
+          : `[data-field-key="${CSS.escape(item.chipMatchKey)}"]`;
+        chipEl = sheetRef.current.querySelector(sel) as HTMLElement | null;
+      }
+    }
+
+    if (chipEl) {
+      const rect = chipEl.getBoundingClientRect();
+      if (rect.top < 76 || rect.bottom > window.innerHeight - 140) {
+        chipEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+        requestAnimationFrame(() => {
+          setActivePopover({ navKey, target, anchorRect: chipEl!.getBoundingClientRect() });
+        });
+      } else {
+        setActivePopover({ navKey, target, anchorRect: rect });
+      }
+      return;
+    }
+    const safeRect = fallbackRect || new DOMRect(Math.max(24, window.innerWidth / 2 - 148), 116, 120, 22);
+    setActivePopover({ navKey, target, anchorRect: safeRect });
+  }, [status, buildPopoverTarget, navItems]);
+
+  const stepPopover = useCallback((delta: -1 | 1) => {
+    if (tabOrderKeys.length === 0) return;
+    const curIdx = activePopover ? tabOrderKeys.indexOf(activePopover.navKey) : -1;
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + tabOrderKeys.length) % tabOrderKeys.length;
+    openFieldByNavKey(tabOrderKeys[nextIdx]);
+  }, [tabOrderKeys, activePopover, openFieldByNavKey]);
 
   const editorContextValue = useMemo(() => ({
     previewMode: true,
+    interactiveFillMode: status === 'DRAFT' && !cleanPreview,
+    cleanPreviewMode: status === 'DRAFT' && cleanPreview,
     highlightedChipKey,
     hardBreakLayouts,
     resolveChipPreview,
-    onChipClick: (attrs: MergeChipAttrs) => {
-      if (status !== 'DRAFT') return;
+    onChipClick: (attrs: MergeChipAttrs, _getPos: () => number | undefined, rect: DOMRect) => {
+      if (status !== 'DRAFT' || cleanPreview) return;
       if (attrs.source === 'master' && attrs.slotId) {
+        const slot = activeMasterSlots.find(s => s.id === attrs.slotId) || template?.masterSlots?.find(s => s.id === attrs.slotId);
+        if (!slot) return;
         setHighlightedChipKey(`slot:${attrs.slotId}`);
-        focusLeftInput(`slot:${attrs.slotId}`);
+        setActivePopover({ navKey: `slot:${attrs.slotId}`, target: { kind: 'slot', slot }, anchorRect: rect });
+      } else if (attrs.source === 'auto_number') {
+        setHighlightedChipKey('auto_number::document_number');
+        setActivePopover({ navKey: 'doc:number', target: { kind: 'doc_number' }, anchorRect: rect });
+      } else if (attrs.source === 'auto_date') {
+        setHighlightedChipKey('auto_date::document_date');
+        setActivePopover({ navKey: 'doc:date', target: { kind: 'doc_date' }, anchorRect: rect });
       } else if (attrs.source === 'field') {
-        const key = `${attrs.source}:${attrs.slotId || ''}:${attrs.fieldKey}`;
-        setHighlightedChipKey(key);
-        focusLeftInput(`field:${attrs.fieldKey}`);
+        if ((attrs.fieldKey === 'parent_document_number' || attrs.fieldKey === 'parent_document_date') && template?.parentTemplateId) {
+          setHighlightedChipKey(`field::${attrs.fieldKey}`);
+          setActivePopover({ navKey: 'parent:contract', target: { kind: 'parent_contract' }, anchorRect: rect });
+          return;
+        }
+        const field = activeFields.find(f => f.key === attrs.fieldKey) || template?.fields?.find(f => f.key === attrs.fieldKey);
+        if (!field) return;
+        setHighlightedChipKey(`field::${attrs.fieldKey}`);
+        setActivePopover({ navKey: `field:${attrs.fieldKey}`, target: { kind: 'field', field }, anchorRect: rect });
+      } else if (attrs.source === 'formula' || attrs.source === 'currency_words') {
+        const autoDef = template?.autoFields?.find(a => a.key === attrs.fieldKey);
+        const tokens = autoDef?.expression ? (autoDef.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || []) : [];
+        const srcKeys = new Set<string>(autoDef?.sourceKey ? [autoDef.sourceKey, ...tokens] : tokens);
+        const sourceFields = activeFields.filter(f => srcKeys.has(f.key));
+        setHighlightedChipKey(`${attrs.source}:${attrs.slotId || ''}:${attrs.fieldKey}`);
+        setActivePopover({
+          navKey: `computed:${attrs.fieldKey}`,
+          target: { kind: 'computed', label: attrs.label, expression: autoDef?.expression || autoDef?.sourceKey || '', sourceFields },
+          anchorRect: rect
+        });
       }
     }
-  }), [highlightedChipKey, hardBreakLayouts, resolveChipPreview, status, focusLeftInput]);
+  }), [status, cleanPreview, highlightedChipKey, hardBreakLayouts, resolveChipPreview, activeMasterSlots, activeFields, template]);
 
   useEffect(() => {
     if (loading || !editor) {
@@ -907,17 +1046,13 @@ export default function ContractFiller({
       masterLists
     });
 
-    setMissingSlots(new Set(validation.missingSlotIds));
-    setMissingFields(new Set(validation.missingFieldKeys));
-    setMissingParentError(validation.missingParent);
-
     if (!validation.valid) {
       if (validation.missingParent) {
-        focusLeftInput('parent:contract');
+        openFieldByNavKey('parent:contract');
       } else if (validation.missingSlotIds.length > 0) {
-        focusLeftInput(`slot:${validation.missingSlotIds[0]}`);
+        openFieldByNavKey(`slot:${validation.missingSlotIds[0]}`);
       } else if (validation.missingFieldKeys.length > 0) {
-        focusLeftInput(`field:${validation.missingFieldKeys[0]}`);
+        openFieldByNavKey(`field:${validation.missingFieldKeys[0]}`);
       }
       setToast({ message: 'Please complete the highlighted required fields before issuing.', type: 'error' });
       return;
@@ -1110,16 +1245,29 @@ export default function ContractFiller({
     const created: MasterRecord = await res.json().catch(() => ({} as any));
     if (!res.ok) throw new Error((created as any).error || 'Failed to create record');
 
-    setAllRecords(prev => [...prev, created]);
-    setSlotSelections(prev => ({ ...prev, [inlineDrawerTarget.slotId]: created.id }));
-    setMissingSlots(prev => {
-      const next = new Set(prev);
-      next.delete(inlineDrawerTarget.slotId);
-      return next;
-    });
+    const nextRecords = [...allRecords, created];
+    const nextMap: Record<string, MasterRecord[]> = { ...recordsByListCode };
+    const createdListCode = inlineDrawerTarget.list.code.toLowerCase();
+    nextMap[createdListCode] = [...(nextMap[createdListCode] || []), created];
+    setAllRecords(nextRecords);
+    setSlotSelections(prev =>
+      cascadeDependentSlotSelections(
+        inlineDrawerTarget.slotId,
+        created.id,
+        activeMasterSlots,
+        prev,
+        masterLists,
+        nextMap
+      )
+    );
     markDirty();
+    const savedSlotId = inlineDrawerTarget.slotId;
     setInlineDrawerTarget(null);
     setToast({ message: `Added "${created.title}".`, type: 'success' });
+    if (activePopover?.target.kind === 'slot' && activePopover.target.slot.id === savedSlotId) {
+      if (tabOrderKeys.length > 1) stepPopover(1);
+      else setActivePopover(null);
+    }
   };
 
   const handleAttemptClose = async () => {
@@ -1460,7 +1608,7 @@ export default function ContractFiller({
                   <button
                     type="button"
                     title="Jump to required field"
-                    onClick={() => draftReadiness.firstMissingRef && focusLeftInput(draftReadiness.firstMissingRef)}
+                    onClick={() => draftReadiness.firstMissingRef && openFieldByNavKey(draftReadiness.firstMissingRef)}
                     style={{
                       display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
                       border: 'none', background: 'transparent', padding: '0 0.2rem',
@@ -1642,16 +1790,44 @@ export default function ContractFiller({
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
             {status === 'DRAFT' && !loading && template && (
-              <button
-                type="button"
-                className={`header-icon-btn ${leftRailOpen ? 'header-icon-btn--active' : ''}`}
-                title={leftRailOpen ? 'Hide fields' : 'Show fields'}
-                aria-label="Toggle fields panel"
-                aria-pressed={leftRailOpen}
-                onClick={() => setLeftRailOpen(prev => !prev)}
-              >
-                <PanelLeft size={15} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`header-icon-btn ${leftRailOpen && !cleanPreview ? 'header-icon-btn--active' : ''}`}
+                  title={leftRailOpen && !cleanPreview ? 'Hide navigator' : 'Show navigator'}
+                  aria-label="Toggle navigator"
+                  aria-pressed={leftRailOpen && !cleanPreview}
+                  onClick={() => {
+                    if (cleanPreview) {
+                      setCleanPreview(false);
+                      setLeftRailOpen(true);
+                    } else {
+                      setLeftRailOpen(prev => !prev);
+                    }
+                  }}
+                >
+                  <PanelLeft size={15} />
+                </button>
+                <button
+                  type="button"
+                  className={`header-icon-btn ${cleanPreview ? 'header-icon-btn--active' : ''}`}
+                  title={cleanPreview ? 'Edit fields' : 'Preview'}
+                  aria-label="Toggle clean preview"
+                  aria-pressed={cleanPreview}
+                  onClick={() => {
+                    setCleanPreview(prev => {
+                      const next = !prev;
+                      if (next) {
+                        setActivePopover(null);
+                        setHighlightedChipKey(null);
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <Eye size={15} />
+                </button>
+              </>
             )}
 
             <button
@@ -1859,425 +2035,16 @@ export default function ContractFiller({
           overflow: 'hidden'
         }}
       >
-        {/* Left 340px Form Rail (Hidden completely in ISSUED / VOID or when collapsed) */}
-        {status === 'DRAFT' && leftRailOpen && !loading && template && (
-          <aside
-            className="no-print"
-            style={{
-              width: '340px',
-              flexShrink: 0,
-              background: '#ffffff',
-              borderRight: '1px solid var(--neutral-border)',
-              overflowY: 'auto',
-              padding: '1rem 1.15rem 2.5rem 1.15rem',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '1.15rem'
-            }}
-          >
-            {/* Child Contract Selector (ONLY when template belongs to a parent template) */}
-            {template.parentTemplateId && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingBottom: '1rem', borderBottom: '1px solid var(--neutral-border)' }}>
-                <div ref={(el) => { inputRefs.current['parent:contract'] = el; }}>
-                  <label className="form-label" style={{ fontSize: '0.76rem', marginBottom: '0.28rem', display: 'block' }}>
-                    Contract <span style={{ color: 'var(--danger)' }}>*</span>
-                  </label>
-                  <select
-                    value={parentRecordId}
-                    onChange={(e) => applyParentSelection(e.target.value, parentCandidateRecords, template)}
-                    style={{
-                      fontSize: '0.82rem',
-                      padding: '0.42rem 0.55rem',
-                      borderColor: missingParentError ? 'var(--danger)' : undefined
-                    }}
-                  >
-                    <option value="">— Select parent contract —</option>
-                    {parentCandidateRecords.map(pr => (
-                      <option key={pr.id} value={pr.id}>
-                        {[pr.documentNumber || 'Draft', pr.counterpartyName || pr.title].filter(Boolean).join(' · ')}
-                      </option>
-                    ))}
-                    <option value="__external__">External contract</option>
-                  </select>
-                  {missingParentError && (
-                    <div style={{ fontSize: '0.73rem', color: 'var(--danger)', marginTop: '0.2rem' }}>
-                      Select the parent contract or External contract.
-                    </div>
-                  )}
-                </div>
-
-                {parentRecordId === '__external__' && usesParentMetaFields && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                    <div>
-                      <label className="form-label" style={{ fontSize: '0.72rem', marginBottom: '0.2rem', display: 'block' }}>Parent No.</label>
-                      <input
-                        type="text"
-                        value={fieldValues.parent_document_number || ''}
-                        onFocus={() => highlightCanvasChip('field::parent_document_number')}
-                        onBlur={() => setHighlightedChipKey(null)}
-                        onChange={(e) => {
-                          setFieldValues(prev => ({ ...prev, parent_document_number: e.target.value }));
-                          markDirty();
-                        }}
-                        placeholder="01/2026/HĐ"
-                        style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem' }}
-                      />
-                    </div>
-                    <div>
-                      <label className="form-label" style={{ fontSize: '0.72rem', marginBottom: '0.2rem', display: 'block' }}>Parent Date</label>
-                      <input
-                        type="date"
-                        value={fieldValues.parent_document_date || ''}
-                        onFocus={() => highlightCanvasChip('field::parent_document_date')}
-                        onBlur={() => setHighlightedChipKey(null)}
-                        onChange={(e) => {
-                          setFieldValues(prev => ({ ...prev, parent_document_date: e.target.value }));
-                          markDirty();
-                        }}
-                        style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem' }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Document Number & Date (DOCUMENT section) */}
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.5rem',
-                paddingBottom: '1rem',
-                borderBottom: '1px solid var(--neutral-border)'
-              }}
-            >
-              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                Document
-              </div>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'minmax(0, 1fr) 128px',
-                  gap: '0.6rem'
-                }}
-              >
-              <div style={{ minWidth: 0 }}>
-                <label className="form-label" style={{ fontSize: '0.76rem', marginBottom: '0.24rem', display: 'block' }}>No.</label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type="text"
-                    value={manualDocumentNumber ? documentNumber : ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDocumentNumber(val);
-                      setManualDocumentNumber(Boolean(val.trim()));
-                      markDirty();
-                    }}
-                    onFocus={() => highlightCanvasChip('auto_number::document_number')}
-                    onBlur={() => setHighlightedChipKey(null)}
-                    placeholder={previewAutoNumber}
-                    style={{
-                      height: '34px',
-                      boxSizing: 'border-box',
-                      fontSize: '0.8rem',
-                      fontFamily: 'monospace',
-                      padding: '0 2.55rem 0 0.55rem',
-                      background: manualDocumentNumber ? '#ffffff' : 'rgba(16, 163, 163, 0.03)'
-                    }}
-                  />
-                  {manualDocumentNumber ? (
-                    <button
-                      type="button"
-                      title="Reset to auto"
-                      aria-label="Reset to auto"
-                      onClick={() => {
-                        setManualDocumentNumber(false);
-                        setDocumentNumber('');
-                        markDirty();
-                      }}
-                      style={{
-                        position: 'absolute',
-                        right: '5px',
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        width: '22px',
-                        height: '22px',
-                        borderRadius: '5px',
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--text-muted)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: 'pointer',
-                        padding: 0,
-                        margin: 0
-                      }}
-                      onMouseEnter={e => { e.currentTarget.style.background = '#f1f5f9'; e.currentTarget.style.color = 'var(--text-primary)'; }}
-                      onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-muted)'; }}
-                    >
-                      <RotateCcw size={12} />
-                    </button>
-                  ) : (
-                    <span
-                      style={{
-                        position: 'absolute',
-                        right: '8px',
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        fontSize: '0.68rem',
-                        color: 'var(--text-muted)',
-                        pointerEvents: 'none',
-                        userSelect: 'none'
-                      }}
-                    >
-                      Auto
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="form-label" style={{ fontSize: '0.76rem', marginBottom: '0.24rem', display: 'block' }}>Date</label>
-                <input
-                  type="date"
-                  value={documentDate}
-                  onFocus={() => highlightCanvasChip('auto_date::document_date')}
-                  onBlur={() => setHighlightedChipKey(null)}
-                  onChange={(e) => { setDocumentDate(e.target.value); markDirty(); }}
-                  style={{
-                    height: '34px',
-                    boxSizing: 'border-box',
-                    fontSize: '0.8rem',
-                    padding: '0 0.45rem'
-                  }}
-                />
-              </div>
-            </div>
-            </div>
-
-            {/* Master Data Slots (PARTIES) */}
-            {activeMasterSlots.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', paddingBottom: '1rem', borderBottom: '1px solid var(--neutral-border)' }}>
-                <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                  Parties
-                </div>
-                {activeMasterSlots.map(slot => {
-                  const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) || null;
-                  const {
-                    records: recs,
-                    parentSlot,
-                    relationFieldKey,
-                    parentSelectedId
-                  } = filterSlotRecordsByRelation(slot, activeMasterSlots, slotSelections, masterLists, recordsByListCode);
-                  const awaitingParent = Boolean(parentSlot && !parentSelectedId);
-                  const curVal = slotSelections[slot.id] ?? slot.defaultRecordId ?? '';
-                  const isMiss = missingSlots.has(slot.id);
-                  return (
-                    <div
-                      key={slot.id}
-                      ref={(el) => { inputRefs.current[`slot:${slot.id}`] = el; }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.24rem' }}>
-                        <label className="form-label" style={{ fontSize: '0.76rem', margin: 0 }}>
-                          {slot.label} <span style={{ color: 'var(--danger)' }}>*</span>
-                        </label>
-                        {list && (canCreate || hasPermission('design_contracts')) && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setInlineDrawerTarget({
-                                slotId: slot.id,
-                                list,
-                                initialValues:
-                                  relationFieldKey && parentSelectedId
-                                    ? { [relationFieldKey]: parentSelectedId }
-                                    : undefined
-                              })
-                            }
-                            style={{
-                              border: 'none', background: 'transparent', color: 'var(--primary)',
-                              fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer', padding: 0, margin: 0
-                            }}
-                          >
-                            + New
-                          </button>
-                        )}
-                      </div>
-                      <select
-                        value={curVal}
-                        disabled={awaitingParent}
-                        onFocus={() => highlightCanvasChip(`slot:${slot.id}`)}
-                        onBlur={() => setHighlightedChipKey(null)}
-                        onChange={(e) => {
-                          const nextSelections = cascadeDependentSlotSelections(
-                            slot.id,
-                            e.target.value,
-                            activeMasterSlots,
-                            slotSelections,
-                            masterLists,
-                            recordsByListCode
-                          );
-                          setSlotSelections(nextSelections);
-                          setMissingSlots(prev => {
-                            if (prev.size === 0) return prev;
-                            const next = new Set(prev);
-                            next.delete(slot.id);
-                            for (const [k, v] of Object.entries(nextSelections)) {
-                              if (v) next.delete(k);
-                            }
-                            return next.size === prev.size ? prev : next;
-                          });
-                          markDirty();
-                        }}
-                        style={{
-                          fontSize: '0.82rem',
-                          padding: '0.4rem 0.55rem',
-                          borderColor: isMiss ? 'var(--danger)' : undefined
-                        }}
-                      >
-                        <option value="">
-                          {awaitingParent ? `— Select ${parentSlot!.label} first —` : '— Select —'}
-                        </option>
-                        {recs.map(r => (
-                          <option key={r.id} value={r.id}>
-                            {formatSlotRecordOptionLabel(r, list)}
-                          </option>
-                        ))}
-                      </select>
-                      {isMiss && (
-                        <div style={{ fontSize: '0.72rem', color: 'var(--danger)', marginTop: '0.18rem' }}>Required</div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Template Local Fields (DETAILS) */}
-            {activeFields.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                  Details
-                </div>
-                {activeFields.map(f => {
-                  const val = fieldValues[f.key] ?? '';
-                  const isMiss = missingFields.has(f.key);
-                  const updateField = (nextVal: string) => {
-                    setFieldValues(prev => ({ ...prev, [f.key]: nextVal }));
-                    setMissingFields(prev => {
-                      if (!prev.has(f.key)) return prev;
-                      const next = new Set(prev);
-                      next.delete(f.key);
-                      return next;
-                    });
-                    markDirty();
-                  };
-
-                  return (
-                    <div
-                      key={f.key}
-                      ref={(el) => { inputRefs.current[`field:${f.key}`] = el; }}
-                      onFocusCapture={() => highlightCanvasChip(`field::${f.key}`)}
-                      onBlurCapture={() => setHighlightedChipKey(null)}
-                    >
-                      <label className="form-label" style={{ fontSize: '0.76rem', marginBottom: '0.24rem', display: 'block' }}>
-                        {f.label}
-                        {f.required && <span style={{ color: 'var(--danger)' }}> *</span>}
-                      </label>
-
-                      {f.type === 'number' || f.type === 'currency' ? (
-                        <FormattedNumberInput
-                          value={val}
-                          onChange={updateField}
-                          placeholder={f.defaultValue || ''}
-                          style={{
-                            fontSize: '0.82rem',
-                            padding: '0.4rem 0.55rem',
-                            borderColor: isMiss ? 'var(--danger)' : undefined
-                          }}
-                        />
-                      ) : f.type === 'select' ? (
-                        <select
-                          value={val}
-                          onChange={(e) => updateField(e.target.value)}
-                          style={{
-                            fontSize: '0.82rem',
-                            padding: '0.4rem 0.55rem',
-                            borderColor: isMiss ? 'var(--danger)' : undefined
-                          }}
-                        >
-                          <option value="">— Select —</option>
-                          {(f.options || []).map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
-                          ))}
-                        </select>
-                      ) : f.type === 'textarea' ? (
-                        <textarea
-                          rows={3}
-                          value={val}
-                          onChange={(e) => updateField(e.target.value)}
-                          placeholder={f.defaultValue || ''}
-                          style={{
-                            fontSize: '0.82rem',
-                            padding: '0.4rem 0.55rem',
-                            resize: 'vertical',
-                            borderColor: isMiss ? 'var(--danger)' : undefined
-                          }}
-                        />
-                      ) : (
-                        <input
-                          type={f.type === 'date' ? 'date' : 'text'}
-                          value={val}
-                          onChange={(e) => updateField(e.target.value)}
-                          placeholder={f.defaultValue || ''}
-                          style={{
-                            fontSize: '0.82rem',
-                            padding: '0.4rem 0.55rem',
-                            borderColor: isMiss ? 'var(--danger)' : undefined
-                          }}
-                        />
-                      )}
-
-                      {isMiss && (
-                        <div style={{ fontSize: '0.72rem', color: 'var(--danger)', marginTop: '0.18rem' }}>Required</div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {Boolean(currentRecordId) && (canCreate || canIssue) && (
-              <div style={{ marginTop: 'auto', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
-                <button
-                  type="button"
-                  disabled={loading || saving}
-                  onClick={() => setDeleteConfirmOpen(true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'var(--text-muted)',
-                    fontSize: '0.78rem',
-                    fontWeight: 500,
-                    padding: '0.2rem 0.1rem',
-                    margin: 0,
-                    cursor: loading || saving ? 'not-allowed' : 'pointer',
-                    transition: 'color 0.15s ease'
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
-                >
-                  <Trash2 size={13} />
-                  <span>Delete draft</span>
-                </button>
-              </div>
-            )}
-          </aside>
+        {/* Slim 200px Fill Navigator (Hidden in Clean Preview / ISSUED / VOID or when collapsed) */}
+        {status === 'DRAFT' && leftRailOpen && !cleanPreview && !loading && template && (
+          <ContractFillNavigator
+            items={navItems}
+            activeNavKey={activePopover?.navKey || null}
+            canDeleteDraft={Boolean(currentRecordId) && (canCreate || canIssue)}
+            disabled={loading || saving}
+            onSelectItem={(item, rect) => openFieldByNavKey(item.key, rect)}
+            onDeleteDraft={() => setDeleteConfirmOpen(true)}
+          />
         )}
 
         {/* Right Live A4 / Landscape Canvas (or Full-Canvas Snapshot Reader) */}
@@ -2427,6 +2194,66 @@ export default function ContractFiller({
           ))}
         </div>,
         document.body
+      )}
+
+      {/* Canvas Inline Fill Popover */}
+      {activePopover && status === 'DRAFT' && !cleanPreview && template && (
+        <CanvasFieldPopover
+          target={activePopover.target}
+          navKey={activePopover.navKey}
+          anchorRect={activePopover.anchorRect}
+          suspendOutsideClose={Boolean(inlineDrawerTarget)}
+          stepIndex={tabOrderKeys.indexOf(activePopover.navKey)}
+          stepTotal={tabOrderKeys.length}
+          documentNumber={documentNumber}
+          manualDocumentNumber={manualDocumentNumber}
+          previewAutoNumber={previewAutoNumber}
+          documentDate={documentDate}
+          onChangeDocumentNumber={(val, manual) => {
+            setDocumentNumber(val);
+            setManualDocumentNumber(manual);
+            markDirty();
+          }}
+          onChangeDocumentDate={(val) => {
+            setDocumentDate(val);
+            markDirty();
+          }}
+          parentRecordId={parentRecordId}
+          parentCandidateRecords={parentCandidateRecords}
+          usesParentMetaFields={usesParentMetaFields}
+          onSelectParentRecord={(id) => applyParentSelection(id, parentCandidateRecords, template)}
+          activeMasterSlots={activeMasterSlots}
+          slotSelections={slotSelections}
+          masterLists={masterLists}
+          recordsByListCode={recordsByListCode}
+          canCreateMaster={canCreate || hasPermission('design_contracts')}
+          onSelectSlotRecord={(slotId, recordId) => {
+            const next = cascadeDependentSlotSelections(
+              slotId,
+              recordId,
+              activeMasterSlots,
+              slotSelections,
+              masterLists,
+              recordsByListCode
+            );
+            setSlotSelections(next);
+            markDirty();
+          }}
+          onOpenNewMasterRecord={(slotId, list, initialValues) =>
+            setInlineDrawerTarget({ slotId, list, initialValues })
+          }
+          fieldValues={fieldValues}
+          onChangeFieldValue={(key, val) => {
+            setFieldValues(prev => ({ ...prev, [key]: val }));
+            markDirty();
+          }}
+          onStep={stepPopover}
+          onJumpToNavKey={(nk) => openFieldByNavKey(nk)}
+          onClose={() => {
+            setActivePopover(null);
+            setHighlightedChipKey(null);
+          }}
+        />
       )}
 
       {/* Inline MasterRecordDrawer (+ New Partner/Company/Signatory) */}

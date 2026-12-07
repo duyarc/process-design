@@ -1,6 +1,7 @@
 import { DIFF_DELETE, DIFF_EQUAL, DIFF_INSERT, diffCleanupSemantic, diffMain, matchMain } from 'diff-match-patch-es';
 import type { Diff } from 'diff-match-patch-es';
 import type { DateDisplayFormat, MergeFieldSource, TextTransformMode } from '../types';
+import { extractSanitizedDocxTextStyle, type SanitizedDocxTextStyleAttrs } from './contractUtils';
 
 export interface PreviousChipAnchor {
   attrs: {
@@ -13,6 +14,7 @@ export interface PreviousChipAnchor {
     originalText?: string;
   };
   marks: Array<'bold' | 'italic' | 'underline'>;
+  textStyle?: SanitizedDocxTextStyleAttrs | null;
   oldStart: number;
   oldEnd: number;
   text: string;
@@ -190,6 +192,7 @@ function linearizeDocJson(
                 ...(origRaw ? { originalText: origRaw } : {})
               },
               marks: extractChipMarkNames(child.marks),
+              textStyle: extractSanitizedDocxTextStyle([child.marks]),
               oldStart,
               oldEnd,
               text: chipText,
@@ -471,6 +474,11 @@ function applyReplacementsToDocJson(
   const buildChipNode = (p: PlannedPlacement, fallbackMarks: any[] | undefined) => {
     const prev = prevChips[p.chipIdx];
     const finalMarks = prev.marks.length > 0 ? prev.marks : extractChipMarkNames(fallbackMarks);
+    const finalTextStyle = extractSanitizedDocxTextStyle([fallbackMarks]) || prev.textStyle || null;
+    const nodeMarks: Array<Record<string, any>> = finalMarks.map(type => ({ type }));
+    if (finalTextStyle) {
+      nodeMarks.push({ type: 'docxTextStyle', attrs: finalTextStyle });
+    }
     chipSeq += 1;
     return {
       type: 'mergeField',
@@ -484,7 +492,7 @@ function applyReplacementsToDocJson(
         dateFormat: prev.attrs.dateFormat || 'dd/mm/yyyy',
         originalText: p.matchedText || prev.attrs.originalText || ''
       },
-      ...(finalMarks.length > 0 ? { marks: finalMarks.map(type => ({ type })) } : {})
+      ...(nodeMarks.length > 0 ? { marks: nodeMarks } : {})
     };
   };
 

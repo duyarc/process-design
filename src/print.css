@@ -224,6 +224,14 @@
     background: #ffffff !important;
     box-shadow: none !important;
   }
+
+  .contract-print-canvas .contract-fill-chip {
+    background: transparent !important;
+    border-bottom: none !important;
+    padding: 0 !important;
+    color: inherit !important;
+    box-shadow: none !important;
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────

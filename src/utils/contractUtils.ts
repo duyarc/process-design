@@ -1740,3 +1740,45 @@ export function buildResolvedChipValuesMap(
   walk(contentJson);
   return map;
 }
+
+export interface SanitizedDocxTextStyleAttrs {
+  fontSize: string | null;
+  fontFamily: string | null;
+  color: string | null;
+  backgroundColor: null;
+}
+
+/**
+ * Extracts sanitized Word run typography (`fontSize`, `fontFamily`, and non-highlighted `color`)
+ * from ProseMirror or JSON mark arrays, always stripping placeholder `backgroundColor` highlights
+ * and highlighted placeholder text colors.
+ */
+export function extractSanitizedDocxTextStyle(
+  marksLists: Array<Array<{ type?: string | { name?: string }; attrs?: Record<string, any> }> | readonly any[] | undefined | null>
+): SanitizedDocxTextStyleAttrs | null {
+  let fontSize: string | null = null;
+  let fontFamily: string | null = null;
+  let color: string | null = null;
+
+  for (const list of marksLists) {
+    if (!list) continue;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (!m) continue;
+      const typeName = typeof m.type === 'string' ? m.type : m.type?.name;
+      if (typeName !== 'docxTextStyle' || !m.attrs) continue;
+      const rawSize = typeof m.attrs.fontSize === 'string' ? m.attrs.fontSize.trim() : '';
+      const rawFamily = typeof m.attrs.fontFamily === 'string' ? m.attrs.fontFamily.trim() : '';
+      const rawColor = typeof m.attrs.color === 'string' ? m.attrs.color.trim() : '';
+      const hasHighlight = Boolean(
+        typeof m.attrs.backgroundColor === 'string' && m.attrs.backgroundColor.trim()
+      );
+      if (!fontSize && rawSize) fontSize = rawSize;
+      if (!fontFamily && rawFamily) fontFamily = rawFamily;
+      if (!color && !hasHighlight && rawColor) color = rawColor;
+    }
+  }
+
+  if (!fontSize && !fontFamily && !color) return null;
+  return { fontSize, fontFamily, color, backgroundColor: null };
+}

@@ -26,6 +26,8 @@ export interface HardPageBreakLayout {
 
 export interface ContractEditorContextValue {
   previewMode: boolean;
+  interactiveFillMode?: boolean;
+  cleanPreviewMode?: boolean;
   highlightedChipKey: string | null;
   hardBreakLayouts: Record<number, HardPageBreakLayout>;
   resolveChipPreview: (attrs: MergeChipAttrs) => { text: string; isMissing?: boolean };
@@ -34,6 +36,8 @@ export interface ContractEditorContextValue {
 
 const DEFAULT_CTX: ContractEditorContextValue = {
   previewMode: false,
+  interactiveFillMode: false,
+  cleanPreviewMode: false,
   highlightedChipKey: null,
   hardBreakLayouts: {},
   resolveChipPreview: (attrs) => ({ text: `[${attrs.label}]`, isMissing: true }),
