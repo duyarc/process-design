@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom';
 import { Check, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { ContractTemplateVersionSummary } from '../../types';
+import { useSettings } from '../../context/SettingsContext';
+import { formatDateBySetting, type SystemDateFormat } from '../../utils/dateFormatUtils';
 import ConfirmModal from '../common/ConfirmModal';
 
 interface ContractSettingsDrawerProps {
@@ -24,15 +26,10 @@ type PendingVersionAction = {
   version: string;
 } | null;
 
-function formatSummaryDate(v: ContractTemplateVersionSummary): string {
+function formatSummaryDate(v: ContractTemplateVersionSummary, dateFormat: SystemDateFormat): string {
   const raw = v.effectiveDate || v.updatedAt || '';
   if (!raw) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(raw) && v.effectiveDate) {
-    return raw.slice(0, 10);
-  }
-  const d = new Date(raw);
-  if (isNaN(d.getTime())) return raw.slice(0, 10);
-  return d.toISOString().slice(0, 10);
+  return formatDateBySetting(raw, dateFormat) || raw.slice(0, 10);
 }
 
 /**
@@ -53,6 +50,7 @@ export default function ContractSettingsDrawer({
   onDeleteVersion,
   onCreateNewVersion
 }: ContractSettingsDrawerProps) {
+  const { dateFormat } = useSettings();
   const [processing, setProcessing] = useState(false);
   const [confirmAction, setConfirmAction] = useState<PendingVersionAction>(null);
 
@@ -143,7 +141,7 @@ export default function ContractSettingsDrawer({
               const isDraft = v.status === 'DRAFT';
               const isActive = v.status === 'ACTIVE';
               const isArchived = v.status === 'ARCHIVED';
-              const dateStr = formatSummaryDate(v);
+              const dateStr = formatSummaryDate(v, dateFormat);
               const actor = v.author || v.createdBy || '';
               const canRestore = isArchived || (isActive && hasDraft && !isViewing);
               const canDelete = isArchived && !isViewing;

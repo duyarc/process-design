@@ -7,6 +7,7 @@ import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import PageBreakNodeView from './PageBreakNodeView';
 import type { HardPageBreakLayout } from './ContractEditorContext';
+import { formatStandardFooterCode } from '../../../utils/contractUtils';
 
 export const DOCX_PX_PER_MM = 96 / 25.4;
 
@@ -55,6 +56,37 @@ export function resolveHeaderFooterTokens(
       return `<span${before}data-hf-token="${key}"${after}>${val}</span>`;
     }
   );
+}
+
+export interface StandardFooterOverride {
+  html: string;
+  key: string;
+}
+
+/**
+ * Builds clean 2-column HTML matching the standardized `.docx` OOXML footer
+ * (`<templateId> · v<version>` on left, dynamic `PAGE / NUMPAGES` on right).
+ */
+export function buildStandardFooterHtml(templateId: string, version?: string): string {
+  const code = formatStandardFooterCode(templateId, version)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  return [
+    '<div style="display:flex;align-items:center;justify-content:space-between;width:100%;border-top:0.5pt solid #cbd5e1;padding-top:4px;font-size:9pt;line-height:1.3;color:#64748b;">',
+    `<span>${code}</span>`,
+    '<span style="font-variant-numeric:tabular-nums;"><span data-hf-token="page">1</span> / <span data-hf-token="numpages">1</span></span>',
+    '</div>'
+  ].join('');
+}
+
+function hashHfString(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) | 0;
+  }
+  return h;
 }
 
 /**
@@ -570,7 +602,7 @@ export const A4PaginationExtension = Extension.create({
                     Decoration.widget(sb.pos, () => createSoftPageBreakWidget(sb), {
                       side: -1,
                       ignoreSelection: true,
-                      key: `a4pb_${sb.pos}_${Math.round(sb.remainingBottomPx / 4)}_${sb.prevFooterHtml.length}_${sb.nextHeaderHtml.length}`
+                      key: `a4pb_${sb.pos}_${Math.round(sb.remainingBottomPx / 4)}_${hashHfString(sb.prevFooterHtml)}_${sb.nextHeaderHtml.length}`
                     })
                   );
                 }
@@ -582,7 +614,7 @@ export const A4PaginationExtension = Extension.create({
                     Decoration.widget(ftr.pos, () => createSectionFooterWidget(ftr.remainingBottomPx, ftr.html), {
                       side: 1,
                       ignoreSelection: true,
-                      key: `secftr_${ftr.pos}_${Math.round(ftr.remainingBottomPx / 4)}_${ftr.html.length}`
+                      key: `secftr_${ftr.pos}_${Math.round(ftr.remainingBottomPx / 4)}_${hashHfString(ftr.html)}`
                     })
                   );
                 }
@@ -758,7 +790,8 @@ export const CONTRACT_CANVAS_CSS = `
  */
 export function computeDocumentPaginationSpec(
   editor: Editor,
-  fallbackMargins: { marginTopMm?: number; marginBottomMm?: number }
+  fallbackMargins: { marginTopMm?: number; marginBottomMm?: number },
+  overrideFooter?: StandardFooterOverride | null
 ): {
   spec: PaginationDecorationSpec;
   hardBreakLayouts: Record<number, HardPageBreakLayout>;
@@ -882,9 +915,11 @@ export function computeDocumentPaginationSpec(
           ? sec.differentFirstPage && localPageIdx === 0
             ? sec.headerFirstHtml
             : sec.headerDefaultHtml
-          : sec.differentFirstPage && localPageIdx === 0
-            ? sec.footerFirstHtml
-            : sec.footerDefaultHtml;
+          : overrideFooter?.html
+            ? overrideFooter.html
+            : sec.differentFirstPage && localPageIdx === 0
+              ? sec.footerFirstHtml
+              : sec.footerDefaultHtml;
       return resolveHeaderFooterTokens(raw, dispNum, totalDocPages, sec.sectionPageCount);
     };
 
@@ -923,6 +958,7 @@ export function computeDocumentPaginationSpec(
   }
 
   const signature = [
+    overrideFooter?.key || '',
     spec.sectionHeaders.map(h => `${h.pos}:${h.html.length}`).join(','),
     spec.sectionFooters.map(f => `${f.pos}:${Math.round(f.remainingBottomPx / 3)}:${f.html.length}`).join(','),
     spec.softBreaks

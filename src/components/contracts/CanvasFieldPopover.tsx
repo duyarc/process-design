@@ -14,6 +14,7 @@ import {
   normalizeSearchText
 } from '../../utils/contractUtils';
 import { FormattedNumberInput } from '../form/FormattedNumberInput';
+import DateInput from '../common/DateInput';
 
 export type CanvasPopoverTarget =
   | { kind: 'doc_number' }
@@ -387,9 +388,15 @@ export default function CanvasFieldPopover({
             placeholder={field.defaultValue || ''}
             style={{ width: '100%', boxSizing: 'border-box', fontSize: '0.82rem', padding: '0.4rem 0.55rem', resize: 'vertical' }}
           />
+        ) : field.type === 'date' ? (
+          <DateInput
+            value={val}
+            onChange={(iso) => onChangeFieldValue(field.key, iso)}
+            style={{ width: '100%', boxSizing: 'border-box', fontSize: '0.82rem', padding: '0.4rem 0.55rem' }}
+          />
         ) : (
           <input
-            type={field.type === 'date' ? 'date' : 'text'}
+            type="text"
             value={val}
             onChange={(e) => onChangeFieldValue(field.key, e.target.value)}
             placeholder={field.defaultValue || ''}
@@ -478,10 +485,9 @@ export default function CanvasFieldPopover({
           <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.42rem' }}>
             Document Date
           </div>
-          <input
-            type="date"
+          <DateInput
             value={documentDate}
-            onChange={(e) => onChangeDocumentDate(e.target.value)}
+            onChange={(iso) => onChangeDocumentDate(iso)}
             style={{ width: '100%', boxSizing: 'border-box', fontSize: '0.82rem', padding: '0.4rem 0.55rem' }}
           />
         </>
@@ -523,10 +529,9 @@ export default function CanvasFieldPopover({
               </div>
               <div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '0.2rem' }}>Parent Date</div>
-                <input
-                  type="date"
+                <DateInput
                   value={fieldValues.parent_document_date || ''}
-                  onChange={(e) => onChangeFieldValue('parent_document_date', e.target.value)}
+                  onChange={(iso) => onChangeFieldValue('parent_document_date', iso)}
                   style={{ width: '100%', boxSizing: 'border-box', fontSize: '0.78rem', padding: '0.34rem 0.4rem' }}
                 />
               </div>

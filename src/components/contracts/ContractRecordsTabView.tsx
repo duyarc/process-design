@@ -27,6 +27,8 @@ import {
 } from '../../utils/contractUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { useAuth } from '../../context/AuthContext';
+import { useSettings } from '../../context/SettingsContext';
+import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import ConfirmModal from '../common/ConfirmModal';
 
 const COLLAPSED_RECORDS_STORAGE_KEY = 'contract_records_collapsed_groups';
@@ -53,13 +55,6 @@ interface MenuState {
   top: number;
   right: number;
   openUpward: boolean;
-}
-
-function formatShortDate(iso?: string | null): string {
-  if (!iso) return '—';
-  const m = String(iso).slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return String(iso);
-  return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
 const SWR_RECORDS_KEY = 'swr_contract_records';
@@ -95,6 +90,7 @@ export default function ContractRecordsTabView({
   onToast
 }: ContractRecordsTabViewProps) {
   const { currentUser, hasPermission } = useAuth();
+  const { dateFormat, standardizeContractFooter } = useSettings();
   const canCreate = hasPermission('create_contract');
   const canIssue = hasPermission('issue_contract');
 
@@ -356,7 +352,14 @@ export default function ContractRecordsTabView({
       const blob = await patchOriginalDocx({
         originalBuffer: buffer,
         contentJson,
-        resolveChip: resolveFn
+        resolveChip: resolveFn,
+        standardFooter:
+          standardizeContractFooter && fullRec.templateId
+            ? {
+                templateId: fullRec.templateId,
+                version: fullRec.templateVersion || fullRec.snapshot?.templateVersion || ''
+              }
+            : null
       });
 
       const baseName = (fullRec.documentNumber || fullRec.title || 'contract')
@@ -436,7 +439,7 @@ export default function ContractRecordsTabView({
     if (rec.status === 'VOID') {
       return <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Void</span>;
     }
-    const formatted = formatShortDate(rec.documentDate);
+    const formatted = formatDateBySetting(rec.documentDate, dateFormat) || '—';
     if (rec.status === 'DRAFT') {
       return (
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>

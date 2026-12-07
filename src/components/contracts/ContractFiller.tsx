@@ -31,6 +31,8 @@ import type {
   MasterRecord
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useSettings } from '../../context/SettingsContext';
+import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard';
 import { formatDocumentNumber } from '../../utils/numberingUtils';
@@ -59,6 +61,7 @@ import MergeFieldExtension from './tiptap/MergeFieldExtension';
 import {
   A4PaginationExtension,
   a4PaginationPluginKey,
+  buildStandardFooterHtml,
   computeDocumentPaginationSpec,
   CONTRACT_CANVAS_CSS,
   ContractDocumentExtension,
@@ -121,6 +124,7 @@ export default function ContractFiller({
   onCreateChildContract
 }: ContractFillerProps) {
   const { currentUser, hasPermission } = useAuth();
+  const { dateFormat, standardizeContractFooter } = useSettings();
   const canIssue = hasPermission('issue_contract');
   const canCreate = hasPermission('create_contract');
 
@@ -153,6 +157,8 @@ export default function ContractFiller({
 
   // Record & Template state
   const [currentRecordId, setCurrentRecordId] = useState<string | null>(recordId || null);
+  const [recordTemplateId, setRecordTemplateId] = useState<string>(initialTemplateId || '');
+  const [recordTemplateVersion, setRecordTemplateVersion] = useState<string>('');
   const [status, setStatus] = useState<ContractRecordStatus>('DRAFT');
   const [title, setTitle] = useState<string>('');
   const [documentNumber, setDocumentNumber] = useState<string>('');
@@ -355,6 +361,8 @@ export default function ContractFiller({
           savedVersionRef.current = 0;
           setSaveState('saved');
           setCurrentRecordId(rec.id);
+          setRecordTemplateId(rec.templateId || '');
+          setRecordTemplateVersion(rec.templateVersion || rec.snapshot?.templateVersion || '');
           setStatus(rec.status || 'DRAFT');
           setTitle(rec.title || 'Untitled Contract');
           setDocumentNumber(rec.documentNumber || '');
@@ -470,6 +478,8 @@ export default function ContractFiller({
           savedVersionRef.current = 0;
           setSaveState('idle');
           setCurrentRecordId(null);
+          setRecordTemplateId(tpl.templateId || initialTemplateId || '');
+          setRecordTemplateVersion(tpl.version || '');
           setStatus('DRAFT');
           setTitle(tpl.name || 'Untitled Contract');
           setDocumentNumber('');
@@ -697,7 +707,8 @@ export default function ContractFiller({
     masterLists,
     recordsByListCode,
     slotSelections,
-    numericContext
+    numericContext,
+    dateFormat
   ]);
 
   const navItems = useMemo<FillNavItem[]>(() => {
@@ -882,6 +893,24 @@ export default function ContractFiller({
     }
   }), [status, cleanPreview, highlightedChipKey, hardBreakLayouts, resolveChipPreview, activeMasterSlots, activeFields, template]);
 
+  const footerTemplateId = template?.templateId || recordTemplateId;
+  const footerTemplateVersion =
+    (status === 'DRAFT' ? template?.version : snapshot?.templateVersion) ||
+    recordTemplateVersion ||
+    template?.version ||
+    '';
+
+  const standardFooterOverride = useMemo(
+    () =>
+      standardizeContractFooter && footerTemplateId
+        ? {
+            html: buildStandardFooterHtml(footerTemplateId, footerTemplateVersion),
+            key: `std:${footerTemplateId}:${footerTemplateVersion}`
+          }
+        : null,
+    [standardizeContractFooter, footerTemplateId, footerTemplateVersion]
+  );
+
   useEffect(() => {
     if (loading || !editor) {
       lastAppliedPaginationRef.current = '';
@@ -894,7 +923,11 @@ export default function ContractFiller({
 
     const measurePages = () => {
       if (!editor || editor.isDestroyed) return;
-      const { spec, hardBreakLayouts: nextHard, signature } = computeDocumentPaginationSpec(editor, effectivePageSetup);
+      const { spec, hardBreakLayouts: nextHard, signature } = computeDocumentPaginationSpec(
+        editor,
+        effectivePageSetup,
+        standardFooterOverride
+      );
       if (signature !== lastAppliedPaginationRef.current) {
         lastAppliedPaginationRef.current = signature;
         editor.view.dispatch(editor.state.tr.setMeta(a4PaginationPluginKey, spec));
@@ -909,7 +942,7 @@ export default function ContractFiller({
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [editor, loading, docTick, status, effectivePageSetup.marginTopMm, effectivePageSetup.marginBottomMm]);
+  }, [editor, loading, docTick, status, effectivePageSetup.marginTopMm, effectivePageSetup.marginBottomMm, standardFooterOverride]);
 
   const buildSavePayload = () => {
     const counterparty = template
@@ -1209,7 +1242,11 @@ export default function ContractFiller({
       const blob = await patchOriginalDocx({
         originalBuffer: buffer,
         contentJson,
-        resolveChip: (attrs) => resolveChipPreview(attrs)
+        resolveChip: (attrs) => resolveChipPreview(attrs),
+        standardFooter:
+          standardizeContractFooter && footerTemplateId
+            ? { templateId: footerTemplateId, version: footerTemplateVersion }
+            : null
       });
       const baseName = (documentNumber || title || 'contract')
         .replace(/[^a-zA-Z0-9._-\u00C0-\u1EF9 ]/g, '_')
@@ -1780,7 +1817,7 @@ export default function ContractFiller({
                 >
                   <Ban size={12} style={{ flexShrink: 0 }} />
                   <span>
-                    Voided {voidedAt ? voidedAt.slice(0, 10) : ''}
+                    Voided {voidedAt ? formatDateBySetting(voidedAt, dateFormat) : ''}
                     {voidReason ? ` · ${voidReason}` : ''}
                   </span>
                 </span>

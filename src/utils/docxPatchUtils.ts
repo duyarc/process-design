@@ -1,13 +1,211 @@
 import JSZip from 'jszip';
 import type { MergeChipAttrs } from '../components/contracts/tiptap/ContractEditorContext';
+import { formatStandardFooterCode } from './contractUtils';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const CT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+
+const FOOTER_REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer';
+const FOOTER_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml';
+const STD_FOOTER_PART_TARGET = 'footer_std.xml';
+const STD_FOOTER_ZIP_PATH = `word/${STD_FOOTER_PART_TARGET}`;
+const STD_FOOTER_PART_NAME = `/${STD_FOOTER_ZIP_PATH}`;
+
+export interface StandardDocxFooterConfig {
+  templateId: string;
+  version?: string;
+}
 
 export interface DocxPatchOptions {
   originalBuffer: ArrayBuffer;
   contentJson: Record<string, any>;
   resolveChip: (attrs: MergeChipAttrs) => { text: string; isMissing?: boolean };
+  standardFooter?: StandardDocxFooterConfig | null;
+}
+
+export { formatStandardFooterCode };
+
+function escapeXmlText(val: string): string {
+  return String(val || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildStandardFooterXml(codeLabel: string): string {
+  const rPr = '<w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>';
+  const pPrLeft = '<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr>';
+  const pPrRight = '<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="right"/></w:pPr>';
+  const escapedCode = escapeXmlText(codeLabel);
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    `<w:ftr xmlns:w="${W_NS}" xmlns:r="${R_NS}">`,
+    '<w:tbl>',
+    '<w:tblPr>',
+    '<w:tblW w:w="5000" w:type="pct"/>',
+    '<w:tblBorders>',
+    '<w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>',
+    '<w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/>',
+    '<w:insideH w:val="none"/><w:insideV w:val="none"/>',
+    '</w:tblBorders>',
+    '<w:tblCellMar>',
+    '<w:top w:w="60" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/>',
+    '</w:tblCellMar>',
+    '<w:tblLayout w:type="fixed"/>',
+    '</w:tblPr>',
+    '<w:tblGrid><w:gridCol w:w="5400"/><w:gridCol w:w="3600"/></w:tblGrid>',
+    '<w:tr>',
+    '<w:tc><w:tcPr><w:tcW w:w="3500" w:type="pct"/></w:tcPr>',
+    `<w:p>${pPrLeft}<w:r>${rPr}<w:t xml:space="preserve">${escapedCode}</w:t></w:r></w:p>`,
+    '</w:tc>',
+    '<w:tc><w:tcPr><w:tcW w:w="1500" w:type="pct"/></w:tcPr>',
+    `<w:p>${pPrRight}`,
+    `<w:fldSimple w:instr="PAGE"><w:r>${rPr}<w:t>1</w:t></w:r></w:fldSimple>`,
+    `<w:r>${rPr}<w:t xml:space="preserve"> / </w:t></w:r>`,
+    `<w:fldSimple w:instr="NUMPAGES"><w:r>${rPr}<w:t>1</w:t></w:r></w:fldSimple>`,
+    '</w:p>',
+    '</w:tc>',
+    '</w:tr>',
+    '</w:tbl>',
+    '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>',
+    '</w:ftr>'
+  ].join('');
+}
+
+async function applyStandardDocxFooter(
+  zip: JSZip,
+  xmlDoc: Document,
+  cfg: StandardDocxFooterConfig
+): Promise<void> {
+  const codeLabel = formatStandardFooterCode(cfg.templateId, cfg.version);
+  zip.file(STD_FOOTER_ZIP_PATH, buildStandardFooterXml(codeLabel));
+
+  // 1. Register part content type in [Content_Types].xml
+  const ctFile = zip.file('[Content_Types].xml');
+  if (ctFile) {
+    const ctDoc = new DOMParser().parseFromString(await ctFile.async('string'), 'application/xml');
+    const typesRoot = ctDoc.documentElement;
+    if (typesRoot) {
+      const overrides = Array.from(typesRoot.children).filter(el => el.localName === 'Override');
+      const hasOverride = overrides.some(el => el.getAttribute('PartName') === STD_FOOTER_PART_NAME);
+      if (!hasOverride) {
+        const ov = ctDoc.createElementNS(typesRoot.namespaceURI || CT_NS, 'Override');
+        ov.setAttribute('PartName', STD_FOOTER_PART_NAME);
+        ov.setAttribute('ContentType', FOOTER_CONTENT_TYPE);
+        typesRoot.appendChild(ov);
+        zip.file('[Content_Types].xml', new XMLSerializer().serializeToString(ctDoc));
+      }
+    }
+  }
+
+  // 2. Register relationship in word/_rels/document.xml.rels
+  const relsPath = 'word/_rels/document.xml.rels';
+  const existingRelsStr = await zip.file(relsPath)?.async('string');
+  const relsDoc = existingRelsStr
+    ? new DOMParser().parseFromString(existingRelsStr, 'application/xml')
+    : new DOMParser().parseFromString(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${RELS_NS}"/>`,
+        'application/xml'
+      );
+  const relsRoot = relsDoc.documentElement;
+  let footerRId = '';
+  if (relsRoot) {
+    const relChildren = Array.from(relsRoot.children).filter(el => el.localName === 'Relationship');
+    const usedIds = new Set(relChildren.map(el => el.getAttribute('Id') || '').filter(Boolean));
+    const existingRel = relChildren.find(
+      el => el.getAttribute('Target') === STD_FOOTER_PART_TARGET && el.getAttribute('Type') === FOOTER_REL_TYPE
+    );
+    if (existingRel?.getAttribute('Id')) {
+      footerRId = existingRel.getAttribute('Id')!;
+    } else {
+      let candidate = 'rIdStdFooter';
+      let suffix = 1;
+      while (usedIds.has(candidate)) {
+        candidate = `rIdStdFooter${suffix++}`;
+      }
+      footerRId = candidate;
+      const relEl = relsDoc.createElementNS(relsRoot.namespaceURI || RELS_NS, 'Relationship');
+      relEl.setAttribute('Id', footerRId);
+      relEl.setAttribute('Type', FOOTER_REL_TYPE);
+      relEl.setAttribute('Target', STD_FOOTER_PART_TARGET);
+      relsRoot.appendChild(relEl);
+      zip.file(relsPath, new XMLSerializer().serializeToString(relsDoc));
+    }
+  }
+  if (!footerRId) return;
+
+  // 3. Inspect word/settings.xml for evenAndOddHeaders and request field update on open
+  let hasEvenAndOddHeaders = false;
+  const settingsFile = zip.file('word/settings.xml');
+  if (settingsFile) {
+    const settingsDoc = new DOMParser().parseFromString(await settingsFile.async('string'), 'application/xml');
+    const settingsRoot = settingsDoc.documentElement;
+    if (settingsRoot) {
+      const evenEl = firstChildW(settingsRoot, 'evenAndOddHeaders');
+      if (evenEl) {
+        const val = (evenEl.getAttributeNS(W_NS, 'val') ?? evenEl.getAttribute('w:val') ?? 'true').toLowerCase();
+        hasEvenAndOddHeaders = val !== '0' && val !== 'false';
+      }
+      let updateFieldsEl = firstChildW(settingsRoot, 'updateFields');
+      if (!updateFieldsEl) {
+        updateFieldsEl = settingsDoc.createElementNS(W_NS, 'w:updateFields');
+        updateFieldsEl.setAttributeNS(W_NS, 'w:val', 'true');
+        const anchorNames = new Set([
+          'footnotePr', 'endnotePr', 'compat', 'docVars', 'rsids',
+          'mathPr', 'themeFontLang', 'clrSchemeMapping', 'compatSetting'
+        ]);
+        const anchor = Array.from(settingsRoot.children).find(ch => anchorNames.has(ch.localName));
+        settingsRoot.insertBefore(updateFieldsEl, anchor || null);
+        zip.file('word/settings.xml', new XMLSerializer().serializeToString(settingsDoc));
+      } else {
+        const curVal = (updateFieldsEl.getAttributeNS(W_NS, 'val') ?? updateFieldsEl.getAttribute('w:val') ?? '').toLowerCase();
+        if (curVal !== 'true' && curVal !== '1') {
+          updateFieldsEl.setAttributeNS(W_NS, 'w:val', 'true');
+          zip.file('word/settings.xml', new XMLSerializer().serializeToString(settingsDoc));
+        }
+      }
+    }
+  }
+
+  // 4. Overwrite <w:footerReference> across every <w:sectPr> while keeping all <w:headerReference> and <w:titlePg> intact
+  const docRoot = xmlDoc.documentElement;
+  if (docRoot && !docRoot.getAttribute('xmlns:r')) {
+    docRoot.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:r', R_NS);
+  }
+
+  const sectPrList = Array.from(xmlDoc.getElementsByTagNameNS(W_NS, 'sectPr'));
+  for (const sectPr of sectPrList) {
+    removeChildW(sectPr, ['footerReference']);
+
+    const titlePgEl = firstChildW(sectPr, 'titlePg');
+    let hasDifferentFirstPage = false;
+    if (titlePgEl) {
+      const val = (titlePgEl.getAttributeNS(W_NS, 'val') ?? titlePgEl.getAttribute('w:val') ?? 'true').toLowerCase();
+      hasDifferentFirstPage = val !== '0' && val !== 'false';
+    }
+
+    const typesToAttach: Array<'default' | 'first' | 'even'> = ['default'];
+    if (hasDifferentFirstPage) typesToAttach.push('first');
+    if (hasEvenAndOddHeaders) typesToAttach.push('even');
+
+    // Insert footerReference inside EG_HdrFtrReferences immediately after headerReference elements
+    const insertAnchor = Array.from(sectPr.children).find(
+      ch => ch.localName !== 'headerReference' && ch.localName !== 'footerReference'
+    ) || null;
+
+    for (const fType of typesToAttach) {
+      const refEl = xmlDoc.createElementNS(W_NS, 'w:footerReference');
+      refEl.setAttributeNS(W_NS, 'w:type', fType);
+      refEl.setAttributeNS(R_NS, 'r:id', footerRId);
+      sectPr.insertBefore(refEl, insertAnchor);
+    }
+  }
 }
 
 interface TiptapMark {
@@ -319,6 +517,11 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
     for (const pb of preservedPageBreakRuns) {
       pEl.appendChild(pb);
     }
+  }
+
+  const { standardFooter } = options;
+  if (standardFooter && (standardFooter.templateId || standardFooter.version)) {
+    await applyStandardDocxFooter(zip, xmlDoc, standardFooter);
   }
 
   const serialized = new XMLSerializer().serializeToString(xmlDoc);

@@ -35,6 +35,7 @@ import type {
   NumberingRule
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useSettings } from '../../context/SettingsContext';
 import {
   ContractEditorContext,
   type HardPageBreakLayout,
@@ -45,6 +46,7 @@ import MergeFieldExtension from './tiptap/MergeFieldExtension';
 import {
   A4PaginationExtension,
   a4PaginationPluginKey,
+  buildStandardFooterHtml,
   computeDocumentPaginationSpec,
   CONTRACT_CANVAS_CSS,
   ContractDocumentExtension,
@@ -190,6 +192,7 @@ export default function ContractBuilder({
   onClose
 }: ContractBuilderProps) {
   const { currentUser } = useAuth();
+  const { standardizeContractFooter } = useSettings();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const versionBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragDepthRef = useRef<number>(0);
@@ -912,7 +915,8 @@ export default function ContractBuilder({
       const blob = await patchOriginalDocx({
         originalBuffer: buffer,
         contentJson: editor.getJSON(),
-        resolveChip: resolveChipPreview
+        resolveChip: resolveChipPreview,
+        standardFooter: standardizeContractFooter && templateId ? { templateId, version } : null
       });
       const baseName = (name || templateId || 'contract').replace(/[^a-zA-Z0-9._-\u00C0-\u1EF9 ]/g, '_').trim() || 'contract';
       const url = URL.createObjectURL(blob);
@@ -1849,6 +1853,17 @@ export default function ContractBuilder({
     }
   }), [previewMode, highlightedChipKey, hardBreakLayouts, resolveChipPreview, isReadOnly]);
 
+  const standardFooterOverride = useMemo(
+    () =>
+      standardizeContractFooter && templateId
+        ? {
+            html: buildStandardFooterHtml(templateId, version),
+            key: `std:${templateId}:${version}`
+          }
+        : null,
+    [standardizeContractFooter, templateId, version]
+  );
+
   useEffect(() => {
     if (!hasContent || loading || !editor) {
       lastAppliedPaginationRef.current = '';
@@ -1861,7 +1876,11 @@ export default function ContractBuilder({
 
     const measurePages = () => {
       if (!editor || editor.isDestroyed) return;
-      const { spec, hardBreakLayouts: nextHardLayouts, signature } = computeDocumentPaginationSpec(editor, pageSetup);
+      const { spec, hardBreakLayouts: nextHardLayouts, signature } = computeDocumentPaginationSpec(
+        editor,
+        pageSetup,
+        standardFooterOverride
+      );
       if (signature !== lastAppliedPaginationRef.current) {
         lastAppliedPaginationRef.current = signature;
         editor.view.dispatch(editor.state.tr.setMeta(a4PaginationPluginKey, spec));
@@ -1876,7 +1895,7 @@ export default function ContractBuilder({
       cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [editor, hasContent, loading, docTick, previewMode, pageSetup.marginTopMm, pageSetup.marginBottomMm]);
+  }, [editor, hasContent, loading, docTick, previewMode, pageSetup.marginTopMm, pageSetup.marginBottomMm, standardFooterOverride]);
 
   const baseEditorFont = pageSetup.fontFamily === 'serif'
     ? "'Times New Roman', Times, Georgia, serif"

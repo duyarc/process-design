@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { X, AlertTriangle } from 'lucide-react';
 import { computeNextTemplateVersion, parseTemplateVersion } from '../../utils/contractUtils';
+import DateInput from '../common/DateInput';
 
 interface PublishTemplateModalProps {
   isOpen: boolean;
@@ -232,10 +233,9 @@ export default function PublishTemplateModal({
             <label className="form-label" style={{ fontSize: '0.75rem', marginBottom: '0.25rem', display: 'block' }}>
               Effective Date
             </label>
-            <input
-              type="date"
+            <DateInput
               value={effectiveDate}
-              onChange={(e) => setEffectiveDate(e.target.value)}
+              onChange={(iso) => setEffectiveDate(iso)}
               style={{ fontSize: '0.84rem', padding: '0.4rem 0.55rem' }}
             />
           </div>

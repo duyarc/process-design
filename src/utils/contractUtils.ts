@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { formatDocumentNumber } from './numberingUtils';
 import { formatIsoNumber } from './formUtils';
+import { formatDateBySetting } from './dateFormatUtils';
 
 export interface ExtractedMergeChip {
   chipId: string;
@@ -599,7 +600,7 @@ export function formatContractDate(isoDate: string, format: DateDisplayFormat = 
     const monthName = EN_MONTH_NAMES[Math.max(0, Math.min(11, parseInt(mm, 10) - 1))] || mm;
     return `${monthName} ${dd}, ${yyyy}`;
   }
-  return `${dd}/${mm}/${yyyy}`;
+  return formatDateBySetting(trimmed) || trimmed;
 }
 
 /**
@@ -1781,4 +1782,14 @@ export function extractSanitizedDocxTextStyle(
 
   if (!fontSize && !fontFamily && !color) return null;
   return { fontSize, fontFamily, color, backgroundColor: null };
+}
+
+/**
+ * Formats normalized standardized footer label `<templateId> · v<version>` without duplicating leading `v`.
+ */
+export function formatStandardFooterCode(templateId: string, version?: string): string {
+  const cleanId = String(templateId || '').trim();
+  const rawVer = String(version || '').trim();
+  const cleanVer = rawVer ? (rawVer.toLowerCase().startsWith('v') ? `v${rawVer.slice(1)}` : `v${rawVer}`) : '';
+  return [cleanId, cleanVer].filter(Boolean).join(' · ');
 }
