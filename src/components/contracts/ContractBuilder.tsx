@@ -14,11 +14,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
-  SlidersHorizontal,
+  PanelLeft,
   Check,
   Ban,
   Sparkles,
-  Download
+  Download,
+  Plus
 } from 'lucide-react';
 import type {
   ContractAutoFieldDef,
@@ -68,15 +69,19 @@ import {
   buildContractTemplateTree,
   compareTemplateVersions,
   computeContractNumericContext,
+  DEFAULT_TEMPLATE_PREFIX,
   ensureDocSectionContent,
   extractMergeChipsFromDoc,
+  extractTemplatePrefix,
   findBracketPlaceholdersInText,
   generateNextChildTemplateId,
   generateNextTemplateId,
   importDocxToHtml,
+  isValidTemplatePrefix,
   reconcileStaleFieldKeys,
   renameContractFieldCascade,
-  resolveContractChipValue
+  resolveContractChipValue,
+  sanitizeTemplatePrefix
 } from '../../utils/contractUtils';
 import {
   extractPreviousDocSnapshot,
@@ -89,8 +94,10 @@ import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard
 interface ContractBuilderProps {
   initialTemplateId?: string;
   initialVersion?: string;
+  initialParentTemplateId?: string;
   onSave?: (template: ContractTemplate) => void;
   onLocationSync?: (templateId: string, version: string) => void;
+  onCreateChildTemplate?: (rootTemplateId: string) => void;
   onClose: () => void;
 }
 
@@ -112,6 +119,14 @@ const DEFAULT_PAGE_SETUP: ContractPageSetup = {
 function invalidateTemplatesCache() {
   try {
     sessionStorage.removeItem('swr_contract_templates_list');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function invalidateRecordsCache() {
+  try {
+    sessionStorage.removeItem('swr_contract_records');
   } catch {
     // ignore storage quota errors
   }
@@ -167,8 +182,10 @@ function extractPickerContext(doc: any, pos: number) {
 export default function ContractBuilder({
   initialTemplateId,
   initialVersion,
+  initialParentTemplateId,
   onSave,
   onLocationSync,
+  onCreateChildTemplate,
   onClose
 }: ContractBuilderProps) {
   const { currentUser } = useAuth();
@@ -221,6 +238,11 @@ export default function ContractBuilder({
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [previewMode, setPreviewMode] = useState<boolean>(false);
+  const [editingPrefix, setEditingPrefix] = useState<boolean>(false);
+  const [prefixDraft, setPrefixDraft] = useState<string>('');
+  const [renamingCode, setRenamingCode] = useState<boolean>(false);
+  const prefixInputRef = useRef<HTMLInputElement>(null);
+  const skipPrefixBlurCommitRef = useRef<boolean>(false);
   const isPersistedRef = useRef<boolean>(Boolean(initialTemplateId));
   const dirtyVersionRef = useRef<number>(0);
   const savedVersionRef = useRef<number>(0);
@@ -240,7 +262,7 @@ export default function ContractBuilder({
   const [highlightedChipKey, setHighlightedChipKey] = useState<string | null>(null);
 
   // Drawers & Popovers
-  const [fieldsDrawerOpen, setFieldsDrawerOpen] = useState<boolean>(false);
+  const [fieldsDrawerOpen, setFieldsDrawerOpen] = useState<boolean>(true);
   const [versionsDrawerOpen, setVersionsDrawerOpen] = useState<boolean>(false);
   const [versionsList, setVersionsList] = useState<ContractTemplateVersionSummary[]>([]);
   const [loadingVersions, setLoadingVersions] = useState<boolean>(false);
@@ -248,7 +270,7 @@ export default function ContractBuilder({
   const [newVersionModalOpen, setNewVersionModalOpen] = useState<boolean>(false);
   const [newVersionBusyLabel, setNewVersionBusyLabel] = useState<string>('');
   const [unsavedConfirm, setUnsavedConfirm] = useState<{
-    action: 'close' | 'switch' | 'switch-template';
+    action: 'close' | 'switch' | 'switch-template' | 'create-child';
     targetVersion?: string;
     targetTemplateId?: string;
   } | null>(null);
@@ -402,6 +424,9 @@ export default function ContractBuilder({
     }
   });
 
+  const editorRef = useRef<typeof editor>(null);
+  editorRef.current = editor;
+
   useEffect(() => {
     if (editor) {
       editor.setEditable(!isReadOnly);
@@ -410,6 +435,7 @@ export default function ContractBuilder({
 
   const applyTemplateToState = useCallback((tpl: ContractTemplate) => {
     cancelAutoSave();
+    setEditingPrefix(false);
     appliedKeyRef.current = `${tpl.templateId}::${tpl.version || 'v0.1'}`;
     sourceDocxBufferRef.current = null;
     setTemplateId(tpl.templateId);
@@ -444,6 +470,7 @@ export default function ContractBuilder({
       editor.commands.setContent(hasDoc ? ensureDocSectionContent(nextState.contentJson, mergedSetup) : '');
     }
     setPreviewMode(false);
+    setFieldsDrawerOpen((tpl.status || 'DRAFT') === 'DRAFT');
     setSelectionBubble(null);
     setChipPopoverState(prev => ({ ...prev, isOpen: false }));
     isPersistedRef.current = true;
@@ -593,18 +620,57 @@ export default function ContractBuilder({
             setFamilyMembers(Array.isArray(fam) ? fam : []);
           }
         } else {
-          const nextId = generateNextTemplateId(idsList);
-          setTemplateId(nextId);
+          appliedKeyRef.current = null;
+          sourceDocxBufferRef.current = null;
+          cancelAutoSave();
+          setName('Untitled Template');
+          setDescription('');
+          setVersion('v0.1');
+          setStatus('DRAFT');
+          setHasContent(false);
+          setSourceDocxKey(null);
+          setSourceDocxName(null);
+          setPageSetup(DEFAULT_PAGE_SETUP);
+          setNumberingRule(DEFAULT_NUMBERING_RULE);
+          setFields([]);
+          setAutoFields([]);
+          setRevisionHistory([]);
+          setPreviewMode(false);
+          setFieldsDrawerOpen(true);
+          setSelectionBubble(null);
+          setChipPopoverState(prev => ({ ...prev, isOpen: false }));
+          setPickerState(prev => ({ ...prev, isOpen: false }));
+          setEditingPrefix(false);
           isPersistedRef.current = false;
           dirtyVersionRef.current = 0;
           savedVersionRef.current = 0;
           setIsPersisted(false);
+          setIsDirty(false);
           setSaveState('idle');
-          setParentTemplateId(null);
-          setSortOrder(0);
           setVersionsList([]);
-          setFamilyMembers([]);
-          setParentContractMeta(null);
+          editorRef.current?.commands.clearContent();
+          setDocTick(t => t + 1);
+
+          if (initialParentTemplateId) {
+            const nextId = generateNextChildTemplateId(initialParentTemplateId, idsList);
+            setTemplateId(nextId);
+            setParentTemplateId(initialParentTemplateId);
+            const [parentTpl, fam] = await Promise.all([
+              fetchParentMeta(initialParentTemplateId),
+              fetchFamily(initialParentTemplateId)
+            ]);
+            if (!active) return;
+            setSortOrder(fam.length);
+            setMasterSlots(parentTpl?.masterSlots?.length ? parentTpl.masterSlots : []);
+          } else {
+            const nextId = generateNextTemplateId(idsList);
+            setTemplateId(nextId);
+            setParentTemplateId(null);
+            setSortOrder(0);
+            setMasterSlots([]);
+            setFamilyMembers([]);
+            setParentContractMeta(null);
+          }
         }
       } catch (err) {
         if (active) {
@@ -616,7 +682,7 @@ export default function ContractBuilder({
     }
     loadInitial();
     return () => { active = false; };
-  }, [initialTemplateId, initialVersion, applyTemplateToState, fetchParentMeta]);
+  }, [initialTemplateId, initialVersion, initialParentTemplateId, applyTemplateToState, fetchParentMeta, fetchFamily, cancelAutoSave]);
 
   // Group Master Records by listCode for fast lookup
   const recordsByListCode = useMemo(() => {
@@ -1214,7 +1280,6 @@ export default function ContractBuilder({
     cancelAutoSave();
     try {
       setSaving(true);
-      setFieldsDrawerOpen(false);
       setVersionsDrawerOpen(false);
       const [tplRes, versRes, famRes] = await Promise.all([
         fetch(`/api/contracts/templates/${encodeURIComponent(targetTemplateId)}`),
@@ -1252,6 +1317,19 @@ export default function ContractBuilder({
       return;
     }
     executeSwitchToTemplate(targetTemplateId);
+  };
+
+  const handleCreateChildTemplate = async () => {
+    const rootTemplateId =
+      parentTemplateId ||
+      familyMembers.find(m => !m.parentTemplateId)?.templateId ||
+      templateId;
+    if (!rootTemplateId) return;
+    if (!(await flushDirtyDraftBeforeLeave())) {
+      setUnsavedConfirm({ action: 'create-child', targetTemplateId: rootTemplateId });
+      return;
+    }
+    onCreateChildTemplate?.(rootTemplateId);
   };
 
   const handleChangeParent = async (rawParentId: string) => {
@@ -1315,6 +1393,60 @@ export default function ContractBuilder({
       setToast({ message: err instanceof Error ? err.message : 'Unable to update parent contract', type: 'error' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const startEditingPrefix = () => {
+    if (status !== 'DRAFT' || parentTemplateId || renamingCode) return;
+    setPrefixDraft(extractTemplatePrefix(templateId || `${DEFAULT_TEMPLATE_PREFIX}-01`));
+    skipPrefixBlurCommitRef.current = false;
+    setEditingPrefix(true);
+    requestAnimationFrame(() => {
+      prefixInputRef.current?.focus();
+      prefixInputRef.current?.select();
+    });
+  };
+
+  const commitPrefixEdit = async () => {
+    setEditingPrefix(false);
+    const clean = sanitizeTemplatePrefix(prefixDraft);
+    if (!isValidTemplatePrefix(clean)) return;
+    const curId = templateId || `${DEFAULT_TEMPLATE_PREFIX}-01`;
+    if (clean === extractTemplatePrefix(curId)) return;
+    if (!isPersistedRef.current) {
+      setTemplateId(generateNextTemplateId(allExistingIds, clean));
+      return;
+    }
+    cancelAutoSave();
+    if (dirtyVersionRef.current > savedVersionRef.current && hasContent) {
+      await persistDraftNow({ silent: true, force: true });
+    }
+    try {
+      setRenamingCode(true);
+      const res = await fetch(`/api/contracts/templates/${encodeURIComponent(curId)}/rename`, {
+        method: 'PATCH',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ prefix: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to rename template code');
+      const nextId: string = data.newTemplateId;
+      const renamedChildren: Array<{ oldChildId: string; newChildId: string }> = Array.isArray(data.renamedChildren) ? data.renamedChildren : [];
+      const renameMap = new Map<string, string>([[curId, nextId], ...renamedChildren.map(c => [c.oldChildId, c.newChildId] as [string, string])]);
+      appliedKeyRef.current = `${nextId}::${version || 'v0.1'}`;
+      setTemplateId(nextId);
+      setAllExistingIds(prev => prev.map(id => renameMap.get(id) || id));
+      setRootContractOptions(prev => prev.map(r => (r.templateId === curId ? { ...r, templateId: nextId } : r)));
+      invalidateTemplatesCache();
+      invalidateRecordsCache();
+      onLocationSync?.(nextId, version || 'v0.1');
+      void Promise.all([fetchVersionsList(nextId), fetchFamily(nextId)]);
+      const extra = renamedChildren.length > 0 ? ` (+${renamedChildren.length} ${renamedChildren.length === 1 ? 'appendix' : 'appendices'})` : '';
+      setToast({ message: `Renamed code to ${nextId}${extra}`, type: 'success' });
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : 'Unable to rename template code', type: 'error' });
+    } finally {
+      setRenamingCode(false);
     }
   };
 
@@ -1808,9 +1940,58 @@ export default function ContractBuilder({
             )}
           </div>
 
-          <span style={{ fontSize: '0.76rem', fontFamily: 'monospace', color: 'var(--text-muted)', flexShrink: 0 }}>
-            {templateId || 'CT-01'}
-          </span>
+          {editingPrefix ? (() => {
+            const cleanDraft = sanitizeTemplatePrefix(prefixDraft);
+            const validDraft = isValidTemplatePrefix(cleanDraft);
+            const curId = templateId || `${DEFAULT_TEMPLATE_PREFIX}-01`;
+            const previewId = !validDraft || cleanDraft === extractTemplatePrefix(curId) ? curId : generateNextTemplateId(allExistingIds, cleanDraft);
+            const previewSuffix = previewId.includes('-') ? previewId.slice(previewId.indexOf('-')) : '-01';
+            return (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '1px', fontSize: '0.76rem', fontFamily: 'monospace', flexShrink: 0 }}>
+                <input
+                  ref={prefixInputRef}
+                  type="text"
+                  maxLength={3}
+                  value={prefixDraft}
+                  title={validDraft ? undefined : '2–3 letters'}
+                  onChange={(e) => setPrefixDraft(sanitizeTemplatePrefix(e.target.value))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') { skipPrefixBlurCommitRef.current = true; setEditingPrefix(false); }
+                    else if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+                  }}
+                  onBlur={() => {
+                    if (skipPrefixBlurCommitRef.current) { skipPrefixBlurCommitRef.current = false; return; }
+                    void commitPrefixEdit();
+                  }}
+                  style={{
+                    width: '40px', height: '24px', padding: '0 2px', margin: 0, fontSize: '0.76rem', fontFamily: 'monospace',
+                    fontWeight: 600, textTransform: 'uppercase', textAlign: 'center', color: 'var(--text-primary)', background: '#fff',
+                    border: `1px solid ${validDraft ? 'var(--neutral-border)' : 'var(--danger)'}`, borderRadius: '5px', outline: 'none'
+                  }}
+                />
+                <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>{previewSuffix}</span>
+              </span>
+            );
+          })() : status === 'DRAFT' && !parentTemplateId ? (
+            <button
+              type="button"
+              title="Edit code"
+              disabled={renamingCode}
+              onClick={startEditingPrefix}
+              style={{
+                border: 'none', background: 'transparent', padding: '0.15rem 0.3rem', margin: 0, borderRadius: '5px',
+                fontSize: '0.76rem', fontFamily: 'monospace', color: 'var(--text-muted)', cursor: renamingCode ? 'wait' : 'text', flexShrink: 0
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--neutral-bg)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+            >
+              {templateId || `${DEFAULT_TEMPLATE_PREFIX}-01`}
+            </button>
+          ) : (
+            <span style={{ fontSize: '0.76rem', fontFamily: 'monospace', color: 'var(--text-muted)', flexShrink: 0 }}>
+              {templateId || `${DEFAULT_TEMPLATE_PREFIX}-01`}
+            </span>
+          )}
 
           <input
             type="text"
@@ -2350,6 +2531,19 @@ export default function ContractBuilder({
 
           {hasContent && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+              {!previewMode && (
+                <button
+                  type="button"
+                  className={`header-icon-btn ${fieldsDrawerOpen ? 'header-icon-btn--active' : ''}`}
+                  title={fieldsDrawerOpen ? 'Hide fields' : 'Show fields'}
+                  aria-label="Toggle fields panel"
+                  aria-pressed={fieldsDrawerOpen}
+                  onClick={() => setFieldsDrawerOpen(prev => !prev)}
+                >
+                  <PanelLeft size={15} />
+                </button>
+              )}
+
               <button
                 type="button"
                 className={`header-icon-btn ${previewMode ? 'header-icon-btn--active' : ''}`}
@@ -2371,32 +2565,13 @@ export default function ContractBuilder({
               >
                 <Download size={15} />
               </button>
-
-              <button
-                type="button"
-                className={`header-icon-btn ${fieldsDrawerOpen ? 'header-icon-btn--active' : ''}`}
-                title="Fields"
-                aria-label="Fields"
-                onClick={() => setFieldsDrawerOpen(prev => !prev)}
-                style={{
-                  width: 'auto',
-                  padding: '0 0.48rem',
-                  gap: '0.28rem',
-                  fontSize: '0.76rem',
-                  fontWeight: 500,
-                  fontVariantNumeric: 'tabular-nums'
-                }}
-              >
-                <SlidersHorizontal size={14} />
-                {usedChips.length > 0 && <span>{usedChips.length}</span>}
-              </button>
             </div>
           )}
         </div>
       </header>
 
-      {/* Thin 36px Contract Kit Switcher (only shown when kit has >= 2 documents or editing a child) */}
-      {(familyMembers.length > 1 || Boolean(parentTemplateId)) && (() => {
+      {/* Thin 36px Contract Kit Switcher (shown for persisted templates, kits with >= 2 docs, or new child drafts) */}
+      {(familyMembers.length > 1 || Boolean(parentTemplateId) || (isPersisted && hasContent)) && (() => {
         const displayMembers: ContractFamilyMember[] = familyMembers.some(m => m.templateId === templateId)
           ? familyMembers
           : [
@@ -2472,13 +2647,114 @@ export default function ContractBuilder({
                 </button>
               );
             })}
+
+            {onCreateChildTemplate && (isPersisted || !parentTemplateId) && (
+              <button
+                type="button"
+                disabled={saving || importingDocx}
+                onClick={() => { void handleCreateChildTemplate(); }}
+                title="New child template"
+                aria-label="New child template"
+                style={{
+                  width: '28px',
+                  height: '28px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--text-muted)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: saving || importingDocx ? 'not-allowed' : 'pointer',
+                  padding: 0,
+                  margin: '0 0 0 0.15rem',
+                  flexShrink: 0,
+                  transition: 'background 0.12s ease, color 0.12s ease'
+                }}
+                onMouseEnter={(e) => {
+                  if (!saving && !importingDocx) {
+                    e.currentTarget.style.background = 'var(--neutral-bg)';
+                    e.currentTarget.style.color = 'var(--text-primary)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'transparent';
+                  e.currentTarget.style.color = 'var(--text-muted)';
+                }}
+              >
+                <Plus size={15} strokeWidth={2} />
+              </button>
+            )}
           </div>
         );
       })()}
 
-      {/* Main Full-Canvas Paper Area (supports full-canvas .docx drag-and-drop in Draft mode) */}
-      <div
-        style={{ flex: 1, overflow: 'auto', padding: '2rem 1.5rem 5.5rem', position: 'relative' }}
+      {/* Main Split Workspace: Docked 340px Left Rail + Fluid A4 Canvas */}
+      <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+        <ContractFieldsDrawer
+          isOpen={fieldsDrawerOpen && hasContent && !previewMode && !loading}
+          readOnly={status !== 'DRAFT'}
+          masterLists={masterLists}
+          recordsByListCode={recordsByListCode}
+          masterSlots={masterSlots}
+          fields={fields}
+          autoFields={autoFields}
+          usedChips={usedChips}
+          unmappedPlaceholders={unmappedPlaceholders}
+          onAddSlot={(list) => {
+            setMasterSlots(prev => [
+              ...prev,
+              {
+                id: `slot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                label: list.name,
+                listCode: list.code,
+                defaultRecordId: null
+              }
+            ]);
+            markDirty();
+          }}
+          onUpdateSlot={(slotId, patch) => {
+            setMasterSlots(prev => prev.map(s => (s.id === slotId ? { ...s, ...patch } : s)));
+            markDirty();
+          }}
+          onRemoveSlot={(slotId) => {
+            setMasterSlots(prev => prev.filter(s => s.id !== slotId));
+            markDirty();
+          }}
+          onMoveField={(index, delta) => {
+            const targetIdx = index + delta;
+            if (targetIdx < 0 || targetIdx >= fields.length) return;
+            setFields(prev => {
+              const next = [...prev];
+              const [moved] = next.splice(index, 1);
+              next.splice(targetIdx, 0, moved);
+              return next;
+            });
+            markDirty();
+          }}
+          onDeleteField={(fieldId) => {
+            setFields(prev => prev.filter(f => f.id !== fieldId));
+            markDirty();
+          }}
+          onDeleteAutoField={(autoId) => {
+            setAutoFields(prev => prev.filter(a => a.id !== autoId));
+            markDirty();
+          }}
+          onFocusChip={(matchKey) => {
+            setHighlightedChipKey(matchKey);
+            const el = document.querySelector(`[data-field-key="${CSS.escape(matchKey)}"]`);
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            setTimeout(() => setHighlightedChipKey(null), 2200);
+          }}
+          onJumpToPlaceholder={(phText) => {
+            const idx = placeholderMatches.findIndex(m => m.text === phText);
+            if (idx >= 0) jumpToRadarIndex(idx, true);
+          }}
+        />
+
+        {/* Fluid A4 Canvas Area (supports .docx drag-and-drop in Draft mode) */}
+        <div
+          style={{ flex: 1, overflow: 'auto', padding: '1.75rem 1.25rem 5.5rem 1.25rem', position: 'relative', minWidth: 0 }}
         onDragEnter={(e) => {
           if (status !== 'DRAFT' || previewMode || loading || saving || importingDocx) return;
           if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
@@ -2518,11 +2794,8 @@ export default function ContractBuilder({
         {hasContent && isDraggingFile && status === 'DRAFT' && !previewMode && (
           <div
             style={{
-              position: 'fixed',
-              top: familyMembers.length > 1 || parentTemplateId ? '104px' : '68px',
-              left: '16px',
-              right: '16px',
-              bottom: '16px',
+              position: 'absolute',
+              inset: '16px',
               borderRadius: '10px',
               border: '1.5px dashed var(--primary)',
               background: 'rgba(255, 255, 255, 0.88)',
@@ -2603,6 +2876,7 @@ export default function ContractBuilder({
             </ContractEditorContext.Provider>
           </div>
         )}
+        </div>
       </div>
 
       {/* Floating Selection Bubble (+ Mark Field | B I U) */}
@@ -2906,70 +3180,6 @@ export default function ContractBuilder({
         }}
       />
 
-      {/* Fields Outline Drawer */}
-      <ContractFieldsDrawer
-        isOpen={fieldsDrawerOpen}
-        masterLists={masterLists}
-        recordsByListCode={recordsByListCode}
-        masterSlots={masterSlots}
-        fields={fields}
-        autoFields={autoFields}
-        usedChips={usedChips}
-        unmappedPlaceholders={unmappedPlaceholders}
-        onClose={() => setFieldsDrawerOpen(false)}
-        onAddSlot={(list) => {
-          setMasterSlots(prev => [
-            ...prev,
-            {
-              id: `slot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-              label: list.name,
-              listCode: list.code,
-              defaultRecordId: null
-            }
-          ]);
-          markDirty();
-        }}
-        onUpdateSlot={(slotId, patch) => {
-          setMasterSlots(prev => prev.map(s => (s.id === slotId ? { ...s, ...patch } : s)));
-          markDirty();
-        }}
-        onRemoveSlot={(slotId) => {
-          setMasterSlots(prev => prev.filter(s => s.id !== slotId));
-          markDirty();
-        }}
-        onMoveField={(index, delta) => {
-          const targetIdx = index + delta;
-          if (targetIdx < 0 || targetIdx >= fields.length) return;
-          setFields(prev => {
-            const next = [...prev];
-            const [moved] = next.splice(index, 1);
-            next.splice(targetIdx, 0, moved);
-            return next;
-          });
-          markDirty();
-        }}
-        onDeleteField={(fieldId) => {
-          setFields(prev => prev.filter(f => f.id !== fieldId));
-          markDirty();
-        }}
-        onDeleteAutoField={(autoId) => {
-          setAutoFields(prev => prev.filter(a => a.id !== autoId));
-          markDirty();
-        }}
-        onFocusChip={(matchKey) => {
-          setHighlightedChipKey(matchKey);
-          setFieldsDrawerOpen(false);
-          const el = document.querySelector(`[data-field-key="${CSS.escape(matchKey)}"]`);
-          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          setTimeout(() => setHighlightedChipKey(null), 2200);
-        }}
-        onJumpToPlaceholder={(phText) => {
-          setFieldsDrawerOpen(false);
-          const idx = placeholderMatches.findIndex(m => m.text === phText);
-          if (idx >= 0) jumpToRadarIndex(idx, true);
-        }}
-      />
-
       {/* Anchored Versions Popover */}
       <ContractSettingsDrawer
         isOpen={versionsDrawerOpen}
@@ -3079,6 +3289,8 @@ export default function ContractBuilder({
             executeSwitchToVersion(pending.targetVersion);
           } else if (pending?.action === 'switch-template' && pending.targetTemplateId) {
             executeSwitchToTemplate(pending.targetTemplateId);
+          } else if (pending?.action === 'create-child' && pending.targetTemplateId) {
+            onCreateChildTemplate?.(pending.targetTemplateId);
           }
         }}
         onCancel={() => setUnsavedConfirm(null)}

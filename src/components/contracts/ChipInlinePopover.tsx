@@ -1,9 +1,19 @@
-import { useState, useEffect, useRef, type CSSProperties } from 'react';
+import { useState, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import ReactDOM from 'react-dom';
-import { ArrowLeftRight, Trash2 } from 'lucide-react';
+import {
+  AlignLeft,
+  ArrowLeftRight,
+  Asterisk,
+  Calendar,
+  Hash,
+  List,
+  Trash2,
+  Type
+} from 'lucide-react';
 import type {
   ContractAutoFieldDef,
   ContractFieldDef,
+  ContractManualFieldType,
   DateDisplayFormat,
   MasterList,
   ContractMasterSlot,
@@ -23,6 +33,21 @@ import type { MergeChipAttrs, MergeChipMarks } from './tiptap/ContractEditorCont
 
 const PATTERN_TOKENS = ['{SEQ:2}', '{SEQ:3}', '{YYYY}', '{MM}', '{DD}'];
 const FORMULA_OPERATORS = ['+', '-', '*', '/', '(', ')'];
+
+const FIELD_TYPE_ITEMS: Array<{ value: ContractManualFieldType; label: string; icon: ReactNode }> = [
+  { value: 'text', label: 'Text', icon: <Type size={13} /> },
+  { value: 'currency', label: 'Currency', icon: <span style={{ fontSize: '0.78rem', fontWeight: 600, lineHeight: 1 }}>₫</span> },
+  { value: 'number', label: 'Number', icon: <Hash size={13} /> },
+  { value: 'date', label: 'Date', icon: <Calendar size={13} /> },
+  { value: 'textarea', label: 'Textarea', icon: <AlignLeft size={13} /> },
+  { value: 'select', label: 'Select', icon: <List size={13} /> }
+];
+
+const TEXT_CASE_ITEMS: Array<{ value: TextTransformMode; code: string; label: string }> = [
+  { value: 'normal', code: 'Aa', label: 'Normal' },
+  { value: 'uppercase', code: 'AA', label: 'UPPERCASE' },
+  { value: 'title', code: 'Ab', label: 'Title Case' }
+];
 
 interface ChipInlinePopoverProps {
   isOpen: boolean;
@@ -77,6 +102,7 @@ export default function ChipInlinePopover({
   const [exprFocused, setExprFocused] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [labelFocused, setLabelFocused] = useState(false);
+  const [optionsDraft, setOptionsDraft] = useState('');
 
   const fieldDef = chipAttrs?.source === 'field' ? fields.find(f => f.key === chipAttrs.fieldKey) : undefined;
   const isBuiltinManualField =
@@ -97,6 +123,11 @@ export default function ChipInlinePopover({
     setLabelDraft(currentLabel);
     setLabelFocused(false);
   }, [isOpen, chipAttrs, currentLabel]);
+
+  useEffect(() => {
+    if (!isOpen || !chipAttrs) return;
+    setOptionsDraft((fieldDef?.options || []).join(', '));
+  }, [isOpen, chipAttrs?.chipId, fieldDef?.key]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -144,10 +175,11 @@ export default function ChipInlinePopover({
     });
   };
 
-  const width = 300;
-  const top = Math.min(anchorRect.bottom + 6, Math.max(16, window.innerHeight - 280));
+  const width = 296;
+  const top = Math.min(anchorRect.bottom + 6, Math.max(16, window.innerHeight - 260));
   const left = Math.max(12, Math.min(anchorRect.left, window.innerWidth - width - 12));
 
+  const isNumericField = fieldDef?.type === 'number' || fieldDef?.type === 'currency';
   let isDateField = fieldDef?.type === 'date' || chipAttrs.source === 'auto_date';
   if (chipAttrs.source === 'master' && chipAttrs.slotId) {
     const slot = masterSlots.find(s => s.id === chipAttrs.slotId);
@@ -163,7 +195,8 @@ export default function ChipInlinePopover({
 
   const showTextTransform =
     (chipAttrs.source === 'master' || chipAttrs.source === 'field' || chipAttrs.source === 'currency_words') &&
-    !isDateField;
+    !isDateField &&
+    !isNumericField;
 
   const markButtonStyle = (active: boolean): CSSProperties => ({
     width: '24px',
@@ -196,14 +229,23 @@ export default function ChipInlinePopover({
           borderRadius: '10px',
           border: '1px solid var(--neutral-border)',
           boxShadow: '0 14px 30px -6px rgba(15, 23, 42, 0.18)',
-          padding: '0.85rem',
+          padding: '0.75rem 0.85rem',
           zIndex: 9999,
           display: 'flex',
           flexDirection: 'column',
-          gap: '0.65rem'
+          gap: '0.55rem'
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.5rem',
+            paddingBottom: '0.5rem',
+            borderBottom: '1px solid var(--neutral-border)'
+          }}
+        >
           {canRenameLabel ? (
             <input
               type="text"
@@ -282,84 +324,230 @@ export default function ChipInlinePopover({
           </div>
         </div>
 
-        {/* Text Case or Date Format */}
-        {showTextTransform && (
-          <div>
-            <label className="form-label" style={{ fontSize: '0.73rem', marginBottom: '0.2rem', display: 'block' }}>Text Case</label>
-            <select
-              value={textTransform}
-              onChange={(e) => {
-                const next = e.target.value as TextTransformMode;
-                setTextTransform(next);
-                onUpdateChipAttrs({ textTransform: next });
+        {/* Row 1: 6-Icon Type Segmented Tray + Required (*) Toggle */}
+        {fieldDef && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+            {!isBuiltinManualField ? (
+              <div
+                role="group"
+                aria-label="Field type"
+                style={{
+                  background: 'var(--neutral-bg)',
+                  padding: '2px',
+                  borderRadius: '7px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '2px'
+                }}
+              >
+                {FIELD_TYPE_ITEMS.map(item => {
+                  const isActive = fieldDef.type === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        onUpdateFieldDef(fieldDef.key, {
+                          type: item.value,
+                          ...(item.value !== 'date' ? { defaultToday: false } : {})
+                        })
+                      }
+                      style={{
+                        width: '28px',
+                        height: '24px',
+                        borderRadius: '5px',
+                        border: 'none',
+                        background: isActive ? '#ffffff' : 'transparent',
+                        color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                        boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        padding: 0,
+                        margin: 0
+                      }}
+                    >
+                      {item.icon}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>Required</span>
+            )}
+
+            <button
+              type="button"
+              aria-pressed={Boolean(fieldDef.required)}
+              aria-label={fieldDef.required ? 'Required' : 'Optional'}
+              title={fieldDef.required ? 'Required' : 'Optional'}
+              onClick={() => onUpdateFieldDef(fieldDef.key, { required: !fieldDef.required })}
+              style={{
+                width: '28px',
+                height: '28px',
+                borderRadius: '6px',
+                border: `1px solid ${fieldDef.required ? 'rgba(220, 38, 38, 0.3)' : 'var(--neutral-border)'}`,
+                background: fieldDef.required ? 'rgba(220, 38, 38, 0.08)' : 'transparent',
+                color: fieldDef.required ? 'var(--danger)' : 'var(--text-muted)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                padding: 0,
+                margin: 0,
+                flexShrink: 0
               }}
-              style={{ fontSize: '0.8rem', padding: '0.32rem 0.45rem' }}
             >
-              <option value="normal">Normal</option>
-              <option value="uppercase">UPPERCASE</option>
-              <option value="title">Title Case</option>
-            </select>
+              <Asterisk size={13} />
+            </button>
+          </div>
+        )}
+
+        {/* Row 2: Segmented Text Case or Compact Date Format */}
+        {showTextTransform && (
+          <div
+            role="group"
+            aria-label="Text case"
+            style={{
+              background: 'var(--neutral-bg)',
+              padding: '2px',
+              borderRadius: '7px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '2px',
+              alignSelf: 'flex-start'
+            }}
+          >
+            {TEXT_CASE_ITEMS.map(item => {
+              const isActive = textTransform === item.value;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    setTextTransform(item.value);
+                    onUpdateChipAttrs({ textTransform: item.value });
+                  }}
+                  style={{
+                    height: '24px',
+                    padding: '0 0.6rem',
+                    borderRadius: '5px',
+                    border: 'none',
+                    background: isActive ? '#ffffff' : 'transparent',
+                    color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                    boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                    fontSize: '0.74rem',
+                    fontWeight: isActive ? 600 : 500,
+                    cursor: 'pointer',
+                    margin: 0
+                  }}
+                >
+                  {item.code}
+                </button>
+              );
+            })}
           </div>
         )}
 
         {isDateField && (
-          <div>
-            <label className="form-label" style={{ fontSize: '0.73rem', marginBottom: '0.2rem', display: 'block' }}>Date Format</label>
-            <select
-              value={dateFormat}
-              onChange={(e) => {
-                const next = e.target.value as DateDisplayFormat;
-                setDateFormat(next);
-                onUpdateChipAttrs({ dateFormat: next });
-              }}
-              style={{ fontSize: '0.8rem', padding: '0.32rem 0.45rem' }}
-            >
-              <option value="dd/mm/yyyy">DD/MM/YYYY</option>
-              <option value="vn_short">DD tháng MM năm YYYY</option>
-              <option value="vn_long">ngày DD tháng MM năm YYYY</option>
-              <option value="en_long">Month DD, YYYY</option>
-            </select>
-          </div>
+          <select
+            aria-label="Date Format"
+            value={dateFormat}
+            onChange={(e) => {
+              const next = e.target.value as DateDisplayFormat;
+              setDateFormat(next);
+              onUpdateChipAttrs({ dateFormat: next });
+            }}
+            style={{ height: '30px', fontSize: '0.78rem', padding: '0 0.45rem' }}
+          >
+            <option value="dd/mm/yyyy">DD/MM/YYYY</option>
+            <option value="vn_short">DD tháng MM năm YYYY</option>
+            <option value="vn_long">ngày DD tháng MM năm YYYY</option>
+            <option value="en_long">Month DD, YYYY</option>
+          </select>
         )}
 
-        {/* Manual Field Settings */}
-        {fieldDef && (
+        {/* Row 3: Select Options & Flat Default Value (+ Today for Date) */}
+        {fieldDef && !isBuiltinManualField && (
           <>
-            {!isBuiltinManualField && (
-              <div>
-                <label className="form-label" style={{ fontSize: '0.73rem', marginBottom: '0.2rem', display: 'block' }}>Default Value</label>
-                <input
-                  type="text"
-                  value={fieldDef.defaultValue || ''}
-                  disabled={fieldDef.type === 'date' && Boolean(fieldDef.defaultToday)}
-                  placeholder={fieldDef.type === 'date' && fieldDef.defaultToday ? 'Today' : 'Optional'}
-                  onChange={(e) => onUpdateFieldDef(fieldDef.key, { defaultValue: e.target.value })}
-                  style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem' }}
-                />
-              </div>
+            {fieldDef.type === 'select' && (
+              <input
+                type="text"
+                aria-label="Options"
+                value={optionsDraft}
+                placeholder="Options: Option 1, Option 2..."
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOptionsDraft(val);
+                  onUpdateFieldDef(fieldDef.key, {
+                    options: val.split(',').map(s => s.trim()).filter(Boolean)
+                  });
+                }}
+                style={{ height: '32px', fontSize: '0.79rem', padding: '0 0.5rem', boxSizing: 'border-box' }}
+              />
             )}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', fontSize: '0.77rem', color: 'var(--text-secondary)' }}>
-              {!isBuiltinManualField && fieldDef.type === 'date' && (
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(fieldDef.defaultToday)}
-                    onChange={(e) => onUpdateFieldDef(fieldDef.key, { defaultToday: e.target.checked })}
-                    style={{ width: 'auto', margin: 0 }}
-                  />
-                  <span>Today</span>
-                </label>
+            <div style={{ position: 'relative' }}>
+              <input
+                type="text"
+                aria-label="Default Value"
+                value={fieldDef.defaultValue || ''}
+                disabled={fieldDef.type === 'date' && Boolean(fieldDef.defaultToday)}
+                placeholder={fieldDef.type === 'date' && fieldDef.defaultToday ? 'Today' : 'Optional'}
+                onChange={(e) => onUpdateFieldDef(fieldDef.key, { defaultValue: e.target.value })}
+                style={{
+                  height: '32px',
+                  boxSizing: 'border-box',
+                  fontSize: '0.79rem',
+                  padding: fieldDef.type === 'date' ? '0 3.4rem 0 0.5rem' : '0 3.5rem 0 0.5rem'
+                }}
+              />
+              {fieldDef.type === 'date' ? (
+                <button
+                  type="button"
+                  aria-pressed={Boolean(fieldDef.defaultToday)}
+                  onClick={() => onUpdateFieldDef(fieldDef.key, { defaultToday: !fieldDef.defaultToday })}
+                  style={{
+                    position: 'absolute',
+                    right: '5px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    fontSize: '0.68rem',
+                    fontWeight: 600,
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    background: fieldDef.defaultToday ? 'rgba(16, 163, 163, 0.12)' : 'var(--neutral-bg)',
+                    color: fieldDef.defaultToday ? 'var(--primary)' : 'var(--text-muted)',
+                    cursor: 'pointer',
+                    margin: 0
+                  }}
+                >
+                  Today
+                </button>
+              ) : (
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: '8px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    fontSize: '0.68rem',
+                    color: 'var(--text-muted)',
+                    pointerEvents: 'none',
+                    userSelect: 'none'
+                  }}
+                >
+                  Default
+                </span>
               )}
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', margin: 0 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(fieldDef.required)}
-                  onChange={(e) => onUpdateFieldDef(fieldDef.key, { required: e.target.checked })}
-                  style={{ width: 'auto', margin: 0 }}
-                />
-                <span>Required</span>
-              </label>
             </div>
           </>
         )}
@@ -554,37 +742,34 @@ export default function ChipInlinePopover({
           );
         })()}
 
-        <div style={{ borderTop: '1px solid var(--neutral-border)', paddingTop: '0.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-            <button
-              type="button"
-              onClick={onReplaceChip}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                border: 'none', background: 'transparent', color: 'var(--text-secondary)',
-                fontSize: '0.78rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.35rem', margin: 0
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-primary)'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
-            >
-              <ArrowLeftRight size={13} />
-              <span>Replace</span>
-            </button>
-            <button
-              type="button"
-              onClick={onRemoveChip}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                border: 'none', background: 'transparent', color: 'var(--danger)',
-                fontSize: '0.78rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.35rem', margin: 0
-              }}
-            >
-              <Trash2 size={13} />
-              <span>Remove</span>
-            </button>
-          </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onClose} style={{ margin: 0 }}>
-            Done
+        <div style={{ borderTop: '1px solid var(--neutral-border)', paddingTop: '0.45rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={onReplaceChip}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+              border: 'none', background: 'transparent', color: 'var(--text-secondary)',
+              fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-primary)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
+          >
+            <ArrowLeftRight size={13} />
+            <span>Replace</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRemoveChip}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+              border: 'none', background: 'transparent', color: 'var(--text-muted)',
+              fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
+          >
+            <Trash2 size={13} />
+            <span>Remove</span>
           </button>
         </div>
       </div>

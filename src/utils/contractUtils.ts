@@ -738,11 +738,42 @@ export function bumpTemplateVersion(currentVersion: string, publish = false): st
   return `v${major}.${minor + 1}`;
 }
 
+export const DEFAULT_TEMPLATE_PREFIX = 'HD';
+
 /**
- * Generates the next sequential child Contract Template ID under a parent (e.g. CT-01-01, CT-01-02).
+ * Normalizes raw user input into an uppercase A-Z template prefix (max 3 characters).
+ */
+export function sanitizeTemplatePrefix(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'D')
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 3);
+}
+
+/**
+ * Returns true when `prefix` is a valid 2- or 3-letter uppercase template prefix.
+ */
+export function isValidTemplatePrefix(prefix: string): boolean {
+  return /^[A-Z]{2,3}$/.test(prefix);
+}
+
+/**
+ * Extracts the leading alphabetic prefix from a Contract Template ID (e.g. "HD-01" -> "HD", "CT-01" -> "CT").
+ */
+export function extractTemplatePrefix(templateId: string): string {
+  const head = String(templateId || '').trim().split('-')[0] || '';
+  const clean = sanitizeTemplatePrefix(head);
+  return clean || DEFAULT_TEMPLATE_PREFIX;
+}
+
+/**
+ * Generates the next sequential child Contract Template ID under a parent (e.g. HD-01-01, HD-01-02).
  */
 export function generateNextChildTemplateId(parentTemplateId: string, existingIds: string[]): string {
-  const cleanParent = (parentTemplateId || 'CT-01').trim();
+  const cleanParent = (parentTemplateId || `${DEFAULT_TEMPLATE_PREFIX}-01`).trim();
   const escaped = cleanParent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const regex = new RegExp(`^${escaped}-(\\d+)$`, 'i');
   let maxNum = 0;
@@ -798,18 +829,21 @@ export function buildContractTemplateTree<
 }
 
 /**
- * Generates the next sequential Contract Template ID (e.g. CT-01, CT-02).
+ * Generates the next sequential Contract Template ID for the given 2-3 letter prefix (e.g. HD-01, NDA-02).
  */
-export function generateNextTemplateId(existingIds: string[]): string {
+export function generateNextTemplateId(existingIds: string[], prefix: string = DEFAULT_TEMPLATE_PREFIX): string {
+  const sanitized = sanitizeTemplatePrefix(prefix);
+  const cleanPrefix = isValidTemplatePrefix(sanitized) ? sanitized : DEFAULT_TEMPLATE_PREFIX;
+  const regex = new RegExp(`^${cleanPrefix}-(\\d+)$`, 'i');
   let maxNum = 0;
   for (const id of existingIds) {
-    const m = (id || '').match(/^CT-(\d+)$/i);
+    const m = (id || '').trim().match(regex);
     if (m) {
       const n = parseInt(m[1], 10);
       if (n > maxNum) maxNum = n;
     }
   }
-  return `CT-${String(maxNum + 1).padStart(2, '0')}`;
+  return `${cleanPrefix}-${String(maxNum + 1).padStart(2, '0')}`;
 }
 
 const CONTRACT_FIELD_ALIAS_MAP: Record<string, string[]> = {
@@ -1221,10 +1255,20 @@ export function resolveContractChipValue(
     const list = slot ? ctx.masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) : undefined;
     const mField = list?.fields.find(f => f.key === attrs.fieldKey);
     const raw = rec?.data?.[attrs.fieldKey] || '';
-    if (!raw) return { text: `[${attrs.label}]`, isMissing: true };
+    if (!raw) {
+      if (rec && !ctx.allowSampleFallback && mField && !mField.required) {
+        return { text: '', isMissing: false };
+      }
+      return { text: `[${attrs.label}]`, isMissing: true };
+    }
     if (mField?.type === 'date') return { text: formatContractDate(raw, attrs.dateFormat) };
     if (mField?.type === 'currency' || mField?.type === 'number') {
       return { text: formatIsoNumber(raw) };
+    }
+    if (mField?.type === 'relation' && mField.targetListCode) {
+      const targetRecs = ctx.recordsByListCode[mField.targetListCode.toLowerCase()] || [];
+      const targetTitle = targetRecs.find(r => r.id === raw)?.title || raw;
+      return { text: applyTextTransform(targetTitle, attrs.textTransform) };
     }
     return { text: applyTextTransform(raw, attrs.textTransform) };
   }
@@ -1274,13 +1318,111 @@ export function resolveContractChipValue(
 }
 
 /**
+ * Orders Master Data slots top-to-bottom by earliest `mergeField` appearance in the document,
+ * pinning child `relation` slots directly beneath their parent slot (cycle-safe; unmapped slots last).
+ */
+export function sortContractMasterSlots(
+  slots: ContractMasterSlot[],
+  chips: ExtractedMergeChip[],
+  masterLists?: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[]
+): ContractMasterSlot[] {
+  if (slots.length <= 1) return [...slots];
+
+  const origIndex = new Map<string, number>(slots.map((s, idx) => [s.id, idx]));
+  const firstDocPos = new Map<string, number>();
+  for (let i = 0; i < chips.length; i++) {
+    const chip = chips[i];
+    if (chip.source === 'master' && chip.slotId && !firstDocPos.has(chip.slotId)) {
+      firstDocPos.set(chip.slotId, i);
+    }
+  }
+
+  const getDocPos = (id: string) => firstDocPos.get(id) ?? Number.MAX_SAFE_INTEGER;
+  const getOrigIdx = (id: string) => origIndex.get(id) ?? 0;
+
+  const docSorted = [...slots].sort((a, b) => {
+    const diff = getDocPos(a.id) - getDocPos(b.id);
+    return diff !== 0 ? diff : getOrigIdx(a.id) - getOrigIdx(b.id);
+  });
+
+  if (!masterLists || masterLists.length === 0) return docSorted;
+
+  const parentOf = new Map<string, string>();
+  const childrenOf = new Map<string, ContractMasterSlot[]>();
+
+  for (const slot of docSorted) {
+    const rel = findSlotParentRelation(slot, docSorted, masterLists);
+    if (!rel) continue;
+    const parentId = rel.parentSlot.id;
+    let createsCycle = false;
+    let cur: string | undefined = parentId;
+    const walkSeen = new Set<string>();
+    while (cur) {
+      if (cur === slot.id || walkSeen.has(cur)) {
+        createsCycle = true;
+        break;
+      }
+      walkSeen.add(cur);
+      cur = parentOf.get(cur);
+    }
+    if (createsCycle) continue;
+    parentOf.set(slot.id, parentId);
+    const list = childrenOf.get(parentId) || [];
+    list.push(slot);
+    childrenOf.set(parentId, list);
+  }
+
+  const effCache = new Map<string, number>();
+  const getEffectivePos = (id: string, seen = new Set<string>()): number => {
+    if (effCache.has(id)) return effCache.get(id)!;
+    let best = getDocPos(id);
+    if (seen.has(id)) return best;
+    const nextSeen = new Set(seen);
+    nextSeen.add(id);
+    for (const child of childrenOf.get(id) || []) {
+      best = Math.min(best, getEffectivePos(child.id, nextSeen));
+    }
+    effCache.set(id, best);
+    return best;
+  };
+
+  const compareSlots = (a: ContractMasterSlot, b: ContractMasterSlot) => {
+    const effDiff = getEffectivePos(a.id) - getEffectivePos(b.id);
+    if (effDiff !== 0) return effDiff;
+    const docDiff = getDocPos(a.id) - getDocPos(b.id);
+    if (docDiff !== 0) return docDiff;
+    return getOrigIdx(a.id) - getOrigIdx(b.id);
+  };
+
+  const roots = docSorted.filter(s => !parentOf.has(s.id)).sort(compareSlots);
+  for (const children of childrenOf.values()) {
+    children.sort(compareSlots);
+  }
+
+  const result: ContractMasterSlot[] = [];
+  const visited = new Set<string>();
+  const emit = (node: ContractMasterSlot) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    result.push(node);
+    for (const child of childrenOf.get(node.id) || []) {
+      emit(child);
+    }
+  };
+  for (const root of roots) emit(root);
+  for (const slot of docSorted) emit(slot);
+
+  return result;
+}
+
+/**
  * Derives the subset of Master Data slots and manual local Fields actively referenced by
  * `mergeField` chips in `template.contentJson` (transitively including numeric fields used inside
  * active Formulas / Amount-in-Words chips, and excluding deleted Master Lists).
  */
 export function getActiveContractInputs(
   template: Pick<ContractTemplate, 'contentJson' | 'masterSlots' | 'fields' | 'autoFields' | 'parentTemplateId'>,
-  masterLists?: Pick<MasterList, 'code'>[]
+  masterLists?: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[]
 ): {
   activeMasterSlots: ContractMasterSlot[];
   activeFields: ContractFieldDef[];
@@ -1330,11 +1472,12 @@ export function getActiveContractInputs(
   }
 
   const activeListCodes = masterLists ? new Set(masterLists.map(l => l.code.toLowerCase())) : null;
-  const activeMasterSlots = (template.masterSlots || []).filter(slot => {
+  const filteredActiveSlots = (template.masterSlots || []).filter(slot => {
     if (!usedSlotIds.has(slot.id)) return false;
     if (activeListCodes && !activeListCodes.has(slot.listCode.toLowerCase())) return false;
     return true;
   });
+  const activeMasterSlots = sortContractMasterSlots(filteredActiveSlots, chips, masterLists);
 
   const activeFields = (template.fields || []).filter(f => {
     if (
@@ -1359,7 +1502,7 @@ export function validateRequiredContractInputs(
   options?: {
     requireParentContract?: boolean;
     hasParentSelection?: boolean;
-    masterLists?: Pick<MasterList, 'code'>[];
+    masterLists?: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[];
   }
 ): {
   valid: boolean;
@@ -1439,8 +1582,8 @@ export function extractCounterpartyName(
 ): string {
   const ordered = [
     ...masterSlots.filter(s => s.listCode.toLowerCase() === 'partners'),
-    ...masterSlots.filter(s => s.listCode.toLowerCase() !== 'partners' && s.listCode.toLowerCase() !== 'companies'),
-    ...masterSlots.filter(s => s.listCode.toLowerCase() === 'companies')
+    ...masterSlots.filter(s => s.listCode.toLowerCase() === 'companies'),
+    ...masterSlots.filter(s => s.listCode.toLowerCase() !== 'partners' && s.listCode.toLowerCase() !== 'companies')
   ];
   for (const slot of ordered) {
     const recs = recordsByListCode[slot.listCode.toLowerCase()] || [];
@@ -1449,6 +1592,107 @@ export function extractCounterpartyName(
     if (rec?.title) return rec.title;
   }
   return '';
+}
+
+/**
+ * Finds the first parent Master Data slot in activeMasterSlots referenced via a `relation` field on `slot`.
+ */
+export function findSlotParentRelation(
+  slot: ContractMasterSlot,
+  activeMasterSlots: ContractMasterSlot[],
+  masterLists: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[]
+): { parentSlot: ContractMasterSlot; relationFieldKey: string } | null {
+  const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase());
+  if (!list) return null;
+  for (const field of list.fields || []) {
+    if (field.type !== 'relation' || !field.targetListCode) continue;
+    const targetCode = field.targetListCode.toLowerCase();
+    const parentSlot = activeMasterSlots.find(
+      s => s.id !== slot.id && s.listCode.toLowerCase() === targetCode
+    );
+    if (parentSlot) {
+      return { parentSlot, relationFieldKey: field.key };
+    }
+  }
+  return null;
+}
+
+/**
+ * Filters a slot's candidate MasterRecords by its parent slot's current selection when linked via a `relation` field.
+ */
+export function filterSlotRecordsByRelation(
+  slot: ContractMasterSlot,
+  activeMasterSlots: ContractMasterSlot[],
+  slotSelections: Record<string, string>,
+  masterLists: MasterList[],
+  recordsByListCode: Record<string, MasterRecord[]>
+): {
+  records: MasterRecord[];
+  parentSlot: ContractMasterSlot | null;
+  relationFieldKey: string | null;
+  parentSelectedId: string;
+} {
+  const allSlotRecs = recordsByListCode[slot.listCode.toLowerCase()] || [];
+  const rel = findSlotParentRelation(slot, activeMasterSlots, masterLists);
+  if (!rel) {
+    return { records: allSlotRecs, parentSlot: null, relationFieldKey: null, parentSelectedId: '' };
+  }
+  const parentSelectedId = (slotSelections[rel.parentSlot.id] || rel.parentSlot.defaultRecordId || '').trim();
+  if (!parentSelectedId) {
+    return {
+      records: [],
+      parentSlot: rel.parentSlot,
+      relationFieldKey: rel.relationFieldKey,
+      parentSelectedId: ''
+    };
+  }
+  return {
+    records: allSlotRecs.filter(r => (r.data?.[rel.relationFieldKey] || '').trim() === parentSelectedId),
+    parentSlot: rel.parentSlot,
+    relationFieldKey: rel.relationFieldKey,
+    parentSelectedId
+  };
+}
+
+/**
+ * Formats a MasterRecord dropdown option label, appending `position` when available as a non-title field.
+ */
+export function formatSlotRecordOptionLabel(
+  record: MasterRecord,
+  list: MasterList | null | undefined
+): string {
+  const hasPositionField = Boolean(list?.fields?.some(f => f.key === 'position' && !f.isTitleField));
+  const pos = hasPositionField ? (record.data?.position || '').trim() : '';
+  return pos ? `${record.title} — ${pos}` : record.title;
+}
+
+/**
+ * Updates `changedSlotId` selection and cascades updates (auto-select sole match or clear stale choice) to dependent relation slots.
+ */
+export function cascadeDependentSlotSelections(
+  changedSlotId: string,
+  newRecordId: string,
+  activeMasterSlots: ContractMasterSlot[],
+  currentSelections: Record<string, string>,
+  masterLists: MasterList[],
+  recordsByListCode: Record<string, MasterRecord[]>
+): Record<string, string> {
+  const next: Record<string, string> = { ...currentSelections, [changedSlotId]: newRecordId };
+  for (const slot of activeMasterSlots) {
+    if (slot.id === changedSlotId) continue;
+    const rel = findSlotParentRelation(slot, activeMasterSlots, masterLists);
+    if (!rel || rel.parentSlot.id !== changedSlotId) continue;
+    if (!newRecordId) {
+      next[slot.id] = '';
+      continue;
+    }
+    const allSlotRecs = recordsByListCode[slot.listCode.toLowerCase()] || [];
+    const matching = allSlotRecs.filter(r => (r.data?.[rel.relationFieldKey] || '').trim() === newRecordId);
+    const curVal = (next[slot.id] || '').trim();
+    if (curVal && matching.some(r => r.id === curVal)) continue;
+    next[slot.id] = matching.length === 1 ? matching[0].id : '';
+  }
+  return next;
 }
 
 /**

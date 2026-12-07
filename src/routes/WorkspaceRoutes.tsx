@@ -380,12 +380,14 @@ export const ContractBuilderRoute: React.FC = () => {
 
   const templateId = rawTemplateId ? decodeURIComponent(rawTemplateId) : undefined;
   const versionParam = searchParams.get('v') || undefined;
+  const parentTemplateIdParam = searchParams.get('parentTemplateId') || undefined;
 
   return (
     <Suspense fallback={<ModuleLoadingFallback />}>
       <ContractBuilder
         initialTemplateId={templateId}
         initialVersion={versionParam}
+        initialParentTemplateId={parentTemplateIdParam}
         onSave={(saved) => {
           showToast(`Template ${saved.templateId} (${saved.version}) saved.`);
           if (saved.templateId !== templateId || saved.version !== versionParam) {
@@ -402,6 +404,12 @@ export const ContractBuilderRoute: React.FC = () => {
               { replace: true, state: { bypassUnsavedGuard: true } }
             );
           }
+        }}
+        onCreateChildTemplate={(rootTemplateId) => {
+          navigate(
+            `/contracts/templates/new?parentTemplateId=${encodeURIComponent(rootTemplateId)}`,
+            { state: { bypassUnsavedGuard: true } }
+          );
         }}
         onClose={() => {
           navigate('/contracts/templates', { state: { bypassUnsavedGuard: true } });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import ReactDOM from 'react-dom';
 import { Search, Plus, Hash, Calendar, Calculator, Type, Database, ArrowLeft, Check } from 'lucide-react';
 import type {
@@ -631,12 +631,32 @@ export default function SmartFieldPicker({
     }
   }, [query, activeScope, isOpen]);
 
-  const handlePickItem = (item: PickerItem) => {
+  const handlePickItem = useCallback((item: PickerItem) => {
     if (item.group === 'Master Data') {
       lastUsedScopeRef.current = { scopeKey: item.scopeKey, listCode: item.listCode };
     }
     item.onSelect();
-  };
+  }, []);
+
+  const promotedItem = promotedId ? (visibleItems.find(it => it.id === promotedId) || null) : null;
+  const quickAcceptItem = promotedItem || visibleItems[0] || null;
+
+  useEffect(() => {
+    if (!isOpen || mode !== 'search') return;
+    const handleQuickAccept = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+      const isTabAccept = e.key === 'Tab' && !e.shiftKey;
+      const isEnterAccept = e.key === 'Enter';
+      const isSpaceAccept = (e.key === ' ' || e.code === 'Space') && query.length === 0;
+      if ((isTabAccept || isEnterAccept || isSpaceAccept) && quickAcceptItem) {
+        e.preventDefault();
+        e.stopPropagation();
+        handlePickItem(quickAcceptItem);
+      }
+    };
+    window.addEventListener('keydown', handleQuickAccept);
+    return () => window.removeEventListener('keydown', handleQuickAccept);
+  }, [isOpen, mode, query, quickAcceptItem, handlePickItem]);
 
   if (!isOpen || !anchorRect) return null;
 
@@ -748,7 +768,11 @@ export default function SmartFieldPicker({
 
   const renderPickerRow = (item: PickerItem) => {
     const isHovered = hoveredId === item.id;
-    const isPromoted = promotedId === item.id;
+    const isQuickTarget = Boolean(
+      quickAcceptItem &&
+      item.id === quickAcceptItem.id &&
+      (Boolean(promotedId) || isSearching)
+    );
     return (
       <button
         key={item.id}
@@ -765,7 +789,7 @@ export default function SmartFieldPicker({
           padding: '0.42rem 0.55rem',
           border: 'none',
           borderRadius: '6px',
-          background: isHovered || isPromoted ? 'var(--neutral-bg)' : 'transparent',
+          background: isHovered || isQuickTarget ? 'var(--neutral-bg)' : 'transparent',
           color: 'var(--text-primary)',
           fontSize: '0.82rem',
           textAlign: 'left',
@@ -773,7 +797,7 @@ export default function SmartFieldPicker({
           margin: 0
         }}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isPromoted ? 600 : 400 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isQuickTarget ? 600 : 400 }}>
           {!isEntityScope && (
             item.sourceKind === 'auto_date' ? (
               <Calendar size={13} style={{ color: '#d97706', flexShrink: 0 }} />
@@ -799,6 +823,24 @@ export default function SmartFieldPicker({
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', maxWidth: '115px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {item.subtitle}
             </span>
+          )}
+          {isQuickTarget && (
+            <kbd
+              title="Tab, Space, or Enter"
+              style={{
+                fontSize: '0.66rem',
+                fontFamily: 'monospace',
+                color: 'var(--text-muted)',
+                background: '#ffffff',
+                border: '1px solid var(--neutral-border)',
+                borderRadius: '4px',
+                padding: '1px 5px',
+                lineHeight: 1.3,
+                flexShrink: 0
+              }}
+            >
+              Tab
+            </kbd>
           )}
         </span>
       </button>

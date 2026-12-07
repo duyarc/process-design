@@ -676,6 +676,233 @@ function createContractsModule({
     }
   });
 
+  function sanitizeRenamePrefix(raw) {
+    return String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'D')
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+  }
+
+  function allocateNextRootId(allIds, prefix) {
+    const regex = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+    let maxNum = 0;
+    for (const id of allIds) {
+      const m = String(id || '').trim().match(regex);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    const used = new Set(allIds.map(id => String(id || '').trim().toLowerCase()));
+    let num = maxNum + 1;
+    let candidate = `${prefix}-${String(num).padStart(2, '0')}`;
+    while (used.has(candidate.toLowerCase())) {
+      num += 1;
+      candidate = `${prefix}-${String(num).padStart(2, '0')}`;
+    }
+    return candidate;
+  }
+
+  function allocateNextChildId(newParentId, oldChildId, oldParentId, usedSet) {
+    const oldPrefix = `${oldParentId}-`;
+    if (oldChildId.toLowerCase().startsWith(oldPrefix.toLowerCase())) {
+      const candidate = `${newParentId}${oldChildId.slice(oldParentId.length)}`;
+      if (!usedSet.has(candidate.toLowerCase())) {
+        usedSet.add(candidate.toLowerCase());
+        return candidate;
+      }
+    }
+    let seq = 1;
+    while (true) {
+      const candidate = `${newParentId}-${String(seq).padStart(2, '0')}`;
+      if (!usedSet.has(candidate.toLowerCase())) {
+        usedSet.add(candidate.toLowerCase());
+        return candidate;
+      }
+      seq += 1;
+    }
+  }
+
+  // PATCH /api/contracts/templates/:templateId/rename
+  router.patch('/templates/:templateId/rename', guard('design_contracts'), async (req, res) => {
+    try {
+      await ensureContractsSchema();
+      const { templateId } = req.params;
+      const prefix = sanitizeRenamePrefix(req.body?.prefix);
+      if (!/^[A-Z]{2,3}$/.test(prefix)) {
+        return res.status(400).json({ error: 'Template prefix must be 2–3 uppercase letters (A–Z).' });
+      }
+      const samePrefixRegex = new RegExp(`^${prefix}-\\d+$`, 'i');
+
+      if (dbPool) {
+        const curRes = await dbPool.query(
+          `SELECT template_id, parent_template_id FROM contract_templates
+           WHERE template_id = $1 AND deleted_at IS NULL LIMIT 1`,
+          [templateId]
+        );
+        if (curRes.rows.length === 0) return res.status(404).json({ error: 'Template not found' });
+        if (curRes.rows[0].parent_template_id) {
+          return res.status(400).json({ error: 'Child templates inherit their parent template code.' });
+        }
+        if (samePrefixRegex.test(templateId)) {
+          return res.json({ success: true, oldTemplateId: templateId, newTemplateId: templateId, renamedChildren: [] });
+        }
+
+        const allRes = await dbPool.query('SELECT DISTINCT template_id FROM contract_templates');
+        const allIds = allRes.rows.map(r => r.template_id);
+        const usedSet = new Set(allIds.map(id => String(id || '').trim().toLowerCase()));
+        const newTemplateId = allocateNextRootId(allIds, prefix);
+        usedSet.add(newTemplateId.toLowerCase());
+
+        const childRes = await dbPool.query(
+          `SELECT DISTINCT template_id FROM contract_templates
+           WHERE parent_template_id = $1 AND deleted_at IS NULL
+           ORDER BY template_id`,
+          [templateId]
+        );
+        const oldPrefix = `${templateId.toLowerCase()}-`;
+        const renamedChildren = [];
+        for (const row of childRes.rows) {
+          const oldChildId = row.template_id;
+          if (!String(oldChildId || '').toLowerCase().startsWith(oldPrefix)) continue;
+          const newChildId = allocateNextChildId(newTemplateId, oldChildId, templateId, usedSet);
+          renamedChildren.push({ oldChildId, newChildId });
+        }
+
+        const client = await dbPool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query(
+            `UPDATE contract_templates SET template_id = $2, updated_at = CURRENT_TIMESTAMP
+             WHERE template_id = $1 AND deleted_at IS NULL`,
+            [templateId, newTemplateId]
+          );
+          await client.query(
+            `UPDATE contract_templates SET parent_template_id = $2, updated_at = CURRENT_TIMESTAMP
+             WHERE parent_template_id = $1 AND deleted_at IS NULL`,
+            [templateId, newTemplateId]
+          );
+          await client.query(
+            'UPDATE contract_records SET template_id = $2 WHERE template_id = $1',
+            [templateId, newTemplateId]
+          );
+          await client.query(
+            `UPDATE document_sequences SET scope_key = $2
+             WHERE scope_key = $1
+               AND NOT EXISTS (
+                 SELECT 1 FROM document_sequences d2
+                 WHERE d2.scope_key = $2 AND d2.period_key = document_sequences.period_key
+               )`,
+            [templateId, newTemplateId]
+          );
+          for (const { oldChildId, newChildId } of renamedChildren) {
+            await client.query(
+              `UPDATE contract_templates SET template_id = $2, updated_at = CURRENT_TIMESTAMP
+               WHERE template_id = $1 AND deleted_at IS NULL`,
+              [oldChildId, newChildId]
+            );
+            await client.query(
+              'UPDATE contract_records SET template_id = $2 WHERE template_id = $1',
+              [oldChildId, newChildId]
+            );
+            await client.query(
+              `UPDATE document_sequences SET scope_key = $2
+               WHERE scope_key = $1
+                 AND NOT EXISTS (
+                   SELECT 1 FROM document_sequences d2
+                   WHERE d2.scope_key = $2 AND d2.period_key = document_sequences.period_key
+                 )`,
+              [oldChildId, newChildId]
+            );
+          }
+          await client.query('COMMIT');
+        } catch (txErr) {
+          await client.query('ROLLBACK');
+          throw txErr;
+        } finally {
+          client.release();
+        }
+
+        return res.json({ success: true, oldTemplateId: templateId, newTemplateId, renamedChildren });
+      }
+
+      const store = readOfflineStore();
+      const activeRows = store.templates.filter(t => t.template_id === templateId && !t.deleted_at);
+      if (activeRows.length === 0) return res.status(404).json({ error: 'Template not found' });
+      if (activeRows[0].parent_template_id) {
+        return res.status(400).json({ error: 'Child templates inherit their parent template code.' });
+      }
+      if (samePrefixRegex.test(templateId)) {
+        return res.json({ success: true, oldTemplateId: templateId, newTemplateId: templateId, renamedChildren: [] });
+      }
+
+      const allIds = Array.from(new Set(store.templates.map(t => t.template_id)));
+      const usedSet = new Set(allIds.map(id => String(id || '').trim().toLowerCase()));
+      const newTemplateId = allocateNextRootId(allIds, prefix);
+      usedSet.add(newTemplateId.toLowerCase());
+
+      const childIds = Array.from(
+        new Set(
+          store.templates
+            .filter(t => t.parent_template_id === templateId && !t.deleted_at)
+            .map(t => t.template_id)
+        )
+      ).sort();
+      const oldPrefix = `${templateId.toLowerCase()}-`;
+      const renamedChildren = [];
+      for (const oldChildId of childIds) {
+        if (!String(oldChildId || '').toLowerCase().startsWith(oldPrefix)) continue;
+        const newChildId = allocateNextChildId(newTemplateId, oldChildId, templateId, usedSet);
+        renamedChildren.push({ oldChildId, newChildId });
+      }
+
+      const childRenameMap = new Map(renamedChildren.map(c => [c.oldChildId, c.newChildId]));
+      const now = new Date().toISOString();
+      store.templates.forEach(t => {
+        if (t.deleted_at) return;
+        if (t.template_id === templateId) {
+          t.template_id = newTemplateId;
+          t.updated_at = now;
+        } else if (t.parent_template_id === templateId) {
+          t.parent_template_id = newTemplateId;
+          if (childRenameMap.has(t.template_id)) {
+            t.template_id = childRenameMap.get(t.template_id);
+          }
+          t.updated_at = now;
+        }
+      });
+      store.records.forEach(r => {
+        if (r.template_id === templateId) r.template_id = newTemplateId;
+        else if (childRenameMap.has(r.template_id)) r.template_id = childRenameMap.get(r.template_id);
+      });
+      const migrateSeq = (oldScope, newScope) => {
+        const prefixKey = `${oldScope}::`;
+        for (const k of Object.keys(store.sequences || {})) {
+          if (!k.startsWith(prefixKey)) continue;
+          const periodKey = k.slice(prefixKey.length);
+          const nextKey = `${newScope}::${periodKey}`;
+          if (store.sequences[nextKey] === undefined) {
+            store.sequences[nextKey] = store.sequences[k];
+            delete store.sequences[k];
+          }
+        }
+      };
+      migrateSeq(templateId, newTemplateId);
+      for (const { oldChildId, newChildId } of renamedChildren) {
+        migrateSeq(oldChildId, newChildId);
+      }
+
+      writeOfflineStore(store);
+      return res.json({ success: true, oldTemplateId: templateId, newTemplateId, renamedChildren });
+    } catch (err) {
+      console.error('Error renaming contract template:', err);
+      res.status(500).json({ error: 'Failed to rename template code' });
+    }
+  });
+
   // GET /api/contracts/templates/:templateId
   router.get('/templates/:templateId', async (req, res) => {
     try {

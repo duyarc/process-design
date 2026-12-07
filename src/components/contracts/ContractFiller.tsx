@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Download,
   MoreHorizontal,
+  PanelLeft,
   Plus,
   Printer,
   RotateCcw,
@@ -35,9 +36,12 @@ import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard
 import { formatDocumentNumber } from '../../utils/numberingUtils';
 import {
   buildResolvedChipValuesMap,
+  cascadeDependentSlotSelections,
   computeContractNumericContext,
   ensureDocSectionContent,
   extractCounterpartyName,
+  filterSlotRecordsByRelation,
+  formatSlotRecordOptionLabel,
   getActiveContractInputs,
   resolveContractChipValue,
   validateRequiredContractInputs
@@ -133,6 +137,7 @@ export default function ContractFiller({
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   const recordIdRef = useRef<string | null>(recordId || null);
+  const hasUserInteractedRef = useRef<boolean>(Boolean(recordId));
   const skipNextRecordLoadRef = useRef<string | null>(null);
   const dirtyVersionRef = useRef<number>(0);
   const savedVersionRef = useRef<number>(0);
@@ -141,6 +146,7 @@ export default function ContractFiller({
   const buildSavePayloadRef = useRef<() => Record<string, any>>(() => ({}));
 
   const markDirty = useCallback(() => {
+    hasUserInteractedRef.current = true;
     dirtyVersionRef.current += 1;
     setIsDirty(true);
     setSaveState(prev => (prev === 'error' ? 'idle' : prev));
@@ -170,6 +176,7 @@ export default function ContractFiller({
   const [allRecords, setAllRecords] = useState<MasterRecord[]>([]);
 
   // Interaction & Validation state
+  const [leftRailOpen, setLeftRailOpen] = useState<boolean>(true);
   const [highlightedChipKey, setHighlightedChipKey] = useState<string | null>(null);
   const [hardBreakLayouts, setHardBreakLayouts] = useState<Record<number, HardPageBreakLayout>>({});
   const [docTick, setDocTick] = useState<number>(0);
@@ -188,6 +195,7 @@ export default function ContractFiller({
   const [inlineDrawerTarget, setInlineDrawerTarget] = useState<{
     slotId: string;
     list: MasterList;
+    initialValues?: Record<string, string>;
   } | null>(null);
 
   const navGuard = useUnsavedNavigationGuard(
@@ -341,6 +349,7 @@ export default function ContractFiller({
           if (!active) return;
 
           recordIdRef.current = rec.id;
+          hasUserInteractedRef.current = true;
           dirtyVersionRef.current = 0;
           savedVersionRef.current = 0;
           setSaveState('saved');
@@ -455,6 +464,7 @@ export default function ContractFiller({
 
           const todayIso = new Date().toISOString().slice(0, 10);
           recordIdRef.current = null;
+          hasUserInteractedRef.current = false;
           dirtyVersionRef.current = 0;
           savedVersionRef.current = 0;
           setSaveState('idle');
@@ -541,8 +551,33 @@ export default function ContractFiller({
             setParentDocumentDate('');
           }
 
+          const safeLists = Array.isArray(listsData) ? listsData : [];
+          const safeRecs = Array.isArray(recsData) ? recsData : [];
+          const initRecordsByListCode: Record<string, MasterRecord[]> = {};
+          const initListIdToCode = new Map(safeLists.map(l => [l.id, l.code.toLowerCase()]));
+          for (const rec of safeRecs) {
+            const code = initListIdToCode.get(rec.listId);
+            if (!code) continue;
+            if (!initRecordsByListCode[code]) initRecordsByListCode[code] = [];
+            initRecordsByListCode[code].push(rec);
+          }
+
+          let cascadedInitSlots = { ...initSlots };
+          for (const slot of initActiveSlots) {
+            const chosen = (cascadedInitSlots[slot.id] || '').trim();
+            if (!chosen) continue;
+            cascadedInitSlots = cascadeDependentSlotSelections(
+              slot.id,
+              chosen,
+              initActiveSlots,
+              cascadedInitSlots,
+              safeLists,
+              initRecordsByListCode
+            );
+          }
+
           setFieldValues(initFields);
-          setSlotSelections(initSlots);
+          setSlotSelections(cascadedInitSlots);
           setIsDirty(false);
 
           if (editor) {
@@ -665,14 +700,17 @@ export default function ContractFiller({
   ]);
 
   const focusLeftInput = useCallback((refKey: string) => {
-    const el = inputRefs.current[refKey];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const target = el.matches('input, select, textarea')
-        ? el
-        : (el.querySelector('input, select, textarea') as HTMLElement | null);
-      target?.focus();
-    }
+    setLeftRailOpen(true);
+    requestAnimationFrame(() => {
+      const el = inputRefs.current[refKey];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const target = el.matches('input, select, textarea')
+          ? el
+          : (el.querySelector('input, select, textarea') as HTMLElement | null);
+        target?.focus();
+      }
+    });
   }, []);
 
   const highlightCanvasChip = useCallback((matchKey: string | null) => {
@@ -757,8 +795,11 @@ export default function ContractFiller({
   };
   buildSavePayloadRef.current = buildSavePayload;
 
-  const persistDraftNow = useCallback(async (): Promise<ContractRecord | null> => {
+  const persistDraftNow = useCallback(async (options?: { forceCreate?: boolean }): Promise<ContractRecord | null> => {
     if (!template || status !== 'DRAFT' || !canCreate) return null;
+    if (!recordIdRef.current && !hasUserInteractedRef.current && !options?.forceCreate) {
+      return null;
+    }
     if (inFlightSaveRef.current) {
       await inFlightSaveRef.current;
       if (dirtyVersionRef.current === savedVersionRef.current && recordIdRef.current) {
@@ -768,6 +809,9 @@ export default function ContractFiller({
 
     const targetVer = dirtyVersionRef.current;
     const isNew = !recordIdRef.current;
+    if (isNew && !hasUserInteractedRef.current && !options?.forceCreate) {
+      return null;
+    }
     const url = isNew
       ? '/api/contracts/records'
       : `/api/contracts/records/${encodeURIComponent(recordIdRef.current!)}`;
@@ -813,6 +857,7 @@ export default function ContractFiller({
   }, [template, status, canCreate, onNavigateRecord]);
 
   const handleManualSave = useCallback(async () => {
+    if (!recordIdRef.current && !hasUserInteractedRef.current) return;
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -893,7 +938,7 @@ export default function ContractFiller({
         await inFlightSaveRef.current;
       }
       if (!recordIdRef.current || isDirty) {
-        const saved = await persistDraftNow();
+        const saved = await persistDraftNow({ forceCreate: true });
         if (!saved && !recordIdRef.current) {
           throw new Error('Failed to save draft before issuing');
         }
@@ -1136,7 +1181,7 @@ export default function ContractFiller({
         dirtyVersionRef.current > savedVersionRef.current ||
         (!recordIdRef.current && isDirty);
       if (needsFlush) {
-        const saved = await persistDraftNow();
+        const saved = await persistDraftNow({ forceCreate: isCurrentRoot && !recordIdRef.current });
         if (!saved && isCurrentRoot && !recordIdRef.current) {
           setToast({ message: 'Unable to save parent draft before adding document.', type: 'error' });
           return;
@@ -1318,7 +1363,7 @@ export default function ContractFiller({
               <AutoSaveButton
                 saveState={saveState}
                 isDirty={isDirty}
-                disabled={loading || saving || !template}
+                disabled={loading || saving || !template || (!currentRecordId && !isDirty)}
                 onSave={() => { void handleManualSave(); }}
               />
             )}
@@ -1326,6 +1371,11 @@ export default function ContractFiller({
 
           {status === 'DRAFT' ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+              {template?.templateId && (
+                <span style={{ fontSize: '0.76rem', fontFamily: 'monospace', color: 'var(--text-muted)', flexShrink: 0 }}>
+                  {template.templateId}
+                </span>
+              )}
               <input
                 type="text"
                 value={title}
@@ -1591,6 +1641,19 @@ export default function ContractFiller({
           </div>
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            {status === 'DRAFT' && !loading && template && (
+              <button
+                type="button"
+                className={`header-icon-btn ${leftRailOpen ? 'header-icon-btn--active' : ''}`}
+                title={leftRailOpen ? 'Hide fields' : 'Show fields'}
+                aria-label="Toggle fields panel"
+                aria-pressed={leftRailOpen}
+                onClick={() => setLeftRailOpen(prev => !prev)}
+              >
+                <PanelLeft size={15} />
+              </button>
+            )}
+
             <button
               type="button"
               className="header-icon-btn"
@@ -1631,8 +1694,7 @@ export default function ContractFiller({
               >
                 <MoreHorizontal size={16} />
               </button>
-            ) : ((status === 'DRAFT' && Boolean(currentRecordId) && (canCreate || canIssue)) ||
-                (status === 'VOID' && canIssue)) ? (
+            ) : status === 'VOID' && canIssue ? (
               <button
                 type="button"
                 className="header-icon-btn header-icon-btn--danger"
@@ -1666,34 +1728,42 @@ export default function ContractFiller({
         >
           {familyMembers.map(member => {
             const isCur = member.id === currentRecordId;
+            const memberLabel = member.documentNumber || member.title;
             return (
               <button
                 key={member.id}
                 type="button"
                 onClick={() => handleNavigateMember(member.id)}
                 style={{
-                  height: '26px',
+                  height: '36px',
                   padding: '0 0.65rem',
-                  borderRadius: '6px',
                   border: 'none',
-                  background: isCur ? 'var(--neutral-bg)' : 'transparent',
+                  borderBottom: `2px solid ${isCur ? 'var(--text-primary)' : 'transparent'}`,
+                  background: 'transparent',
                   color: isCur ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontSize: '0.78rem',
+                  fontSize: '0.8rem',
                   fontWeight: isCur ? 600 : 500,
-                  cursor: 'pointer',
+                  cursor: isCur ? 'default' : 'pointer',
                   whiteSpace: 'nowrap',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '0.35rem',
-                  margin: 0
+                  margin: 0,
+                  flexShrink: 0
                 }}
               >
-                <span>{member.documentNumber || member.title}</span>
+                <span
+                  title={memberLabel}
+                  style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  {memberLabel}
+                </span>
                 {member.status === 'DRAFT' && (
                   <span
+                    title="Draft"
                     style={{
                       width: '6px', height: '6px', borderRadius: '50%',
-                      border: '1.5px solid var(--warning)', display: 'inline-block'
+                      border: '1.5px solid var(--warning)', display: 'inline-block', flexShrink: 0
                     }}
                   />
                 )}
@@ -1704,24 +1774,31 @@ export default function ContractFiller({
           {!currentRecordId && (
             <span
               style={{
-                height: '26px',
+                height: '36px',
                 padding: '0 0.65rem',
-                borderRadius: '6px',
-                background: 'var(--neutral-bg)',
+                borderBottom: '2px solid var(--text-primary)',
+                background: 'transparent',
                 color: 'var(--text-primary)',
-                fontSize: '0.78rem',
+                fontSize: '0.8rem',
                 fontWeight: 600,
                 whiteSpace: 'nowrap',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '0.35rem'
+                gap: '0.35rem',
+                flexShrink: 0
               }}
             >
-              <span>{title || template?.name || 'Draft'}</span>
               <span
+                title={title || template?.name || 'Draft'}
+                style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                {title || template?.name || 'Draft'}
+              </span>
+              <span
+                title="Draft"
                 style={{
                   width: '6px', height: '6px', borderRadius: '50%',
-                  border: '1.5px solid var(--warning)', display: 'inline-block'
+                  border: '1.5px solid var(--warning)', display: 'inline-block', flexShrink: 0
                 }}
               />
             </span>
@@ -1782,12 +1859,12 @@ export default function ContractFiller({
           overflow: 'hidden'
         }}
       >
-        {/* Left 380px Form Rail (Hidden completely in ISSUED / VOID) */}
-        {status === 'DRAFT' && !loading && template && (
+        {/* Left 340px Form Rail (Hidden completely in ISSUED / VOID or when collapsed) */}
+        {status === 'DRAFT' && leftRailOpen && !loading && template && (
           <aside
             className="no-print"
             style={{
-              width: '380px',
+              width: '340px',
               flexShrink: 0,
               background: '#ffffff',
               borderRight: '1px solid var(--neutral-border)',
@@ -1865,16 +1942,26 @@ export default function ContractFiller({
               </div>
             )}
 
-            {/* Document Number & Date (1-row 2-column paired metadata) */}
+            {/* Document Number & Date (DOCUMENT section) */}
             <div
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(0, 1fr) 136px',
-                gap: '0.6rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.5rem',
                 paddingBottom: '1rem',
                 borderBottom: '1px solid var(--neutral-border)'
               }}
             >
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                Document
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(0, 1fr) 128px',
+                  gap: '0.6rem'
+                }}
+              >
               <div style={{ minWidth: 0 }}>
                 <label className="form-label" style={{ fontSize: '0.76rem', marginBottom: '0.24rem', display: 'block' }}>No.</label>
                 <div style={{ position: 'relative' }}>
@@ -1968,6 +2055,7 @@ export default function ContractFiller({
                 />
               </div>
             </div>
+            </div>
 
             {/* Master Data Slots (PARTIES) */}
             {activeMasterSlots.length > 0 && (
@@ -1977,7 +2065,13 @@ export default function ContractFiller({
                 </div>
                 {activeMasterSlots.map(slot => {
                   const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) || null;
-                  const recs = recordsByListCode[slot.listCode.toLowerCase()] || [];
+                  const {
+                    records: recs,
+                    parentSlot,
+                    relationFieldKey,
+                    parentSelectedId
+                  } = filterSlotRecordsByRelation(slot, activeMasterSlots, slotSelections, masterLists, recordsByListCode);
+                  const awaitingParent = Boolean(parentSlot && !parentSelectedId);
                   const curVal = slotSelections[slot.id] ?? slot.defaultRecordId ?? '';
                   const isMiss = missingSlots.has(slot.id);
                   return (
@@ -1992,7 +2086,16 @@ export default function ContractFiller({
                         {list && (canCreate || hasPermission('design_contracts')) && (
                           <button
                             type="button"
-                            onClick={() => setInlineDrawerTarget({ slotId: slot.id, list })}
+                            onClick={() =>
+                              setInlineDrawerTarget({
+                                slotId: slot.id,
+                                list,
+                                initialValues:
+                                  relationFieldKey && parentSelectedId
+                                    ? { [relationFieldKey]: parentSelectedId }
+                                    : undefined
+                              })
+                            }
                             style={{
                               border: 'none', background: 'transparent', color: 'var(--primary)',
                               fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer', padding: 0, margin: 0
@@ -2004,15 +2107,27 @@ export default function ContractFiller({
                       </div>
                       <select
                         value={curVal}
+                        disabled={awaitingParent}
                         onFocus={() => highlightCanvasChip(`slot:${slot.id}`)}
                         onBlur={() => setHighlightedChipKey(null)}
                         onChange={(e) => {
-                          setSlotSelections(prev => ({ ...prev, [slot.id]: e.target.value }));
+                          const nextSelections = cascadeDependentSlotSelections(
+                            slot.id,
+                            e.target.value,
+                            activeMasterSlots,
+                            slotSelections,
+                            masterLists,
+                            recordsByListCode
+                          );
+                          setSlotSelections(nextSelections);
                           setMissingSlots(prev => {
-                            if (!prev.has(slot.id)) return prev;
+                            if (prev.size === 0) return prev;
                             const next = new Set(prev);
                             next.delete(slot.id);
-                            return next;
+                            for (const [k, v] of Object.entries(nextSelections)) {
+                              if (v) next.delete(k);
+                            }
+                            return next.size === prev.size ? prev : next;
                           });
                           markDirty();
                         }}
@@ -2022,9 +2137,13 @@ export default function ContractFiller({
                           borderColor: isMiss ? 'var(--danger)' : undefined
                         }}
                       >
-                        <option value="">— Select —</option>
+                        <option value="">
+                          {awaitingParent ? `— Select ${parentSlot!.label} first —` : '— Select —'}
+                        </option>
                         {recs.map(r => (
-                          <option key={r.id} value={r.id}>{r.title}</option>
+                          <option key={r.id} value={r.id}>
+                            {formatSlotRecordOptionLabel(r, list)}
+                          </option>
                         ))}
                       </select>
                       {isMiss && (
@@ -2127,6 +2246,35 @@ export default function ContractFiller({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {Boolean(currentRecordId) && (canCreate || canIssue) && (
+              <div style={{ marginTop: 'auto', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
+                <button
+                  type="button"
+                  disabled={loading || saving}
+                  onClick={() => setDeleteConfirmOpen(true)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-muted)',
+                    fontSize: '0.78rem',
+                    fontWeight: 500,
+                    padding: '0.2rem 0.1rem',
+                    margin: 0,
+                    cursor: loading || saving ? 'not-allowed' : 'pointer',
+                    transition: 'color 0.15s ease'
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
+                >
+                  <Trash2 size={13} />
+                  <span>Delete draft</span>
+                </button>
               </div>
             )}
           </aside>
@@ -2281,11 +2429,12 @@ export default function ContractFiller({
         document.body
       )}
 
-      {/* Inline MasterRecordDrawer (+ New Partner/Company/Service) */}
+      {/* Inline MasterRecordDrawer (+ New Partner/Company/Signatory) */}
       <MasterRecordDrawer
         isOpen={Boolean(inlineDrawerTarget)}
         list={inlineDrawerTarget?.list || null}
         editingRecord={null}
+        initialValues={inlineDrawerTarget?.initialValues}
         allRecordsByListCode={recordsByListCode}
         onClose={() => setInlineDrawerTarget(null)}
         onSave={handleSaveInlineMasterRecord}

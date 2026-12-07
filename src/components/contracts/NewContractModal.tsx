@@ -1,11 +1,10 @@
-import { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { ArrowUpRight, ChevronRight, Search, X } from 'lucide-react';
 import type { ContractTemplate } from '../../types';
 import { buildContractTemplateTree, normalizeSearchText } from '../../utils/contractUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 
-const ContractTemplatePreviewModal = lazy(() => import('./ContractTemplatePreviewModal'));
 const SWR_TEMPLATES_LIST_KEY = 'swr_contract_templates_list';
 
 interface NewContractModalProps {
@@ -64,16 +63,11 @@ export default function NewContractModal({
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
-  const [previewTemplate, setPreviewTemplate] = useState<ContractTemplate | null>(null);
 
   useEffect(() => {
-    if (!isOpen) {
-      setPreviewTemplate(null);
-      return;
-    }
+    if (!isOpen) return;
     setQuery('');
     setActiveIdx(0);
-    setPreviewTemplate(null);
 
     let hasCachedList = false;
     try {
@@ -200,7 +194,7 @@ export default function NewContractModal({
   }, [flatRows.length, activeIdx]);
 
   useEffect(() => {
-    if (!isOpen || previewTemplate) return;
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -217,21 +211,19 @@ export default function NewContractModal({
         if (item.isDraftOnly) {
           onOpenDraftTemplate?.(item.tpl.templateId, item.tpl.version);
         } else {
-          setPreviewTemplate(item.tpl);
+          onSelectTemplate(item.tpl.templateId);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, previewTemplate, flatRows, activeIdx, onClose, onOpenDraftTemplate]);
+  }, [isOpen, flatRows, activeIdx, onClose, onSelectTemplate, onOpenDraftTemplate]);
 
   if (!isOpen) return null;
 
   const isFiltered = Boolean(query.trim());
 
-  return (
-    <>
-      {ReactDOM.createPortal(
+  return ReactDOM.createPortal(
         <div
           onClick={onClose}
           style={{
@@ -423,7 +415,7 @@ export default function NewContractModal({
                   className="new-contract-row"
                   aria-selected={isActive}
                   onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => (isDraftOnly ? onOpenDraftTemplate?.(tpl.templateId, tpl.version) : setPreviewTemplate(tpl))}
+                  onClick={() => (isDraftOnly ? onOpenDraftTemplate?.(tpl.templateId, tpl.version) : onSelectTemplate(tpl.templateId))}
                   style={{
                     width: '100%',
                     minHeight: '58px',
@@ -585,40 +577,5 @@ export default function NewContractModal({
       </div>
     </div>,
     document.body
-      )}
-      {previewTemplate && (
-        <Suspense
-          fallback={
-            <div
-              style={{
-                position: 'fixed',
-                inset: 0,
-                zIndex: 2600,
-                background: 'var(--neutral-bg)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: 'var(--text-secondary)',
-                fontSize: '0.88rem'
-              }}
-            >
-              Loading preview...
-            </div>
-          }
-        >
-          <ContractTemplatePreviewModal
-            template={previewTemplate}
-            onBack={() => {
-              setPreviewTemplate(null);
-              setTimeout(() => inputRef.current?.focus(), 20);
-            }}
-            onCreate={(tplId) => {
-              setPreviewTemplate(null);
-              onSelectTemplate(tplId);
-            }}
-          />
-        </Suspense>
-      )}
-    </>
   );
 }
