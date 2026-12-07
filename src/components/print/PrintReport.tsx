@@ -11,6 +11,8 @@ import { getInfoGridTemplateColumns, to5SFileName } from '../../utils/formUtils'
 import { renderFormattedText } from '../../utils/textFormatter';
 import { extractAllFormFields } from '../../utils/tableFieldExtractor';
 import { exportFillablePdfFromDOM } from '../../utils/pdfFormExporter';
+import { useSettings } from '../../context/SettingsContext';
+import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import { RadarChartBlock } from '../report/RadarChartBlock';
 import { BarChartBlock } from '../report/BarChartBlock';
 import { FileText, Printer } from 'lucide-react';
@@ -40,6 +42,7 @@ export const PrintReport: React.FC<PrintReportProps> = ({
   exportMode = false,
   autoExportPdf = false
 }) => {
+  const { dateFormat } = useSettings();
   const printContainerRef = useRef<HTMLDivElement>(null);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
 
@@ -127,7 +130,7 @@ export const PrintReport: React.FC<PrintReportProps> = ({
   };
 
   const submittedAtText = (submission as any)?.submittedAt || (submission as any)?.submitted_at
-    ? new Date((submission as any).submittedAt || (submission as any)?.submitted_at).toLocaleDateString('vi-VN')
+    ? formatDateBySetting((submission as any).submittedAt || (submission as any)?.submitted_at, dateFormat) || '—'
     : '—';
 
   const operatorText = (submission as any)?.operatorId || (submission as any)?.operator_id || 'Người vận hành';

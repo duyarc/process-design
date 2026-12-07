@@ -3,6 +3,8 @@ import ReactDOM from 'react-dom';
 import { Link } from 'react-router';
 import type { ContractRecordStatus, Process, ReportTemplateISO, TrashEntityType } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting, type SystemDateFormat } from '../utils/dateFormatUtils';
 import { Plus, FileText, Printer, Edit2, ChevronDown, ChevronRight, SlidersHorizontal, Copy, Check, Trash2, RotateCcw, ArrowLeft, MoreHorizontal } from 'lucide-react';
 import SubmissionManager from './SubmissionManager';
 import { BPMNGuide } from './BPMNGuide';
@@ -33,14 +35,8 @@ interface DashboardProps {
   onClearFormFilter?: () => void;
 }
 
-const formatStandardDate = (dateInput?: string | number | null): string => {
-  if (!dateInput) return '—';
-  const d = new Date(dateInput);
-  if (isNaN(d.getTime())) return '—';
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  return `${dd}/${mm}/${yyyy}`;
+const formatStandardDate = (dateInput?: string | number | null, dateFormat?: SystemDateFormat): string => {
+  return formatDateBySetting(dateInput, dateFormat) || '—';
 };
 
 const formatCleanVersion = (raw?: string): string => {
@@ -111,6 +107,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   initialFormFilter = null,
   onClearFormFilter
 }) => {
+  const { dateFormat } = useSettings();
   const [processes, setProcesses] = useState<Process[]>(() => {
     try {
       const cached = sessionStorage.getItem('swr_processes');
@@ -821,7 +818,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     isLastOverallRow: boolean
   ) => {
     const rawDate = form.rawRecord?.updated_at || form.rawRecord?.updatedAt || form.rawRecord?.created_at;
-    const formattedDate = formatStandardDate(rawDate);
+    const formattedDate = formatStandardDate(rawDate, dateFormat);
     const menuKey = `form_${procId}_${form.formId}`;
     const isMenuOpen = rowActionMenu?.key === menuKey;
     const hasFormMenuItems = Boolean(onViewFormSubmissions || hasPermission('design_document'));
@@ -1161,7 +1158,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         {renderPreattentiveVersion(status, currentRep.version, versionSelect, true)}
                       </td>
                       <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
-                        {formatStandardDate(currentRep.lastUpdated)}
+                        {formatStandardDate(currentRep.lastUpdated, dateFormat)}
                       </td>
                       <td style={{ padding: `${showForms ? '0.68rem' : '0.62rem'} 1rem ${showForms ? '0.32rem' : '0.62rem'} 0.75rem`, textAlign: 'right', verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'flex', gap: '0.15rem', justifyContent: 'flex-end', alignItems: 'center' }}>

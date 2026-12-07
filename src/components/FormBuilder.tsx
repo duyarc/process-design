@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import PrintBlankForm from './print/PrintBlankForm';
 import ConfirmModal from './common/ConfirmModal';
+import DateInput from './common/DateInput';
 import InCanvasGuidanceEditor from './form/InCanvasGuidanceEditor';
 import InCanvasLabelField from './form/InCanvasLabelField';
 import InCanvasImageField from './form/InCanvasImageField';
@@ -12293,20 +12294,19 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
                         <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Release Date & Action</label>
                         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                          <input 
-                            type="date"
-                            value={effectiveDate}
-                            onChange={(e) => setEffectiveDate(e.target.value)}
-                            style={{
-                              flex: 1,
-                              padding: '0.35rem 0.5rem',
-                              fontSize: '0.78rem',
-                              border: '1px solid var(--neutral-border)',
-                              borderRadius: '4px',
-                              outline: 'none',
-                              boxSizing: 'border-box'
-                            }}
-                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <DateInput
+                              value={effectiveDate}
+                              onChange={(iso) => setEffectiveDate(iso)}
+                              style={{
+                                padding: '0.35rem 0.5rem',
+                                fontSize: '0.78rem',
+                                border: '1px solid var(--neutral-border)',
+                                borderRadius: '4px',
+                                outline: 'none'
+                              }}
+                            />
+                          </div>
                           <button 
                             type="button"
                             onClick={handlePublish} 

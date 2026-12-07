@@ -10,6 +10,7 @@ import {
   formatOptionDisplay
 } from '../../utils/formUtils';
 import { renderFormattedText } from '../../utils/textFormatter';
+import { formatDateBySetting } from '../../utils/dateFormatUtils';
 
 /**
  * Shared hook to resolve logo image (inline base64 or direct URL) before printing/exporting.
@@ -579,6 +580,15 @@ export function renderReportField(
   }
 
   if (field?.type === 'date' || field?.type === 'time') {
+    let formattedDateTime = val;
+    if (field?.type === 'date' && val && val !== '—') {
+      if (field.dateMode === 'range' && val.includes(' - ')) {
+        const [s, e] = val.split(' - ');
+        formattedDateTime = `Từ ${s ? formatDateBySetting(s) || s : '...'} đến ${e ? formatDateBySetting(e) || e : '...'}`;
+      } else {
+        formattedDateTime = formatDateBySetting(val) || val;
+      }
+    }
     return (
       <div key={fid} style={{
         ...gridItemStyle,
@@ -596,7 +606,7 @@ export function renderReportField(
           borderBottom: '1px dotted #cbd5e1',
           lineHeight: 1.4
         }}>
-          {val && val !== '—' ? val : '\u00A0'}
+          {formattedDateTime && formattedDateTime !== '—' ? formattedDateTime : '\u00A0'}
         </div>
       </div>
     );

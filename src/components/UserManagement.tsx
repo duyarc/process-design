@@ -24,9 +24,12 @@ import {
   HardDrive,
   Trash2,
   Loader2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import ConfirmModal from './common/ConfirmModal';
 import { useToast } from '../context/ToastContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting, VALID_SYSTEM_DATE_FORMATS, type SystemDateFormat } from '../utils/dateFormatUtils';
 import { getAuthHeaders } from '../utils/authHeaders';
 
 // ─────────────────────────────────────────────────────────────
@@ -109,8 +112,15 @@ interface Props {
 const UserManagement: React.FC<Props> = ({ onBack }) => {
   const { currentUser, users, setUsers, rolePermissions, setRolePermissions, saveRolePermissions } = useAuth();
   const { showToast } = useToast();
+  const {
+    dateFormat,
+    standardizeContractFooter,
+    updating: savingSettings,
+    updateDateFormat,
+    updateStandardizeContractFooter
+  } = useSettings();
 
-  const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'demo'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'demo' | 'general'>('users');
   const [search, setSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -493,7 +503,10 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
         {[
           { id: 'users' as const, label: 'Users', icon: <Users size={15} /> },
           { id: 'roles' as const, label: 'Roles & Permissions', icon: <ShieldCheck size={15} /> },
-          ...(isAdmin ? [{ id: 'demo' as const, label: 'Demo Links', icon: <Link2 size={15} /> }] : []),
+          ...(isAdmin ? [
+            { id: 'demo' as const, label: 'Demo Links', icon: <Link2 size={15} /> },
+            { id: 'general' as const, label: 'General', icon: <SlidersHorizontal size={15} /> },
+          ] : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -865,6 +878,115 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* ── TAB: GENERAL (ADMIN ONLY) ── */}
+      {activeTab === 'general' && isAdmin && (
+        <div
+          className="paper-card"
+          style={{
+            padding: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden'
+          }}
+        >
+          <div
+            style={{
+              padding: '1rem 1.25rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '1rem'
+            }}
+          >
+            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+              Date format
+            </span>
+            <select
+              aria-label="Date format"
+              disabled={savingSettings}
+              value={dateFormat}
+              onChange={async (e) => {
+                const next = e.target.value as SystemDateFormat;
+                try {
+                  await updateDateFormat(next);
+                  showToast(`Date format set to ${next}`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Failed to update date format');
+                }
+              }}
+              style={{
+                width: 'auto',
+                minWidth: '220px',
+                fontSize: '0.84rem',
+                padding: '0.42rem 0.65rem',
+                fontVariantNumeric: 'tabular-nums'
+              }}
+            >
+              {VALID_SYSTEM_DATE_FORMATS.map((fmt) => (
+                <option key={fmt} value={fmt}>
+                  {fmt} · {formatDateBySetting(new Date(), fmt)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div
+            style={{
+              padding: '1rem 1.25rem',
+              borderTop: '1px solid var(--neutral-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '1rem'
+            }}
+          >
+            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+              Standardize Word footer
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={standardizeContractFooter}
+              aria-label="Standardize Word footer"
+              disabled={savingSettings}
+              onClick={async () => {
+                const next = !standardizeContractFooter;
+                try {
+                  await updateStandardizeContractFooter(next);
+                  showToast(next ? 'Standardized Word footer enabled' : 'Standardized Word footer disabled');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Failed to update footer setting');
+                }
+              }}
+              style={{
+                width: '38px',
+                height: '22px',
+                borderRadius: '999px',
+                border: 'none',
+                padding: '2px',
+                background: standardizeContractFooter ? 'var(--primary)' : '#cbd5e1',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: standardizeContractFooter ? 'flex-end' : 'flex-start',
+                cursor: savingSettings ? 'not-allowed' : 'pointer',
+                transition: 'background-color 0.15s ease',
+                opacity: savingSettings ? 0.65 : 1
+              }}
+            >
+              <span
+                style={{
+                  width: '18px',
+                  height: '18px',
+                  borderRadius: '50%',
+                  background: '#ffffff',
+                  boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)'
+                }}
+              />
+            </button>
+          </div>
         </div>
       )}
 

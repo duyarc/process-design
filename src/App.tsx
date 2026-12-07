@@ -2,6 +2,7 @@ import React from 'react';
 import { RouterProvider } from 'react-router';
 import { GoogleOAuthProvider } from '@react-oauth/google';
 import { AuthProvider } from './context/AuthContext';
+import { SettingsProvider } from './context/SettingsContext';
 import { ToastProvider } from './context/ToastContext';
 import { router } from './router';
 
@@ -13,9 +14,11 @@ const App: React.FC = () => {
   return (
     <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID} locale="en">
       <AuthProvider>
-        <ToastProvider>
-          <RouterProvider router={router} />
-        </ToastProvider>
+        <SettingsProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </SettingsProvider>
       </AuthProvider>
     </GoogleOAuthProvider>
   );

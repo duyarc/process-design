@@ -9,7 +9,7 @@
 | **Module Name** | Backend & Persistence |
 | **Status** | Active Development |
 | **Document Version** | 1.3 |
-| **Verified At Commit** | (2026-12-06) — Persisted `role_permissions`, `requirePermission` RBAC middleware, `demo_access_settings` table & `/api/auth/demo-session` + `/api/admin/demo-links*` with `enforceDemoAccessFirewall`, `findOrphanedMedia` scanning `forms.pdf_key` / `contract_templates.source_docx_key` / `contract_records.snapshot`, `contracts.cjs` R2 proxy `/templates/upload-docx`, and `vite.config.ts` Rolldown `codeSplitting` verified against source |
+| **Verified At Commit** | (2026-12-07) — Workspace settings persistence (`workspace_settings` & `/api/settings` supporting `dateFormat` + `standardizeContractFooter` partial merge in `server.cjs`), persisted `role_permissions`, `requirePermission` RBAC middleware, `demo_access_settings` table & `/api/auth/demo-session` + `/api/admin/demo-links*` with `enforceDemoAccessFirewall`, `findOrphanedMedia` scanning `forms.pdf_key` / `contract_templates.source_docx_key` / `contract_records.snapshot`, `contracts.cjs` R2 proxy `/templates/upload-docx`, and `vite.config.ts` Rolldown `codeSplitting` verified against source |
 
 ### Quick File Index
 
@@ -266,9 +266,11 @@ the middleware would have to be written first.
 | `DELETE` | `/api/storage/logos` | Delete an unused logo |
 | `GET` | `/api/storage/quota-status` | Current usage, limit, and percentage |
 
-### System / Keep-Alive
+### System / Settings & Keep-Alive
 | Method | Endpoint | Purpose |
 |---|---|---|
+| `GET` | `/api/settings` | Fetch workspace general settings (`dateFormat`, `standardizeContractFooter`, backed by `workspace_settings` / `data/workspace_settings.json`) |
+| `PUT` | `/api/settings` | Admin-only persisted partial-merge update of workspace `dateFormat` and/or `standardizeContractFooter` (`boolean`, default `true`) |
 | `GET` | `/api/cron-ping` | Ping endpoint to execute a database query and keep the database active |
 
 ### Master Data (`/api/master-data` via `server/routes/masterData.cjs`)
@@ -304,7 +306,6 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-10-26 | CURRENT | **Google Maps Shortlink Proxy (`server.cjs`):** Added unshorten proxy for map coordinates resolution. |
 | 2026-10-27 | CURRENT | **R2 Storage 302 Redirect & Direct Image View (`server.cjs`):** Added direct redirect for private presigned R2 images. |
 | 2026-10-27 | CURRENT | **Submission Photo Deletion & Media GC (`server.cjs`):** Physical photo purging on submission delete and orphaned GC. |
 | 2026-10-29 | CURRENT | **Form ID Rename Cascade (`server.cjs`):** Renames form ID across process_forms, report_templates, submissions, processes. |
@@ -319,3 +320,4 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 | 2026-12-06 | CURRENT | **Persisted `role_permissions` & Scoped Demo Links Firewall (`server.cjs`):** Added `role_permissions` & `demo_access_settings` tables (`data/role_permissions.json`, `data/demo_settings.json` offline fallback), `requirePermission` DB matrix enforcement (including `issue_contract` in default `operator` permissions), `POST /api/auth/demo-session`, Admin `/api/admin/demo-links*`, and `enforceDemoAccessFirewall` validating live `(enabled, epoch, exp)` + module API prefix isolation on every request. |
 | 2026-12-06 | CURRENT | **R2 Proxy Priority for Contract `.docx` & GC Protection (`server/routes/contracts.cjs`, `server.cjs`):** Upgraded `POST /api/contracts/templates/upload-docx` to upload directly to Cloudflare R2 (`uploads/contracts/...`) whenever `r2Client` is configured (falling back to `data/contract-docx/` only when offline/unconfigured, and returning HTTP 503 under `process.env.VERCEL`); fixed `findOrphanedMedia` to read `pdf_key` from `forms` (instead of deleted `process_forms.pdf_key`) and collect `contract_templates.source_docx_key` plus `contract_records.snapshot` R2 keys. |
 | 2026-12-06 | CURRENT | **Vite/Rolldown Vendor Chunk Splitting (`vite.config.ts`):** Added `build.rolldownOptions.output.codeSplitting` separating `vendor-react`, `vendor-tiptap`, `vendor-bpmn`, and `vendor-pdf` into dedicated cacheable chunks. |
+| 2026-12-07 | CURRENT | **Workspace Settings API & Standardized Footer Flag (`server.cjs`):** Added lazy `ensureWorkspaceSettingsSchema()` (`workspace_settings` JSONB table with RLS + `data/workspace_settings.json` offline fallback) and partial-merge `GET`/`PUT /api/settings` (`Admin`-guarded) persisting `dateFormat` and `standardizeContractFooter` (default `true`). |

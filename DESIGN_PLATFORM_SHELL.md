@@ -9,7 +9,7 @@
 | **Module Name** | Platform Shell |
 | **Status** | Active Development |
 | **Document Version** | 1.2 |
-| **Verified At Commit** | (2026-12-06) — Admin-managed module-scoped Demo Links (`demo_access_settings`, `/demo/:token`, `sessionStorage` isolation, `UserManagement` English refactor + chronological permissions + `Demo Links` tab, `Operator` `issue_contract` default), `DashboardToolbar` data-control cluster, Contracts sub-routes, `RequirePermission`, and 4-key persisted Contracts RBAC verified against source |
+| **Verified At Commit** | (2026-12-07) — System-wide `Date format` & `Standardize Word footer` configuration (`dateFormatUtils`, `SettingsContext`, `DateInput`, `Administration → General` 2-row panel, `/api/settings` & `workspace_settings`), Admin-managed module-scoped Demo Links (`demo_access_settings`, `/demo/:token`, `sessionStorage` isolation, `UserManagement` English refactor + chronological permissions + `Demo Links` tab, `Operator` `issue_contract` default), `DashboardToolbar` data-control cluster, Contracts sub-routes, `RequirePermission`, and 4-key persisted Contracts RBAC verified against source |
 
 ### Quick File Index
 
@@ -26,6 +26,9 @@
 | [`src/hooks/useUnsavedNavigationGuard.ts`](src/hooks/useUnsavedNavigationGuard.ts) | `useBlocker` + `beforeunload` unsaved-changes guard hook |
 | [`src/utils/routeUtils.ts`](src/utils/routeUtils.ts) | Pure URL helpers (`sanitizeRedirectPath`, `buildLoginUrl`, `buildFormFillPath`, `buildFormEditPath`) |
 | [`src/utils/authHeaders.ts`](src/utils/authHeaders.ts) | JWT Authorization header helper (`getAuthHeaders`) prioritizing `sessionStorage` demo JWTs over `localStorage` user tokens |
+| [`src/utils/dateFormatUtils.ts`](src/utils/dateFormatUtils.ts) | Pure workspace date formatting, calendar validation, and progressive masking (`SystemDateFormat`, `formatDateBySetting`, `parseDisplayDateToIso`, `autoMaskDateInput`) |
+| [`src/context/SettingsContext.tsx`](src/context/SettingsContext.tsx) | React context (`SettingsProvider`, `useSettings`) syncing workspace `dateFormat` and `standardizeContractFooter` with `/api/settings` and `localStorage` |
+| [`src/components/common/DateInput.tsx`](src/components/common/DateInput.tsx) | Shared locale-independent `DateInput` displaying/masking in configured `dateFormat` while storing ISO `YYYY-MM-DD` and exposing a native calendar picker trigger |
 | [`src/components/Dashboard.tsx`](src/components/Dashboard.tsx) | Landing page hub using `<Link>` tabs (`Processes`, `Submissions`, `Contracts` / `Master Data`, `Reports`, `Trash`) |
 | [`src/components/common/DashboardToolbar.tsx`](src/components/common/DashboardToolbar.tsx) | Shared `36px` toolbar supporting `leading`, `utilityActions` (left-separated by hairline divider), right-aligned `filters` & `search`, and `actions` slots |
 | [`src/components/common/SystemTrashView.tsx`](src/components/common/SystemTrashView.tsx) | Unified system-wide Recycle Bin table with entity filters, 1-click restore, and Admin-only permanent delete |
@@ -81,6 +84,7 @@ The Platform Shell is the **foundational layer** that glues all other modules (P
 | **Users** | Displays users with Role badges (`Admin`, `Manager`, `Operator`) and Status, plus Admin/Manager account drawer. |
 | **Roles & Permissions** | Editable for `Admin` (`PUT /api/role-permissions`) and read-only for `Manager`, ordered chronologically per module (`Design`, `Create`, `Issue`, `View` for Contracts; `Operator` defaults include `issue_contract`). |
 | **Demo Links** | Admin-only extensible per-module demo toggle/URL manager (`Manager` & `Operator` rows bound live to `role_permissions` scoped to the module, with `Copy`, `ConfirmModal`-guarded `Rotate`, and instant kill-switch). |
+| **General** | Admin-only 2-row panel in `UserManagement` (`Date format` selector defaulting to `dd/mm/yyyy` + `Standardize Word footer` `role="switch"` toggle defaulting ON) auto-saving via partial-merge `PUT /api/settings`. |
 
 ---
 
@@ -202,6 +206,8 @@ Self-contained component. Relies entirely on `useAuth()` to get the current list
 | `DELETE` | `/api/users/:id` | UserManagement | Delete a user account |
 | `GET` | `/api/role-permissions` | AuthContext | Hydrate dynamic `RolePermissionsMatrix` across all 3 roles |
 | `PUT` | `/api/role-permissions` | UserManagement | Admin-only persisted save of the `RolePermissionsMatrix` |
+| `GET` | `/api/settings` | SettingsContext | Hydrate workspace settings (`dateFormat`, `standardizeContractFooter`) |
+| `PUT` | `/api/settings` | UserManagement | Admin-only partial-merge update of workspace `dateFormat` / `standardizeContractFooter` |
 | `GET` | `/api/processes` | Dashboard | Fetch processes for listing |
 | `GET` | `/api/forms` | Dashboard | Fetch unlinked forms for listing |
 
@@ -226,8 +232,7 @@ lives in `git log`; run `git show <commit>` for the full diff of any entry below
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-11-03 | `CURRENT` | **Zero-Dropdown Direct Action Cluster & Form Actions Streamlining (`Dashboard`):** Consolidated row actions and pruned duplicate actions from Dashboard form rows. |
-| 2026-11-03 | `CURRENT` | **Forms Tab Loading Performance & Memoized Link Resolution (`Dashboard.tsx`):** Added `?fields=list` lean queries and `useMemo` Set maps. |
+| 2026-12-07 | `CURRENT` | **Workspace `Standardize Word footer` Toggle (`SettingsContext`, `UserManagement`, `server.cjs`):** Extended `workspace_settings` and `SettingsContext` with `standardizeContractFooter` (default `true`, partial-merge `PUT /api/settings`), surfacing a clean second hairline row (`role="switch"`) inside `Administration → General`. |
 | 2026-11-04 | `CURRENT` | **App-level Code Splitting & Instant Form Link Resolution:** Implemented `React.lazy()` code splitting for heavy sub-systems (`ProcessEditor`, `ProcessReader`, `SubmissionViewer`, `UserManagement`, `ReportBuilder`, `FormReport`, `ContractBuilder`), keeping `Dashboard` and `FormFiller` eager. |
 | 2026-11-26 | `CURRENT` | **System-Wide Recycle Bin & Undo Workflow (`Dashboard.tsx`, `SystemTrashView.tsx`, `types.ts`):** Added `TrashItem` & `TrashCounts` types, soft-delete `ConfirmModal` triggers, and 2-tier restore/permanent-delete permissions. |
 | 2026-11-26 | `CURRENT` | **Dashboard Chrome Harmonization & 100% English Localization (`Dashboard`, `SystemTrashView`):** Unified segmented control, edge-to-edge tables, `⋯` portal action popovers, and English chrome. |
@@ -239,3 +244,4 @@ lives in `git log`; run `git show <commit>` for the full diff of any entry below
 | 2026-12-06 | `CURRENT` | **Contracts Documents Default & Persisted 4-Key RBAC (`AuthContext`, `UserManagement`, `ProtectedRoute`, `WorkspaceRoutes`, `router.tsx`, `Dashboard.tsx`, `authHeaders.ts`, `server.cjs`):** Switched `/contracts` default to `Documents` (`ContractRecordsTabView` + `+ New` `NewContractModal`), moved template authoring to `/contracts/templates`, added `/contracts/new` & `/contracts/records/:recordId` routes for `ContractFiller`, and persisted 4 Contracts `PermissionKey` entries in `role_permissions` (`GET`/`PUT /api/role-permissions` & `requirePermission`). |
 | 2026-12-06 | `CURRENT` | **Right-Aligned Query Cluster & `[ + ]` Creation Icon Hierarchy (`DashboardToolbar`, `Dashboard`, `src/index.css`):** Added `utilityActions` & `filtersPlacement="right"` to group `[Trash] \| [Filter] [Search] [+]`, isolated `Trash` >260px from `+`, and replaced solid noun-echo `+ New`/`+ Template`/`+ Partner` buttons with fixed `36×36px` `+` icon triggers weighted proportionally by usage frequency. |
 | 2026-12-06 | `CURRENT` | **Module-Scoped Admin Demo Links & `Administration` Refactor (`AuthContext`, `authHeaders`, `PublicRoutes`, `ProtectedRoute`, `AppLayout`, `Dashboard`, `UserManagement`, `router`):** Added secret `/demo/:token` 0-click sessions isolated in `sessionStorage` with live `role_permissions` binding (`Operator` defaults updated with `issue_contract`), role-locked demo headers (`Demo · Manager` / `Demo · Operator` + `Sign in`), cross-module route redirect guard, and 100%-English `UserManagement` (`Users`, chronological `Roles & Permissions`, Admin-only extensible `Demo Links`). |
+| 2026-12-07 | `CURRENT` | **System-Wide Configurable `Date format` (`dateFormatUtils`, `SettingsContext`, `DateInput`, `UserManagement`, `Dashboard`, `ProcessEditor`, `FormBuilder`, `FormFiller`, `ReportBuilder`, `FormReport`, `print/*`, `server.cjs`):** Separated ISO `YYYY-MM-DD` storage from locale-independent UI formatting (`dd/mm/yyyy` default), replaced native browser `<input type="date">` across workspaces with `DateInput`, unified static date displays via `formatDateBySetting`, and added Admin-only 1-line `General` configuration tab backed by `workspace_settings`. |

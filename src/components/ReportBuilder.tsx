@@ -32,6 +32,9 @@ import {
   resolveSmartGroupWeights
 } from '../utils/reportScoring';
 import { formatFormVersion } from '../types';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting } from '../utils/dateFormatUtils';
+import DateInput from './common/DateInput';
 import { SmartNumberInput } from './common/SmartNumberInput';
 import ConfirmModal from './common/ConfirmModal';
 import PrintReport from './print/PrintReport';
@@ -672,6 +675,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   onClose
 }) => {
   const { currentUser } = useAuth();
+  const { dateFormat } = useSettings();
   const [template, setTemplate] = useState<ReportTemplateISO>({
     reportId: initialReportId || (initialFormId ? `RP-${initialFormId}` : 'RP-NEW'),
     reportTitle: 'BÁO CÁO ĐÁNH GIÁ CHẤT LƯỢNG',
@@ -933,7 +937,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   };
 
   const sampleSubmittedAtText = (sampleSubmission as any)?.submittedAt || (sampleSubmission as any)?.submitted_at
-    ? new Date((sampleSubmission as any).submittedAt || (sampleSubmission as any).submitted_at).toLocaleDateString('vi-VN')
+    ? formatDateBySetting((sampleSubmission as any).submittedAt || (sampleSubmission as any).submitted_at, dateFormat) || '—'
     : '—';
 
   const sampleOperatorText = (sampleSubmission as any)?.operatorId || (sampleSubmission as any)?.operator_id || '—';
@@ -2689,7 +2693,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                     sampleSubmissions.map((s, idx) => {
                       const op = (s as any).operatorId || (s as any).operator_id || 'Operator';
                       const dt = (s as any).submittedAt || (s as any).submitted_at;
-                      const dtText = dt ? new Date(dt).toLocaleDateString('vi-VN') : '';
+                      const dtText = dt ? formatDateBySetting(dt, dateFormat) : '';
                       return (
                         <option key={s.id} value={s.id}>
                           #{idx + 1} - {op} {dtText ? `(${dtText})` : ''}
@@ -6444,20 +6448,19 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
                           <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Release Date & Action</label>
                           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                            <input 
-                              type="date"
-                              value={effectiveDate}
-                              onChange={(e) => setEffectiveDate(e.target.value)}
-                              style={{
-                                flex: 1,
-                                padding: '0.35rem 0.5rem',
-                                fontSize: '0.78rem',
-                                border: '1px solid var(--neutral-border)',
-                                borderRadius: '4px',
-                                outline: 'none',
-                                boxSizing: 'border-box'
-                              }}
-                            />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <DateInput
+                                value={effectiveDate}
+                                onChange={(iso) => setEffectiveDate(iso)}
+                                style={{
+                                  padding: '0.35rem 0.5rem',
+                                  fontSize: '0.78rem',
+                                  border: '1px solid var(--neutral-border)',
+                                  borderRadius: '4px',
+                                  outline: 'none'
+                                }}
+                              />
+                            </div>
                             <button 
                               type="button"
                               disabled={saving}

@@ -4,11 +4,14 @@ import { Save, Plus, Trash2, Edit2, Eye, Printer, GitBranch, XCircle, Shield, Ca
 import FormBuilder from './FormBuilder';
 import PrintBlankForm from './print/PrintBlankForm';
 import ConfirmModal from './common/ConfirmModal';
+import DateInput from './common/DateInput';
 import StepFormPickerModal from './common/StepFormPickerModal';
 import type { FormOptionItem } from './common/StepFormPickerModal';
 import { generateBPMNXML } from '../utils/bpmnXmlGenerator';
 import { extractLinkedWorkSteps, renameFormInSteps } from '../utils/formUtils';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting } from '../utils/dateFormatUtils';
 import { BpmnViewerComponent } from './BpmnViewerComponent';
 import { BpmnModelerComponent } from './BpmnModelerComponent';
 import type { BpmnModelerRef } from './BpmnModelerComponent';
@@ -177,6 +180,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   exitOnCloseForm
 }) => {
   const { hasPermission, currentUser } = useAuth();
+  const { dateFormat } = useSettings();
   const [showDeleteProcessModal, setShowDeleteProcessModal] = useState(false);
   const formatDMY = (dateInput: any) => {
     if (!dateInput) return '';
@@ -2151,27 +2155,25 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                  {/* Ngày hiệu lực */}
                  {(status === 'Draft' || status === 'Pending Review') ? (
                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', borderLeft: '1px solid #e2e8f0', paddingLeft: '1rem' }}>
-                     <Calendar size={13} style={{ color: 'var(--text-muted)' }} />
-                     <input 
-                       type="date" 
-                       value={sopSignoffs.effectiveDate || ''} 
-                       onChange={(e) => setSopSignoffs(prev => ({ ...prev, effectiveDate: e.target.value }))} 
-                       style={{ 
-                         padding: '0.15rem 0.25rem', 
-                         fontSize: '0.8rem', 
+                     <DateInput
+                       value={sopSignoffs.effectiveDate || ''}
+                       onChange={(iso) => setSopSignoffs(prev => ({ ...prev, effectiveDate: iso }))}
+                       style={{
+                         padding: '0.15rem 0.25rem',
+                         fontSize: '0.8rem',
                          border: 'none',
                          background: 'transparent',
                          outline: 'none',
                          color: 'var(--text-primary)',
-                         width: '115px'
-                       }} 
+                         width: '132px'
+                       }}
                      />
                    </div>
                  ) : (
                    sopSignoffs.effectiveDate && (
                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', borderLeft: '1px solid #e2e8f0', paddingLeft: '1rem', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
                        <Calendar size={12} />
-                       Effective: <strong style={{ color: 'var(--text-secondary)' }}>{new Date(sopSignoffs.effectiveDate).toLocaleDateString()}</strong>
+                       Effective: <strong style={{ color: 'var(--text-secondary)' }}>{formatDateBySetting(sopSignoffs.effectiveDate, dateFormat)}</strong>
                      </span>
                    )
                  )}

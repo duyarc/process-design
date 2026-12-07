@@ -5,6 +5,8 @@ import type { Submission, SubmissionFieldSnapshot, FormTemplateISO, TableColumnC
 import { formatFormVersion, getColStyleWidth } from '../../types';
 import { sanitizeLabel, getEffectiveTitleFormat, to5SFileName, getAutoCheckboxLayoutMode, hasLongOptions, canTableOptionsFitInline, getCheckboxGridTemplate, isSeamlessTableBlock, getInfoGridTemplateColumns, isOtherValue, extractOtherText, formatOptionDisplay, getEffectiveCellOptions, parseGoogleMapsUrl, getChecklistColumns, resolveImageSrc, clusterOptionsByGroup, parseChecklistValues, formatDMS, formatIsoNumber, calculateTableColumnSummary, buildTableSummaryTypes, getEffectiveFirstSumColIdx } from '../../utils/formUtils';
 import { renderFormattedText } from '../../utils/textFormatter';
+import { useSettings } from '../../context/SettingsContext';
+import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import { PrintDocumentStyles, PrintSectionHeader, PrintTitleBlock } from './printShared';
 import { MiniMapCanvas } from '../form/MiniMapCanvas';
 
@@ -146,6 +148,7 @@ interface PrintFilledFormProps {
 }
 
 export default function PrintFilledForm({ submission, formTemplate: propTemplate, onClose }: PrintFilledFormProps) {
+  const { dateFormat } = useSettings();
   const [template, setTemplate] = useState<FormTemplateISO | null>(propTemplate ?? null);
   const [loading, setLoading]     = useState(!propTemplate);
   const [fetchError, setFetchError] = useState(false);
@@ -452,7 +455,7 @@ export default function PrintFilledForm({ submission, formTemplate: propTemplate
                       }
                       dateValueNode={
                         <span style={{ marginLeft: '6px', fontWeight: 600 }}>
-                          {submission.submittedAt ? new Date(submission.submittedAt).toLocaleDateString('vi-VN') : ''}
+                          {submission.submittedAt ? formatDateBySetting(submission.submittedAt, dateFormat) : ''}
                         </span>
                       }
                     />
@@ -791,9 +794,13 @@ export default function PrintFilledForm({ submission, formTemplate: propTemplate
                                               return <td key={col.id} style={{ border: '1px solid #cbd5e1', padding: '4px 6px', height: '28px', textAlign: cAlign as any, fontWeight: 'var(--pw-weight-regular)', fontSize: '0.8rem', color: '#0f172a' }}>{f.subtableStaticData?.[rowIdx]?.[col.id] || ''}</td>;
                                             }
                                             let cellVal = row[col.id] ?? '';
-                                            if (col.type === 'date' && col.dateMode === 'range' && cellVal && cellVal.includes(' - ')) {
-                                              const [s, e] = cellVal.split(' - ');
-                                              cellVal = `Từ ${s || '...'} đến ${e || '...'}`;
+                                            if (col.type === 'date') {
+                                              if (col.dateMode === 'range' && cellVal && cellVal.includes(' - ')) {
+                                                const [s, e] = cellVal.split(' - ');
+                                                cellVal = `Từ ${(s ? formatDateBySetting(s, dateFormat) || s : '...')} đến ${(e ? formatDateBySetting(e, dateFormat) || e : '...')}`;
+                                              } else if (cellVal) {
+                                                cellVal = formatDateBySetting(cellVal, dateFormat) || cellVal;
+                                              }
                                             }
                                             return <td key={col.id} style={{ border: '1px solid #cbd5e1', padding: '4px 6px', height: '28px', fontSize: '0.8rem', textAlign: cAlign as any }}>{cellVal}</td>;
                                           })}
@@ -808,10 +815,10 @@ export default function PrintFilledForm({ submission, formTemplate: propTemplate
                             // date / time / text / number — render value with underline line preserved
                             if (f.type === 'date') {
                               const isRange = f.dateMode === 'range';
-                              let displayVal = val || '\u00A0';
+                              let displayVal = val ? (formatDateBySetting(val, dateFormat) || val) : '\u00A0';
                               if (isRange && val && val.includes(' - ')) {
                                 const [s, e] = val.split(' - ');
-                                displayVal = `Từ ${s || '...'} đến ${e || '...'}`;
+                                displayVal = `Từ ${(s ? formatDateBySetting(s, dateFormat) || s : '...')} đến ${(e ? formatDateBySetting(e, dateFormat) || e : '...')}`;
                               }
                               return (
                                 <div key={f.id} style={{ ...gridItemStyle, display: 'flex', alignItems: 'center', minHeight: 'var(--pw-line-h)', gap: '8px', fontSize: '0.85rem' }}>
@@ -1477,9 +1484,13 @@ export default function PrintFilledForm({ submission, formTemplate: propTemplate
                                                     </div>
                                                     ) : (() => {
                                                       let displayCellVal = effectiveText;
-                                                      if (col.type === 'date' && col.dateMode === 'range' && effectiveText && effectiveText.includes(' - ')) {
-                                                        const [s, e] = effectiveText.split(' - ');
-                                                        displayCellVal = `Từ ${s || '...'} đến ${e || '...'}`;
+                                                      if (col.type === 'date') {
+                                                        if (col.dateMode === 'range' && effectiveText && effectiveText.includes(' - ')) {
+                                                          const [s, e] = effectiveText.split(' - ');
+                                                          displayCellVal = `Từ ${(s ? formatDateBySetting(s, dateFormat) || s : '...')} đến ${(e ? formatDateBySetting(e, dateFormat) || e : '...')}`;
+                                                        } else if (effectiveText) {
+                                                          displayCellVal = formatDateBySetting(effectiveText, dateFormat) || effectiveText;
+                                                        }
                                                       }
                                                       return (
                                                         <span>

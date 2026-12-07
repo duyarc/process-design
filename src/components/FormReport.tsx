@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting } from '../utils/dateFormatUtils';
 import type {
   Submission,
   FormTemplateISO,
@@ -56,6 +58,7 @@ export const FormReport: React.FC<FormReportProps> = ({
   initialReportTemplate: bypassReportTemplate,
 }) => {
   const { currentUser } = useAuth();
+  const { dateFormat } = useSettings();
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [formTemplate, setFormTemplate] = useState<FormTemplateISO | null>(null);
   const [reportTemplate, setReportTemplate] = useState<ReportTemplateISO | null>(null);
@@ -310,7 +313,7 @@ export const FormReport: React.FC<FormReportProps> = ({
   };
 
   const submittedAtText = (submission as any)?.submittedAt || (submission as any)?.submitted_at
-    ? new Date((submission as any).submittedAt || (submission as any).submitted_at).toLocaleDateString('vi-VN')
+    ? formatDateBySetting((submission as any).submittedAt || (submission as any).submitted_at, dateFormat) || '—'
     : '—';
 
   const operatorText = (submission as any)?.operatorId || (submission as any)?.operator_id || '—';

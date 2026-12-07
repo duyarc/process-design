@@ -80,6 +80,9 @@ import {
 } from '../utils/formUtils';
 import { renderFormattedText, stripMarkdownTokens } from '../utils/textFormatter';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { formatDateBySetting } from '../utils/dateFormatUtils';
+import DateInput from './common/DateInput';
 import { LocationInputFiller } from './form/LocationInputFiller';
 import { PhotoFieldFiller } from './form/PhotoFieldFiller';
 import { FormattedNumberInput } from './form/FormattedNumberInput';
@@ -483,6 +486,7 @@ function FormFillerInner({
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { currentUser } = useAuth();
+  const { dateFormat } = useSettings();
   const canAdminEdit = currentUser?.role_id === 'admin' || currentUser?.role_id === 'supervisor';
   const canAmend = canAdminEdit || Boolean((canEditSubmission ?? true) && !initialSubmission?.supervisorSignoff);
   const [isEditModeActive, setIsEditModeActive] = useState<boolean>(Boolean(initialEditMode && canAmend));
@@ -1841,14 +1845,13 @@ function FormFillerInner({
 
                 const dateValueDisplay = readOnly ? (
                   <span style={{ fontWeight: 500, color: 'var(--text-primary)' }}>
-                    {formValues['__title_date__'] ? new Date(formValues['__title_date__']).toLocaleDateString('vi-VN') : '—'}
+                    {formValues['__title_date__'] ? (formatDateBySetting(formValues['__title_date__'], dateFormat) || '—') : '—'}
                   </span>
                 ) : (
-                  <input
-                    type="date"
+                  <DateInput
                     value={formValues['__title_date__'] || ''}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, '__title_date__': e.target.value }))}
-                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '4px' }}
+                    onChange={(iso) => setFormValues(prev => ({ ...prev, '__title_date__': iso }))}
+                    style={{ padding: '0.2rem 0.4rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '4px', width: '136px' }}
                   />
                 );
 
@@ -2106,34 +2109,27 @@ function FormFillerInner({
                             const eDate = parts[1] || '';
                             return (
                               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', width: '100%' }}>
-                                <input
-                                  type="date"
-                                  value={sDate}
-                                  title="Từ ngày"
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setFormValues(prev => ({ ...prev, [field.id]: `${val} - ${eDate}` }));
-                                  }}
-                                  style={{ ...inputStyle, flex: 1, minWidth: 0 }}
-                                />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <DateInput
+                                    value={sDate}
+                                    onChange={(val) => setFormValues(prev => ({ ...prev, [field.id]: `${val} - ${eDate}` }))}
+                                    style={inputStyle}
+                                  />
+                                </div>
                                 <span style={{ color: '#94a3b8', fontSize: '0.85rem', fontWeight: 600, flexShrink: 0 }}>~</span>
-                                <input
-                                  type="date"
-                                  value={eDate}
-                                  title="Đến ngày"
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setFormValues(prev => ({ ...prev, [field.id]: `${sDate} - ${val}` }));
-                                  }}
-                                  style={{ ...inputStyle, flex: 1, minWidth: 0 }}
-                                />
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <DateInput
+                                    value={eDate}
+                                    onChange={(val) => setFormValues(prev => ({ ...prev, [field.id]: `${sDate} - ${val}` }))}
+                                    style={inputStyle}
+                                  />
+                                </div>
                               </div>
                             );
                           })() : (
-                            <input
-                              type="date"
+                            <DateInput
                               value={value}
-                              onChange={(e) => setFormValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                              onChange={(iso) => setFormValues(prev => ({ ...prev, [field.id]: iso }))}
                               style={inputStyle}
                             />
                           )
@@ -2477,42 +2473,53 @@ function FormFillerInner({
                                             return (
                                               <td key={col.id} style={{ border: '1px solid #e2e8f0', padding: '2px' }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '2px', padding: '2px 4px', background: '#f8fafc' }}>
-                                                  <input
-                                                    type="date"
-                                                    value={sDate}
-                                                    onChange={(e) => {
-                                                      const val = e.target.value;
-                                                      const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: `${val} - ${eDate}` } : r);
-                                                      updateRows(newRows);
-                                                    }}
-                                                    style={{ flex: 1, minWidth: 0, border: 'none', background: 'transparent', fontSize: '0.75rem', textAlign: 'center', outline: 'none' }}
-                                                  />
+                                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                                    <DateInput
+                                                      value={sDate}
+                                                      onChange={(val) => {
+                                                        const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: `${val} - ${eDate}` } : r);
+                                                        updateRows(newRows);
+                                                      }}
+                                                      style={{ border: 'none', background: 'transparent', fontSize: '0.75rem', textAlign: 'center', outline: 'none' }}
+                                                    />
+                                                  </div>
                                                   <span style={{ color: '#94a3b8', fontSize: '0.75rem' }}>~</span>
-                                                  <input
-                                                    type="date"
-                                                    value={eDate}
-                                                    onChange={(e) => {
-                                                      const val = e.target.value;
-                                                      const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: `${sDate} - ${val}` } : r);
-                                                      updateRows(newRows);
-                                                    }}
-                                                    style={{ flex: 1, minWidth: 0, border: 'none', background: 'transparent', fontSize: '0.75rem', textAlign: 'center', outline: 'none' }}
-                                                  />
+                                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                                    <DateInput
+                                                      value={eDate}
+                                                      onChange={(val) => {
+                                                        const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: `${sDate} - ${val}` } : r);
+                                                        updateRows(newRows);
+                                                      }}
+                                                      style={{ border: 'none', background: 'transparent', fontSize: '0.75rem', textAlign: 'center', outline: 'none' }}
+                                                    />
+                                                  </div>
                                                 </div>
                                               </td>
                                             );
                                           }
                                           return (
                                             <td key={col.id} style={{ border: '1px solid #e2e8f0', padding: '2px' }}>
-                                              <input
-                                                type={col.type === 'number' ? 'number' : col.type === 'date' ? 'date' : col.type === 'time' ? 'time' : 'text'}
-                                                value={row[col.id] || ''}
-                                                onChange={(e) => {
-                                                  const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: e.target.value } : r);
-                                                  updateRows(newRows);
-                                                }}
-                                                style={{ width: '100%', border: 'none', padding: '4px 6px', background: '#f8fafc', fontSize: '0.78rem', textAlign: cellAlign as any, outline: 'none', boxSizing: 'border-box' }}
-                                              />
+                                              {col.type === 'date' ? (
+                                                <DateInput
+                                                  value={row[col.id] || ''}
+                                                  onChange={(iso) => {
+                                                    const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: iso } : r);
+                                                    updateRows(newRows);
+                                                  }}
+                                                  style={{ width: '100%', border: 'none', padding: '4px 6px', background: '#f8fafc', fontSize: '0.78rem', textAlign: cellAlign as any, outline: 'none', boxSizing: 'border-box' }}
+                                                />
+                                              ) : (
+                                                <input
+                                                  type={col.type === 'number' ? 'number' : col.type === 'time' ? 'time' : 'text'}
+                                                  value={row[col.id] || ''}
+                                                  onChange={(e) => {
+                                                    const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: e.target.value } : r);
+                                                    updateRows(newRows);
+                                                  }}
+                                                  style={{ width: '100%', border: 'none', padding: '4px 6px', background: '#f8fafc', fontSize: '0.78rem', textAlign: cellAlign as any, outline: 'none', boxSizing: 'border-box' }}
+                                                />
+                                              )}
                                             </td>
                                           );
                                         })}
@@ -3529,40 +3536,41 @@ function FormFillerInner({
                                         const eDate = parts[1] || '';
                                         if (effectiveReadOnly) {
                                           if (!sDate && !eDate) return <span style={{ color: '#94a3b8' }}>—</span>;
+                                          const sDisp = sDate ? (formatDateBySetting(sDate, dateFormat) || sDate) : '';
+                                          const eDisp = eDate ? (formatDateBySetting(eDate, dateFormat) || eDate) : '';
                                           return (
                                             <span style={{ fontSize: '0.8rem', color: '#0f172a', whiteSpace: 'nowrap' }}>
-                                              {sDate ? `Từ ${sDate}` : ''}{sDate && eDate ? ' ' : ''}{eDate ? `đến ${eDate}` : ''}
+                                              {sDisp ? `Từ ${sDisp}` : ''}{sDisp && eDisp ? ' ' : ''}{eDisp ? `đến ${eDisp}` : ''}
                                             </span>
                                           );
                                         }
                                         return (
                                           <div style={{ display: 'flex', alignItems: 'center', gap: '3px', width: '100%', minWidth: 0 }}>
-                                            <input
-                                              type="date"
-                                              value={sDate}
-                                              onChange={(e) => {
-                                                const val = e.target.value;
-                                                handleTableCellChangeWithAutoAppend(block, row.id, col.id, `${val} - ${eDate}`, thisGroupHeaderId);
-                                              }}
-                                              style={{ flex: 1, minWidth: 0, padding: '0.3rem 0.2rem', fontSize: '0.75rem', border: '1px solid #e2e8f0', borderRadius: '4px', textAlign: 'center', backgroundColor: '#f8fafc' }}
-                                            />
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                              <DateInput
+                                                value={sDate}
+                                                onChange={(val) => handleTableCellChangeWithAutoAppend(block, row.id, col.id, `${val} - ${eDate}`, thisGroupHeaderId)}
+                                                style={{ padding: '0.3rem 0.2rem', fontSize: '0.75rem', border: '1px solid #e2e8f0', borderRadius: '4px', textAlign: 'center', backgroundColor: '#f8fafc' }}
+                                              />
+                                            </div>
                                             <span style={{ color: '#94a3b8', fontSize: '0.75rem', flexShrink: 0 }}>~</span>
-                                            <input
-                                              type="date"
-                                              value={eDate}
-                                              onChange={(e) => {
-                                                const val = e.target.value;
-                                                handleTableCellChangeWithAutoAppend(block, row.id, col.id, `${sDate} - ${val}`, thisGroupHeaderId);
-                                              }}
-                                              style={{ flex: 1, minWidth: 0, padding: '0.3rem 0.2rem', fontSize: '0.75rem', border: '1px solid #e2e8f0', borderRadius: '4px', textAlign: 'center', backgroundColor: '#f8fafc' }}
-                                            />
+                                            <div style={{ flex: 1, minWidth: 0 }}>
+                                              <DateInput
+                                                value={eDate}
+                                                onChange={(val) => handleTableCellChangeWithAutoAppend(block, row.id, col.id, `${sDate} - ${val}`, thisGroupHeaderId)}
+                                                style={{ padding: '0.3rem 0.2rem', fontSize: '0.75rem', border: '1px solid #e2e8f0', borderRadius: '4px', textAlign: 'center', backgroundColor: '#f8fafc' }}
+                                              />
+                                            </div>
                                           </div>
                                         );
-                                      })() : (
-                                        <input 
-                                          type="date" 
-                                          value={cellValue} 
-                                          onChange={(e) => handleTableCellChangeWithAutoAppend(block, row.id, col.id, e.target.value, thisGroupHeaderId)} 
+                                      })() : effectiveReadOnly ? (
+                                        <span style={{ fontSize: '0.8rem', color: '#0f172a', whiteSpace: 'nowrap' }}>
+                                          {cellValue ? (formatDateBySetting(cellValue, dateFormat) || cellValue) : '—'}
+                                        </span>
+                                      ) : (
+                                        <DateInput
+                                          value={cellValue}
+                                          onChange={(iso) => handleTableCellChangeWithAutoAppend(block, row.id, col.id, iso, thisGroupHeaderId)}
                                           style={{ width: '100%', padding: '0.35rem 0.45rem', fontSize: '0.8rem', border: '1px solid #e2e8f0', borderRadius: '4px', textAlign: 'center', backgroundColor: '#f8fafc' }}
                                         />
                                       )
@@ -4249,7 +4257,7 @@ function FormFillerInner({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                   <code style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--primary)' }}>{item.id}</code>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                    {new Date(item.submittedAt).toLocaleDateString('vi-VN')} {new Date(item.submittedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                    {formatDateBySetting(item.submittedAt, dateFormat)} {new Date(item.submittedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                   {item.signedOff ? (
                     <span style={{ fontSize: '0.7rem', color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: '2px', fontWeight: 600 }}>

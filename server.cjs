@@ -405,6 +405,67 @@ async function getRolePermissionsMap() {
   return result;
 }
 
+const VALID_DATE_FORMATS = ['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd', 'dd-mm-yyyy'];
+const DEFAULT_WORKSPACE_SETTINGS = { dateFormat: 'dd/mm/yyyy', standardizeContractFooter: true };
+const WORKSPACE_SETTINGS_FILE = path.join(__dirname, 'data', 'workspace_settings.json');
+let workspaceSettingsSchemaPromise = null;
+let workspaceSettingsCache = null;
+
+async function ensureWorkspaceSettingsSchema() {
+  if (!dbPool) {
+    const dir = path.dirname(WORKSPACE_SETTINGS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(WORKSPACE_SETTINGS_FILE)) {
+      fs.writeFileSync(WORKSPACE_SETTINGS_FILE, JSON.stringify(DEFAULT_WORKSPACE_SETTINGS, null, 2), 'utf8');
+    }
+    return;
+  }
+  if (!workspaceSettingsSchemaPromise) {
+    workspaceSettingsSchemaPromise = (async () => {
+      await dbPool.query(`
+        CREATE TABLE IF NOT EXISTS workspace_settings (
+          key TEXT PRIMARY KEY,
+          value JSONB NOT NULL,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        ALTER TABLE workspace_settings ENABLE ROW LEVEL SECURITY;
+      `);
+    })().catch((err) => {
+      workspaceSettingsSchemaPromise = null;
+      console.error('ensureWorkspaceSettingsSchema warning:', err.message);
+    });
+  }
+  await workspaceSettingsSchemaPromise;
+}
+
+async function getWorkspaceSettings() {
+  if (workspaceSettingsCache) return workspaceSettingsCache;
+  await ensureWorkspaceSettingsSchema();
+  const result = { ...DEFAULT_WORKSPACE_SETTINGS };
+  if (dbPool) {
+    const res = await dbPool.query("SELECT value FROM workspace_settings WHERE key = 'general' LIMIT 1");
+    const rowVal = res.rows[0]?.value;
+    const fmt = String(rowVal?.dateFormat || '').trim().toLowerCase();
+    if (VALID_DATE_FORMATS.includes(fmt)) result.dateFormat = fmt;
+    if (typeof rowVal?.standardizeContractFooter === 'boolean') {
+      result.standardizeContractFooter = rowVal.standardizeContractFooter;
+    }
+  } else {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(WORKSPACE_SETTINGS_FILE, 'utf8') || '{}');
+      const fmt = String(parsed.dateFormat || '').trim().toLowerCase();
+      if (VALID_DATE_FORMATS.includes(fmt)) result.dateFormat = fmt;
+      if (typeof parsed.standardizeContractFooter === 'boolean') {
+        result.standardizeContractFooter = parsed.standardizeContractFooter;
+      }
+    } catch {
+      // Keep defaults
+    }
+  }
+  workspaceSettingsCache = result;
+  return result;
+}
+
 function decodeAuthToken(req) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
@@ -5092,6 +5153,74 @@ app.put('/api/role-permissions', async (req, res) => {
   } catch (err) {
     console.error('Error saving role permissions:', err);
     res.status(500).json({ error: 'Failed to save role permissions' });
+  }
+});
+
+// Workspace Settings API
+app.get('/api/settings', async (_req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const settings = await getWorkspaceSettings();
+    res.json(settings);
+  } catch (err) {
+    console.error('Error loading workspace settings:', err);
+    res.status(500).json({ error: 'Failed to load workspace settings' });
+  }
+});
+
+app.put('/api/settings', async (req, res) => {
+  try {
+    const decoded = decodeAuthToken(req);
+    if (!decoded || !decoded.id) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (decoded.role_id !== 'admin') {
+      return res.status(403).json({ error: 'Only Admin can modify workspace settings' });
+    }
+
+    const currentSettings = await getWorkspaceSettings();
+    const nextSettings = { ...currentSettings };
+    let hasUpdate = false;
+
+    if (req.body?.dateFormat !== undefined) {
+      const fmt = String(req.body.dateFormat || '').trim().toLowerCase();
+      if (!VALID_DATE_FORMATS.includes(fmt)) {
+        return res.status(400).json({ error: 'Invalid dateFormat value' });
+      }
+      nextSettings.dateFormat = fmt;
+      hasUpdate = true;
+    }
+
+    if (req.body?.standardizeContractFooter !== undefined) {
+      if (typeof req.body.standardizeContractFooter !== 'boolean') {
+        return res.status(400).json({ error: 'Invalid standardizeContractFooter value' });
+      }
+      nextSettings.standardizeContractFooter = req.body.standardizeContractFooter;
+      hasUpdate = true;
+    }
+
+    if (!hasUpdate) {
+      return res.status(400).json({ error: 'No recognized settings keys provided' });
+    }
+
+    await ensureWorkspaceSettingsSchema();
+    if (dbPool) {
+      await dbPool.query(
+        `INSERT INTO workspace_settings (key, value, updated_at)
+         VALUES ('general', $1::jsonb, CURRENT_TIMESTAMP)
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = CURRENT_TIMESTAMP`,
+        [JSON.stringify(nextSettings)]
+      );
+    } else {
+      fs.writeFileSync(WORKSPACE_SETTINGS_FILE, JSON.stringify(nextSettings, null, 2), 'utf8');
+    }
+    workspaceSettingsCache = nextSettings;
+    res.json(nextSettings);
+  } catch (err) {
+    console.error('Error saving workspace settings:', err);
+    res.status(500).json({ error: 'Failed to save workspace settings' });
   }
 });
 
