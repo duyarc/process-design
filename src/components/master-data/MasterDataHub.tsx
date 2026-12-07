@@ -6,7 +6,7 @@ import type { MasterFieldDef, MasterList, MasterRecord, TrashEntityType } from '
 import { useAuth } from '../../context/AuthContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
-import { getVisibleTableFields, formatMasterFieldValue } from '../../utils/masterDataUtils';
+import { getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart } from '../../utils/masterDataUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 
 const MasterListSchemaModal = lazy(() => import('./MasterListSchemaModal'));
@@ -14,6 +14,23 @@ const MasterRecordDrawer = lazy(() => import('./MasterRecordDrawer'));
 
 const SWR_MASTER_LISTS_KEY = 'swr_master_lists';
 const SWR_MASTER_RECORDS_KEY = 'swr_master_records';
+const LAST_MASTER_LIST_KEY = 'last_master_list_id';
+
+function readLastMasterListId(): string | null {
+  try {
+    return localStorage.getItem(LAST_MASTER_LIST_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastMasterListId(id: string) {
+  try {
+    localStorage.setItem(LAST_MASTER_LIST_KEY, id);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readCachedJsonArray<T>(key: string): T[] | null {
   try {
@@ -92,11 +109,15 @@ export default function MasterDataHub({
   const hasLoadedOnceRef = useRef<boolean>(hasInitialCache);
 
   const [lists, setLists] = useState<MasterList[]>(() => initialCachedLists ?? []);
+  const sortedLists = useMemo(() => sortMasterListsSmart(lists), [lists]);
   const [selectedListId, setSelectedListId] = useState<string | null>(() => {
     if (!initialCachedLists || initialCachedLists.length === 0) return null;
+    const ordered = sortMasterListsSmart(initialCachedLists);
     const preferred = initialListParamRef.current;
-    if (preferred && initialCachedLists.some(l => l.id === preferred)) return preferred;
-    return initialCachedLists[0]?.id || null;
+    if (preferred && ordered.some(l => l.id === preferred)) return preferred;
+    const lastVisited = readLastMasterListId();
+    if (lastVisited && ordered.some(l => l.id === lastVisited)) return lastVisited;
+    return ordered[0]?.id || null;
   });
   const [allRecords, setAllRecords] = useState<MasterRecord[]>(() => initialCachedRecords ?? []);
   const [loadingLists, setLoadingLists] = useState<boolean>(() => !hasInitialCache);
@@ -212,9 +233,12 @@ export default function MasterDataHub({
       hasLoadedOnceRef.current = true;
 
       setSelectedListId(prev => {
+        const ordered = sortMasterListsSmart(listsData);
         const target = preferredListId !== undefined ? preferredListId : prev;
-        if (target && listsData.some(l => l.id === target)) return target;
-        return listsData[0]?.id || null;
+        if (target && ordered.some(l => l.id === target)) return target;
+        const lastVisited = readLastMasterListId();
+        if (lastVisited && ordered.some(l => l.id === lastVisited)) return lastVisited;
+        return ordered[0]?.id || null;
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to load Master Data';
@@ -248,6 +272,7 @@ export default function MasterDataHub({
 
   useEffect(() => {
     if (!selectedListId) return;
+    writeLastMasterListId(selectedListId);
     if (searchParams.get('list') === selectedListId) return;
     setSearchParams(
       prev => {
@@ -636,7 +661,7 @@ export default function MasterDataHub({
               </span>
             ) : (
               <>
-                {lists.map(list => {
+                {sortedLists.map(list => {
                   const isActive = list.id === selectedListId;
                   const menuKey = `ml_${list.id}`;
                   const isMenuOpen = actionMenu?.key === menuKey;

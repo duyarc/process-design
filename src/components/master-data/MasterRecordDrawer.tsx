@@ -9,6 +9,7 @@ interface MasterRecordDrawerProps {
   isOpen: boolean;
   list: MasterList | null;
   editingRecord: MasterRecord | null;
+  initialValues?: Record<string, string>;
   allRecordsByListCode: Record<string, MasterRecord[]>;
   readOnly?: boolean;
   onClose: () => void;
@@ -22,6 +23,7 @@ export default function MasterRecordDrawer({
   isOpen,
   list,
   editingRecord,
+  initialValues,
   allRecordsByListCode,
   readOnly = false,
   onClose,
@@ -36,13 +38,13 @@ export default function MasterRecordDrawer({
     if (!isOpen || !list) return;
     const initial: Record<string, string> = {};
     for (const field of list.fields) {
-      initial[field.key] = editingRecord?.data?.[field.key] ?? '';
+      initial[field.key] = editingRecord?.data?.[field.key] ?? initialValues?.[field.key] ?? '';
     }
     setFormData(initial);
     setFieldErrors({});
     setSubmitError(null);
     setSaving(false);
-  }, [isOpen, list, editingRecord]);
+  }, [isOpen, list, editingRecord, initialValues]);
 
   useEffect(() => {
     if (!isOpen) return;

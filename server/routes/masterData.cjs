@@ -11,17 +11,25 @@ const STARTER_MASTER_LISTS = [
     sortOrder: 1,
     fields: [
       { id: 'f_comp_name', key: 'company_name', label: 'Company Name', type: 'text', required: true, isTitleField: true, showInTable: true },
-      { id: 'f_comp_short', key: 'short_name', label: 'Short Name', type: 'text', showInTable: true },
       { id: 'f_comp_tax', key: 'tax_code', label: 'Tax ID', type: 'text', showInTable: true },
       { id: 'f_comp_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
       { id: 'f_comp_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
-      { id: 'f_comp_address', key: 'address', label: 'Address', type: 'textarea' },
-      { id: 'f_comp_salutation', key: 'salutation', label: 'Salutation', type: 'select', options: ['Ông', 'Bà'] },
-      { id: 'f_comp_rep', key: 'representative', label: 'Representative', type: 'text', showInTable: true },
-      { id: 'f_comp_pos', key: 'position', label: 'Position', type: 'text' },
-      { id: 'f_comp_bank_ben', key: 'bank_beneficiary', label: 'Bank Beneficiary', type: 'text' },
-      { id: 'f_comp_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text' },
+      { id: 'f_comp_address', key: 'address', label: 'Address', type: 'textarea', showInTable: true },
+      { id: 'f_comp_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text', showInTable: true },
       { id: 'f_comp_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text' }
+    ]
+  },
+  {
+    id: 'ml_signatories',
+    code: 'signatories',
+    name: 'Signatories',
+    description: 'Authorized signatories & powers of attorney (Party A)',
+    sortOrder: 2,
+    fields: [
+      { id: 'f_sig_rep', key: 'representative', label: 'Representative', type: 'text', required: true, isTitleField: true, showInTable: true },
+      { id: 'f_sig_comp', key: 'company', label: 'Company', type: 'relation', targetListCode: 'companies', required: true, showInTable: true },
+      { id: 'f_sig_pos', key: 'position', label: 'Position', type: 'text', required: true, showInTable: true },
+      { id: 'f_sig_auth', key: 'authorization', label: 'Authorization', type: 'textarea', showInTable: true, placeholder: '(Theo Giấy ủy quyền số ... ngày ...)' }
     ]
   },
   {
@@ -29,39 +37,16 @@ const STARTER_MASTER_LISTS = [
     code: 'partners',
     name: 'Partners',
     description: 'Customers & Suppliers (Party B / Counterparties)',
-    sortOrder: 2,
+    sortOrder: 3,
     fields: [
       { id: 'f_part_name', key: 'company_name', label: 'Company Name', type: 'text', required: true, isTitleField: true, showInTable: true },
       { id: 'f_part_type', key: 'partner_type', label: 'Type', type: 'select', required: true, showInTable: true, options: ['Customer', 'Supplier', 'Both'] },
-      { id: 'f_part_short', key: 'short_name', label: 'Short Name', type: 'text' },
       { id: 'f_part_tax', key: 'tax_code', label: 'Tax ID', type: 'text', showInTable: true },
       { id: 'f_part_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
       { id: 'f_part_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
       { id: 'f_part_address', key: 'address', label: 'Address', type: 'textarea' },
-      { id: 'f_part_salutation', key: 'salutation', label: 'Salutation', type: 'select', options: ['Ông', 'Bà'] },
       { id: 'f_part_rep', key: 'representative', label: 'Representative', type: 'text', showInTable: true },
-      { id: 'f_part_pos', key: 'position', label: 'Position', type: 'text' },
-      { id: 'f_part_phone', key: 'phone', label: 'Phone', type: 'phone' },
-      { id: 'f_part_email', key: 'email', label: 'Email', type: 'email' }
-    ]
-  },
-  {
-    id: 'ml_services',
-    code: 'services',
-    name: 'Services',
-    description: 'ERP modules, software packages, and service scopes',
-    sortOrder: 3,
-    fields: [
-      { id: 'f_srv_name', key: 'service_name', label: 'Service / Module', type: 'text', required: true, isTitleField: true, showInTable: true },
-      { id: 'f_srv_code', key: 'service_code', label: 'Code', type: 'text', showInTable: true },
-      { id: 'f_srv_unit', key: 'unit', label: 'Unit', type: 'select', options: ['Gói', 'ha/tháng', 'Tháng', 'Năm', 'Lần'] },
-      { id: 'f_srv_setup', key: 'setup_fee', label: 'Setup Fee', type: 'currency', showInTable: true },
-      { id: 'f_srv_recurring', key: 'recurring_fee', label: 'Recurring Fee', type: 'currency', showInTable: true },
-      { id: 'f_srv_duration', key: 'default_duration', label: 'Duration', type: 'text' },
-      { id: 'f_srv_vat', key: 'vat_rate', label: 'VAT', type: 'select', options: ['KCT', '0%', '8%', '10%'] },
-      { id: 'f_srv_summary', key: 'solution_summary', label: 'Solution Summary', type: 'textarea' },
-      { id: 'f_srv_features', key: 'standard_features', label: 'Standard Features', type: 'textarea' },
-      { id: 'f_srv_warranty', key: 'warranty_scope', label: 'Warranty Scope', type: 'textarea' }
+      { id: 'f_part_pos', key: 'position', label: 'Position', type: 'text' }
     ]
   }
 ];
@@ -73,51 +58,23 @@ const STARTER_MASTER_RECORDS = [
     title: 'CÔNG TY TNHH FARMNET DIGITAL ADVISORY',
     data: {
       company_name: 'CÔNG TY TNHH FARMNET DIGITAL ADVISORY',
-      short_name: 'FDA',
       tax_code: '0318591121',
       issued_by: 'Phòng Đăng ký kinh doanh TP. Hồ Chí Minh',
       issued_date: '2024-07-26',
       address: 'Số 1 đường 24B, Phường Bình Trưng, Thành phố Hồ Chí Minh, Việt Nam',
-      salutation: 'Ông',
-      representative: 'Nguyễn Minh Tuấn',
-      position: 'Giám đốc',
-      bank_beneficiary: 'Công ty TNHH Farmnet Digital Advisory',
       bank_account_number: '9576668888',
       bank_name: 'Ngân Hàng TMCP Quân Đội (MBBank)'
     }
   },
   {
-    id: 'mr_srv_farmos',
-    listId: 'ml_services',
-    title: 'Phân hệ Quản lý Vùng Trồng FARMOS',
+    id: 'mr_sig_fda_01',
+    listId: 'ml_signatories',
+    title: 'Nguyễn Minh Tuấn',
     data: {
-      service_name: 'Phân hệ Quản lý Vùng Trồng FARMOS',
-      service_code: 'FARMOS',
-      unit: 'ha/tháng',
-      setup_fee: '50000000',
-      recurring_fee: '250000',
-      default_duration: '12 tháng',
-      vat_rate: 'KCT',
-      solution_summary: 'Bên A cung cấp cho Bên B quyền sử dụng Phân hệ Quản Lý Vùng Trồng FARMOS, một phần thuộc Hệ thống ERP của Bên A. Hệ thống số hóa toàn diện quy trình canh tác, quản lý nhân công và theo dõi chi phí vận hành theo từng vườn, từng hộ và từng vụ mùa.',
-      standard_features: '- Số hóa quy trình canh tác theo từng giai đoạn sinh trưởng\n- Giao và nhận việc qua QR Code tại vườn\n- Nhắc việc tự động theo giai đoạn sinh trưởng\n- Theo dõi chi phí theo ha/vụ/hộ\n- Báo cáo năng suất và so sánh vườn real-time\n- Bản đồ GIS vùng trồng\n- Phân quyền theo vai trò: Admin / Manager / Kỹ thuật viên / Nông hộ',
-      warranty_scope: 'Bảo hành miễn phí đối với lỗi chức năng phần mềm, lỗi dữ liệu, lỗi giao diện và trải nghiệm người dùng, lỗi đồng bộ dữ liệu giữa app mobile và web dashboard, và lỗi QR định danh.'
-    }
-  },
-  {
-    id: 'mr_srv_cerify',
-    listId: 'ml_services',
-    title: 'Phân hệ Quản lý Thông Tin Đơn Hàng (Cerify)',
-    data: {
-      service_name: 'Phân hệ Quản lý Thông Tin Đơn Hàng (Cerify)',
-      service_code: 'CERIFY-OM',
-      unit: 'Gói',
-      setup_fee: '50000000',
-      recurring_fee: '250000000',
-      default_duration: '12 tháng',
-      vat_rate: 'KCT',
-      solution_summary: 'Phân hệ Quản Lý Thông Tin Đơn Hàng là hệ thống nền tảng quản lý chuỗi cung ứng và thông tin tiến độ sản xuất, chất lượng sản phẩm theo đơn hàng bán từ khâu thu mua, đóng gói, kiểm soát chất lượng đến vận chuyển.',
-      standard_features: '- Quản lý đơn bán hàng (Sales Order Management)\n- Quản lý thực hiện đơn hàng (Order Fulfillment)\n- Quản lý vận chuyển và giao nhận (Shipment Management)\n- Quản lý thông tin chất lượng (Quality Control Information)\n- Quản lý hồ sơ sản xuất lô hàng (Production Batch Record)',
-      warranty_scope: 'Bảo hành miễn phí đối với lỗi chức năng phần mềm, lỗi dữ liệu, và lỗi giao diện và trải nghiệm người dùng.'
+      representative: 'Nguyễn Minh Tuấn',
+      company: 'mr_fda_01',
+      position: 'Giám đốc',
+      authorization: ''
     }
   }
 ];

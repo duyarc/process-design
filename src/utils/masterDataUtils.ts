@@ -1,4 +1,4 @@
-import type { MasterFieldDef } from '../types';
+import type { MasterFieldDef, MasterList } from '../types';
 import { formatIsoNumber } from './formUtils';
 
 /**
@@ -153,4 +153,97 @@ export function validateMasterRecord(
     }
   }
   return errors;
+}
+
+function getCoreListPriority(code: string): number {
+  const norm = code.toLowerCase();
+  if (norm === 'partners') return 0;
+  if (norm === 'companies') return 1;
+  return 2;
+}
+
+function comparePeerLists(a: MasterList, b: MasterList): number {
+  const countDiff = (b.recordCount ?? 0) - (a.recordCount ?? 0);
+  if (countDiff !== 0) return countDiff;
+  const coreDiff = getCoreListPriority(a.code) - getCoreListPriority(b.code);
+  if (coreDiff !== 0) return coreDiff;
+  const orderDiff = (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+  if (orderDiff !== 0) return orderDiff;
+  return a.name.localeCompare(b.name);
+}
+
+/**
+ * Sorts MasterLists by active record volume descending (Partners -> Companies tie-breaker),
+ * pinning child relation lists immediately after their parent list and avoiding cycles.
+ */
+export function sortMasterListsSmart(lists: MasterList[]): MasterList[] {
+  if (!Array.isArray(lists) || lists.length <= 1) return Array.isArray(lists) ? [...lists] : [];
+
+  const byCode = new Map<string, MasterList>();
+  for (const l of lists) {
+    byCode.set(l.code.toLowerCase(), l);
+  }
+
+  const parentById = new Map<string, string>();
+  const isAncestor = (candidateAncestorId: string, nodeId: string): boolean => {
+    let cur: string | undefined = nodeId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      if (cur === candidateAncestorId) return true;
+      seen.add(cur);
+      cur = parentById.get(cur);
+    }
+    return false;
+  };
+
+  for (const l of lists) {
+    const relField = (l.fields || []).find(
+      f => f.type === 'relation' && f.targetListCode && byCode.has(f.targetListCode.toLowerCase())
+    );
+    if (!relField?.targetListCode) continue;
+    const parent = byCode.get(relField.targetListCode.toLowerCase());
+    if (!parent || parent.id === l.id) continue;
+    if (!isAncestor(l.id, parent.id)) {
+      parentById.set(l.id, parent.id);
+    }
+  }
+
+  const roots: MasterList[] = [];
+  const childrenByParentId = new Map<string, MasterList[]>();
+  for (const l of lists) {
+    const pid = parentById.get(l.id);
+    if (!pid) {
+      roots.push(l);
+    } else {
+      const bucket = childrenByParentId.get(pid) || [];
+      bucket.push(l);
+      childrenByParentId.set(pid, bucket);
+    }
+  }
+
+  roots.sort(comparePeerLists);
+  for (const children of childrenByParentId.values()) {
+    children.sort(comparePeerLists);
+  }
+
+  const result: MasterList[] = [];
+  const visited = new Set<string>();
+  const appendBranch = (node: MasterList) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    result.push(node);
+    const children = childrenByParentId.get(node.id) || [];
+    for (const child of children) {
+      appendBranch(child);
+    }
+  };
+
+  for (const root of roots) {
+    appendBranch(root);
+  }
+  for (const l of lists) {
+    appendBranch(l);
+  }
+
+  return result;
 }
