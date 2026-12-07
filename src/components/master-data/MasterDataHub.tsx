@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router';
 import { Plus, MoreHorizontal, Edit2, Copy, Trash2, Check, RotateCcw, Database } from 'lucide-react';
 import type { MasterFieldDef, MasterList, MasterRecord, TrashEntityType } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useSettings } from '../../context/SettingsContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
 import { getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart } from '../../utils/masterDataUtils';
@@ -98,6 +99,7 @@ export default function MasterDataHub({
   onTrashChanged
 }: MasterDataHubProps) {
   const { currentUser, hasPermission } = useAuth();
+  const { dateFormat } = useSettings();
   const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = hasPermission('design_contracts');
   const canAccessTrash = canEdit || currentUser?.role_id === 'admin';
@@ -874,7 +876,7 @@ export default function MasterDataHub({
                       }}
                     >
                       {visibleColumns.map((col, cIdx) => {
-                        const formatted = formatMasterFieldValue(col, rec.data?.[col.key], relationTitleMap);
+                        const formatted = formatMasterFieldValue(col, rec.data?.[col.key], relationTitleMap, dateFormat);
                         const isNumeric = col.type === 'number' || col.type === 'currency';
                         return (
                           <td

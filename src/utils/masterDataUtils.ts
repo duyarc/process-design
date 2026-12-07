@@ -1,5 +1,6 @@
 import type { MasterFieldDef, MasterList } from '../types';
 import { formatIsoNumber } from './formUtils';
+import { formatDateBySetting, type SystemDateFormat } from './dateFormatUtils';
 
 /**
  * Converts a label (including Vietnamese diacritics) into a clean snake_case ASCII slug.
@@ -59,7 +60,8 @@ export function getVisibleTableFields(fields: MasterFieldDef[], maxCols = 4): Ma
 export function formatMasterFieldValue(
   field: MasterFieldDef,
   rawValue: string | undefined,
-  relationTitleMap?: Record<string, string>
+  relationTitleMap?: Record<string, string>,
+  dateFormat?: SystemDateFormat
 ): string {
   if (rawValue === undefined || rawValue === null) return '—';
   const trimmed = String(rawValue).trim();
@@ -71,18 +73,7 @@ export function formatMasterFieldValue(
   }
 
   if (field.type === 'date') {
-    const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (isoMatch) {
-      return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
-    }
-    const parsed = new Date(trimmed);
-    if (!isNaN(parsed.getTime())) {
-      const dd = String(parsed.getDate()).padStart(2, '0');
-      const mm = String(parsed.getMonth() + 1).padStart(2, '0');
-      const yyyy = parsed.getFullYear();
-      return `${dd}/${mm}/${yyyy}`;
-    }
-    return trimmed;
+    return formatDateBySetting(trimmed, dateFormat) || trimmed;
   }
 
   if (field.type === 'relation') {

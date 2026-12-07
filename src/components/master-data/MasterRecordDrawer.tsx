@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom';
 import { X } from 'lucide-react';
 import type { MasterFieldDef, MasterList, MasterRecord } from '../../types';
+import DateInput from '../common/DateInput';
 import FormattedNumberInput from '../form/FormattedNumberInput';
 import { validateMasterRecord } from '../../utils/masterDataUtils';
 
@@ -123,11 +124,10 @@ export default function MasterRecordDrawer({
 
     if (field.type === 'date') {
       return (
-        <input
-          type="date"
+        <DateInput
           value={val}
           disabled={readOnly || saving}
-          onChange={(e) => setFieldValue(field.key, e.target.value)}
+          onChange={(iso) => setFieldValue(field.key, iso)}
           style={{ fontSize: '0.84rem', padding: '0.42rem 0.65rem', border: borderStyle }}
         />
       );
