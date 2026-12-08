@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type {
   ReportTemplateISO,
   ReportBlockConfig,
@@ -34,16 +34,21 @@ import {
 import { formatFormVersion } from '../types';
 import { useSettings } from '../context/SettingsContext';
 import { formatDateBySetting } from '../utils/dateFormatUtils';
-import DateInput from './common/DateInput';
 import { SmartNumberInput } from './common/SmartNumberInput';
+import AutoSaveButton from './common/AutoSaveButton';
 import ConfirmModal from './common/ConfirmModal';
+import FormVersionsPopover from './form/FormVersionsPopover';
+import FormPublishModal from './form/FormPublishModal';
 import PrintReport from './print/PrintReport';
 import PrintScoring from './print/PrintScoring';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { useAutoSave } from '../hooks/useAutoSave';
 import { useUnsavedNavigationGuard } from '../hooks/useUnsavedNavigationGuard';
 import {
+  ArrowLeft,
   FileText,
-  Grid,
+  LayoutGrid,
   Table as TableIcon,
   PenTool,
   AlignLeft,
@@ -51,17 +56,15 @@ import {
   ArrowUp,
   ArrowDown,
   Printer,
+  Download,
   Check,
   X,
   RotateCcw,
   Clock,
   Search,
-  Sparkles,
   Plus,
-  GitBranch,
   ChevronDown,
   ChevronRight,
-  Layers,
   Hash,
   Calendar,
   CircleDot,
@@ -70,11 +73,14 @@ import {
   Camera,
   Copy,
   Pencil,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
+  PanelRight,
+  MoreHorizontal,
   ChevronsUpDown,
   ChevronsDownUp,
-  GripVertical
+  GripVertical,
+  Radar,
+  BarChart2
 } from 'lucide-react';
 
 interface ToggleSwitchProps {
@@ -664,7 +670,7 @@ function InCanvasTitleHeader({
 interface ReportBuilderProps {
   initialReportId?: string;
   initialFormId?: string;
-  onSave?: (template: ReportTemplateISO) => void;
+  onSave?: (template: ReportTemplateISO, opts?: { silent?: boolean }) => void;
   onClose: () => void;
 }
 
@@ -675,6 +681,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   onClose
 }) => {
   const { currentUser } = useAuth();
+  const { showToast } = useToast();
   const { dateFormat } = useSettings();
   const [template, setTemplate] = useState<ReportTemplateISO>({
     reportId: initialReportId || (initialFormId ? `RP-${initialFormId}` : 'RP-NEW'),
@@ -692,9 +699,21 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [activeCanvasTab, setActiveCanvasTab] = useState<'form' | 'report'>('report');
   const [copiedFieldId, setCopiedFieldId] = useState<boolean>(false);
-  const [rightTab, setRightTab] = useState<'properties' | 'versions'>('properties');
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024
+  );
+  const [fieldsPanelOpen, setFieldsPanelOpen] = useState<boolean>(false);
+  const [versionsPopoverOpen, setVersionsPopoverOpen] = useState<boolean>(false);
+  const [versionsAnchorRect, setVersionsAnchorRect] = useState<DOMRect | null>(null);
+  const versionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [publishModalOpen, setPublishModalOpen] = useState<boolean>(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState<boolean>(false);
+  const [moreAnchorRect, setMoreAnchorRect] = useState<DOMRect | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
   const [availableForms, setAvailableForms] = useState<FormTemplateISO[]>([]);
   const [selectedForm, setSelectedForm] = useState<FormTemplateISO | null>(null);
+  const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
   const [sampleSubmissions, setSampleSubmissions] = useState<Submission[]>([]);
   const [sampleSubmission, setSampleSubmission] = useState<Submission | null>(null);
   const [computedData, setComputedData] = useState<ReportDataModel | null>(null);
@@ -702,13 +721,10 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [searchFieldQuery, setSearchFieldQuery] = useState<string>('');
-  const [isChartsTrayOpen, setIsChartsTrayOpen] = useState<boolean>(false);
   const [activeChartSelection, setActiveChartSelection] = useState<{
     blockId: string;
     chartId: string;
   } | null>(null);
-  const [isFieldsTrayOpen, setIsFieldsTrayOpen] = useState<boolean>(false);
-  const [isLeftSidebarCollapsed, setIsLeftSidebarCollapsed] = useState<boolean>(true);
   const [isDraggingField, setIsDraggingField] = useState<boolean>(false);
   const [dragOverBlockId, setDragOverBlockId] = useState<string | null>(null);
   const [reorderDrag, setReorderDrag] = useState<{
@@ -745,11 +761,64 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const [draftBlocksSnapshot, setDraftBlocksSnapshot] = useState<ReportBlockConfig[] | null>(null);
   const [initialBlocks, setInitialBlocks] = useState<ReportBlockConfig[]>([]);
 
-  // Compute live snapshot & isSaved state
-  const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string>(() => getReportSnapshot(template));
-  const currentSnapshot = getReportSnapshot(template);
-  const isSaved = lastSavedSnapshot !== '' && lastSavedSnapshot === currentSnapshot;
-  const navGuard = useUnsavedNavigationGuard(!loading && !isSaved);
+  // Compute live snapshot & unified auto-save state
+  const templateRef = useRef<ReportTemplateISO>(template);
+  templateRef.current = template;
+
+  const currentSnapshot = useMemo(() => getReportSnapshot(template), [template]);
+  const isReportDraftEditable = !loading && template.status === 'DRAFT' && !viewingRevisionVersion;
+
+  const autoSave = useAutoSave<ReportTemplateISO>({
+    enabled: isReportDraftEditable,
+    debounceMs: 1200,
+    snapshot: currentSnapshot,
+    canAutoSave: () => Boolean(templateRef.current.reportId.trim() && templateRef.current.linkedFormId),
+    onSave: async ({ silent }) => {
+      if (!silent) setSaving(true);
+      try {
+        const res = await fetch('/api/reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(templateRef.current)
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || 'Failed to save draft');
+        }
+        const saved: ReportTemplateISO = await res.json();
+        onSave?.(saved, { silent });
+        return saved;
+      } finally {
+        if (!silent) setSaving(false);
+      }
+    },
+    onError: (err, { silent }) => {
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : 'Failed to save draft.', 'error');
+      }
+    }
+  });
+  const navGuard = useUnsavedNavigationGuard(autoSave.shouldBlockNavigation);
+
+  useEffect(() => {
+    if (activeBlockId || selectedFieldId || activeChartSelection) {
+      setInspectorOpen(true);
+    }
+  }, [activeBlockId, selectedFieldId, activeChartSelection]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const closeMenu = () => setMoreMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   const [showPrintPreview, setShowPrintPreview] = useState<boolean>(false);
   const [confirmModal, setConfirmModal] = useState<{
@@ -764,27 +833,35 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
     onConfirm: () => {}
   });
 
-  const handleDiscardChangesAndClose = () => {
-    if (!isSaved) {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Thoát không lưu?',
-        message: 'Bạn có các thay đổi chưa được lưu trong báo cáo. Bạn có chắc muốn thoát mà không lưu?',
-        onConfirm: () => {
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          onClose();
-        }
-      });
-    } else {
+  const handleRequestClose = async () => {
+    const ok = await autoSave.flushBeforeAction({ silent: true });
+    if (ok || !isReportDraftEditable) {
       onClose();
+      return;
     }
+    setConfirmModal({
+      isOpen: true,
+      title: 'Thoát không lưu?',
+      message: 'Bạn có các thay đổi chưa được lưu trong báo cáo. Bạn có chắc muốn thoát mà không lưu?',
+      onConfirm: () => {
+        setConfirmModal(prev => ({ ...prev, isOpen: false }));
+        onClose();
+      }
+    });
   };
 
   useEffect(() => {
     const init = async () => {
       try {
         setLoading(true);
-        const formsRes = await fetch('/api/forms');
+        const [formsRes, trashIdsRes] = await Promise.all([
+          fetch('/api/forms'),
+          fetch('/api/trash/ids').catch(() => null)
+        ]);
+        if (trashIdsRes && trashIdsRes.ok) {
+          const trashData = await trashIdsRes.json();
+          setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
+        }
         if (formsRes.ok) {
           const formsData = await formsRes.json();
           const sortedForms = [...formsData].sort((a: any, b: any) => {
@@ -843,12 +920,15 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
             return [...(updatedTitle ? [updatedTitle] : []), ...syncedInfoGrids, ...otherBlocks];
           };
 
-          const targetFormId = initialFormId || template.linkedFormId || (formList[0]?.formId || '');
+          const targetFormId = initialFormId || template.linkedFormId || (initialReportId ? '' : (formList[0]?.formId || ''));
           let activeMatchedForm: FormTemplateISO | null = null;
+          let baselineTemplate: ReportTemplateISO = templateRef.current;
+          let loadedExistingReport = false;
           if (targetFormId) {
-            activeMatchedForm = formList.find(f => f.formId === targetFormId) || formList[0] || null;
+            activeMatchedForm = formList.find(f => f.formId === targetFormId) || null;
             setSelectedForm(activeMatchedForm);
-            setTemplate(prev => ({
+            const prev = templateRef.current;
+            const syncedInitial: ReportTemplateISO = {
               ...prev,
               reportTitle: (!prev.reportTitle || prev.reportTitle === 'BÁO CÁO ĐÁNH GIÁ CHẤT LƯỢNG') && activeMatchedForm
                 ? (activeMatchedForm.layoutBlocks?.find(b => b.type === 'TITLE')?.title || activeMatchedForm.formTitle || prev.reportTitle)
@@ -856,7 +936,9 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
               linkedFormId: targetFormId,
               reportId: prev.reportId === 'RP-NEW' ? `RP-${targetFormId}` : prev.reportId,
               layoutBlocks: syncHeaderAndInfoGridBlocksFromForm(prev.layoutBlocks, activeMatchedForm)
-            }));
+            };
+            baselineTemplate = syncedInitial;
+            setTemplate(syncedInitial);
             fetchSubmissionsForForm(targetFormId);
           }
 
@@ -864,13 +946,15 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
             const repRes = await fetch(`/api/reports/${initialReportId}`);
             if (repRes.ok) {
               const repData = await repRes.json();
-              const linkedFormObj = formList.find(f => f.formId === (repData.linkedFormId || targetFormId)) || activeMatchedForm;
+              const linkedFormObj = formList.find(f => f.formId === (repData.linkedFormId || targetFormId)) || null;
+              setSelectedForm(linkedFormObj);
               const syncedBlocks = syncHeaderAndInfoGridBlocksFromForm(repData.layoutBlocks || [], linkedFormObj);
               const syncedTitle = syncedBlocks.find(b => b.type === 'TITLE')?.title || repData.reportTitle;
               const syncedRepData = { ...repData, reportTitle: syncedTitle, layoutBlocks: syncedBlocks };
+              baselineTemplate = syncedRepData;
+              loadedExistingReport = true;
               setTemplate(syncedRepData);
               setInitialBlocks(syncedBlocks);
-              setLastSavedSnapshot(getReportSnapshot(syncedRepData));
               if (repData.effectiveDate) setEffectiveDate(repData.effectiveDate);
               if (repData.linkedFormId) {
                 fetchSubmissionsForForm(repData.linkedFormId);
@@ -885,13 +969,18 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
               const syncedBlocks = syncHeaderAndInfoGridBlocksFromForm(repData.layoutBlocks || [], linkedFormObj);
               const syncedTitle = syncedBlocks.find(b => b.type === 'TITLE')?.title || repData.reportTitle;
               const syncedRepData = { ...repData, reportTitle: syncedTitle, layoutBlocks: syncedBlocks };
+              baselineTemplate = syncedRepData;
+              loadedExistingReport = true;
               setTemplate(syncedRepData);
               setInitialBlocks(syncedBlocks);
-              setLastSavedSnapshot(getReportSnapshot(syncedRepData));
               if (repData.effectiveDate) setEffectiveDate(repData.effectiveDate);
             }
             // If 404 (no saved report yet for this form) → keep the fresh template initialized above
           }
+          autoSave.resetSaved({
+            baseline: getReportSnapshot(baselineTemplate),
+            nextState: loadedExistingReport ? 'saved' : 'idle'
+          });
         }
       } catch (err) {
         console.error('Failed to initialize ReportBuilder:', err);
@@ -1162,29 +1251,6 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   };
   const prevTitleFallback = (t?: string) => (t && t !== 'BÁO CÁO ĐÁNH GIÁ') ? t : 'BÁO CÁO ĐÁNH GIÁ';
 
-  const handleSaveDraft = async () => {
-    try {
-      setSaving(true);
-      const res = await fetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(template)
-      });
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || 'Failed to save draft');
-      }
-      const saved = await res.json();
-      setTemplate(saved);
-      setLastSavedSnapshot(getReportSnapshot(saved));
-      if (onSave) onSave(saved);
-    } catch (err: any) {
-      alert(err.message || 'Lỗi khi lưu bản nháp.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const verParts = (template.version || 'v1.0').replace('v', '').split('.');
   const major = parseInt(verParts[0], 10) || 1;
   const minor = parseInt(verParts[1], 10) || 0;
@@ -1201,6 +1267,19 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
       ...prev,
       version: `v${major}.${newMinor}`
     }));
+  };
+
+  const handleUpdateReportTitle = (nextVal: string) => {
+    setTemplate(prev => {
+      const hasTitleBlock = prev.layoutBlocks.some(b => b.type === 'TITLE');
+      return {
+        ...prev,
+        reportTitle: nextVal,
+        layoutBlocks: hasTitleBlock
+          ? prev.layoutBlocks.map(b => b.type === 'TITLE' ? { ...b, title: nextVal } : b)
+          : prev.layoutBlocks
+      };
+    });
   };
 
   const handleCreateNewVersion = () => {
@@ -1238,7 +1317,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
             };
             setTemplate(restoredTemplate);
             setInitialBlocks(latestActive.layoutBlocks);
-            setLastSavedSnapshot(getReportSnapshot(restoredTemplate));
+            autoSave.resetSaved({ baseline: getReportSnapshot(restoredTemplate), nextState: 'saved' });
             setChangeSummary('');
           }
         } catch (err) {
@@ -1249,6 +1328,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   };
 
   const handlePublish = async () => {
+    await autoSave.flushBeforeAction({ silent: true });
     let activeSummary = changeSummary.trim();
     if (!activeSummary) {
       activeSummary = generateReportChangeSummary(initialBlocks, template.layoutBlocks, template.revisionHistory);
@@ -1256,7 +1336,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
     }
 
     if (!template.reportTitle.trim()) {
-      alert('Vui lòng nhập Tiêu đề báo cáo trước khi xuất bản.');
+      showToast('Please enter a report title before publishing.', 'warning');
       return;
     }
 
@@ -1304,11 +1384,13 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
       const published = await res.json();
       setTemplate(published);
       setInitialBlocks(published.layoutBlocks || []);
-      setLastSavedSnapshot(getReportSnapshot(published));
+      autoSave.resetSaved({ baseline: getReportSnapshot(published), nextState: 'saved' });
       setChangeSummary('');
-      if (onSave) onSave(published);
+      setPublishModalOpen(false);
+      showToast(`Published ${cleanNewVer}`, 'success');
+      if (onSave) onSave(published, { silent: false });
     } catch (err: any) {
-      alert(err.message || 'Lỗi khi xuất bản báo cáo.');
+      showToast(err.message || 'Failed to publish report.', 'error');
     } finally {
       setSaving(false);
     }
@@ -1316,7 +1398,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
 
   const handleRestoreRevision = (entry: ReportRevisionEntry) => {
     if (!entry.layoutBlocks || entry.layoutBlocks.length === 0) {
-      alert(`Bản ghi phiên bản (${entry.version}) không có dữ liệu bố cục.`);
+      showToast(`Version (${entry.version}) has no saved layout data.`, 'warning');
       return;
     }
 
@@ -1684,7 +1766,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const handleSelectH1Section = (h1Title: string) => {
     setSelectedFieldId(null);
     setActiveChartSelection(null);
-    setRightTab('properties');
+    setInspectorOpen(true);
 
     const cleanTitle = h1Title.trim().toLowerCase();
     const existingH1Block = template.layoutBlocks.find(b =>
@@ -1722,7 +1804,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const handleSelectH2Subgroup = (h2Title: string) => {
     setSelectedFieldId(null);
     setActiveChartSelection(null);
-    setRightTab('properties');
+    setInspectorOpen(true);
 
     const cleanTitle = h2Title.trim().toLowerCase();
     const existingH2Block = template.layoutBlocks.find(b =>
@@ -1755,7 +1837,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   const handleSelectElementGroup = (elementTitle: string, fieldIds: string[]) => {
     setSelectedFieldId(null);
     setActiveChartSelection(null);
-    setRightTab('properties');
+    setInspectorOpen(true);
 
     const cleanTitle = elementTitle.trim().toLowerCase();
     const existingTableBlock = template.layoutBlocks.find(b =>
@@ -1988,7 +2070,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
       setActiveBlockId(resolvedBlockId);
       setSelectedFieldId(null);
       setActiveChartSelection({ blockId: resolvedBlockId, chartId: newChart.id });
-      setRightTab('properties');
+      setInspectorOpen(true);
     } else {
       const newGridId = `rep_block_grid_${Date.now()}`;
       const newGridBlock: ReportBlockConfig = {
@@ -2014,7 +2096,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
       setActiveBlockId(newGridId);
       setSelectedFieldId(null);
       setActiveChartSelection({ blockId: newGridId, chartId: newChart.id });
-      setRightTab('properties');
+      setInspectorOpen(true);
     }
   };
 
@@ -2166,14 +2248,14 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
     if (existingDirect) {
       setActiveBlockId(existingDirect.id);
       setSelectedFieldId(null);
-      setRightTab('properties');
+      setInspectorOpen(true);
       return;
     }
     const formBlock = selectedForm?.layoutBlocks?.find(b => b.id === formBlockId);
     if (!formBlock) {
       setActiveBlockId(formBlockId);
       setSelectedFieldId(null);
-      setRightTab('properties');
+      setInspectorOpen(true);
       return;
     }
     if (formBlock.type === 'TITLE') {
@@ -2184,7 +2266,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
         setActiveBlockId(null);
       }
       setSelectedFieldId(null);
-      setRightTab('properties');
+      setInspectorOpen(true);
       return;
     }
     if (formBlock.type === 'SECTION_LABEL') {
@@ -2211,7 +2293,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
         setActiveBlockId(null);
       }
       setSelectedFieldId(null);
-      setRightTab('properties');
+      setInspectorOpen(true);
       return;
     }
     if (formBlock.type === 'TABLE') {
@@ -2229,12 +2311,12 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
     if (matchedByTypeAndTitle) {
       setActiveBlockId(matchedByTypeAndTitle.id);
       setSelectedFieldId(null);
-      setRightTab('properties');
+      setInspectorOpen(true);
       return;
     }
     setActiveBlockId(formBlockId);
     setSelectedFieldId(null);
-    setRightTab('properties');
+    setInspectorOpen(true);
   };
 
   const selectedField = selectedFieldId ? allFormFields.find(f => f.id === selectedFieldId) : null;
@@ -2250,13 +2332,13 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 900, background: '#f8fafc', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       
-      {/* ── Warning banner when viewing old revision in read-only mode ── */}
+      {/* Historical Revision Preview Bar */}
       {viewingRevisionVersion && (
         <div style={{
           background: '#fffbeb',
           borderBottom: '1px solid #fde68a',
-          padding: '0.5rem 1.25rem',
-          fontSize: '0.82rem',
+          padding: '0.45rem 1.25rem',
+          fontSize: '0.8rem',
           color: '#b45309',
           display: 'flex',
           justifyContent: 'space-between',
@@ -2265,98 +2347,307 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
           flexShrink: 0
         }}>
           <span>
-            ⚠️ Bạn đang xem phiên bản cũ <strong>{viewingRevisionVersion}</strong> (Chế độ chỉ đọc - Read-only).
+            Viewing historical version <strong>{viewingRevisionVersion}</strong> (read-only)
           </span>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
             <button
               type="button"
               onClick={handleCommitRestore}
               style={{
-                background: '#059669',
+                background: 'var(--primary)',
                 border: 'none',
                 color: '#ffffff',
-                padding: '0.2rem 0.6rem',
-                borderRadius: '4px',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
                 fontSize: '0.75rem',
                 fontWeight: 600,
                 cursor: 'pointer'
               }}
             >
-              Khôi phục thành bản nháp hiện tại
+              Restore
             </button>
             <button
               type="button"
               onClick={handleReturnToDraft}
               style={{
-                background: '#b45309',
-                border: 'none',
-                color: '#ffffff',
-                padding: '0.2rem 0.6rem',
-                borderRadius: '4px',
+                background: '#ffffff',
+                border: '1px solid var(--neutral-border)',
+                color: 'var(--text-primary)',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
                 fontSize: '0.75rem',
-                fontWeight: 600,
+                fontWeight: 500,
                 cursor: 'pointer'
               }}
             >
-              Quay lại bản nháp hiện tại
+              Return
+            </button>
+            <button
+              type="button"
+              onClick={() => viewingRevisionVersion && handleDeleteRevisionEntry(viewingRevisionVersion)}
+              style={{
+                background: 'transparent',
+                border: '1px solid #fca5a5',
+                color: 'var(--danger)',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
+                fontSize: '0.75rem',
+                fontWeight: 500,
+                cursor: 'pointer'
+              }}
+            >
+              Delete
             </button>
           </div>
         </div>
       )}
 
-      {/* ── Top Action Bar ── */}
-      <div style={{
-        height: '56px',
-        background: '#ffffff',
-        borderBottom: '1px solid var(--neutral-border)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '0 1.25rem',
-        zIndex: 10,
-        boxSizing: 'border-box',
-        flexShrink: 0
-      }}>
-        {/* 1. LEFT: Identity, Status & Canvas Mode Switcher [Form | Report] */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-            <FileText size={18} style={{ color: 'var(--primary)' }} />
-            <h2 style={{ fontSize: '0.95rem', fontWeight: 700, margin: 0, whiteSpace: 'nowrap' }}>Report Builder</h2>
-            {template.status !== 'DRAFT' && (
-              <span className={`badge ${template.status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem' }}>
-                {template.status}
-              </span>
+      {/* 52px Studio Header (unified with FormBuilder, ContractBuilder & ProcessEditor) */}
+      <header
+        style={{
+          height: '52px',
+          minHeight: '52px',
+          background: '#ffffff',
+          borderBottom: '1px solid var(--neutral-border)',
+          padding: '0 1rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexShrink: 0
+        }}
+      >
+        {/* Left: Back + AutoSave | Linked Form / Inline Report ID + Inline Title + Version Popover + Save State */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="header-icon-btn"
+              title="Back"
+              aria-label="Back"
+              onClick={() => { void handleRequestClose(); }}
+            >
+              <ArrowLeft size={17} />
+            </button>
+            {isReportDraftEditable && (
+              <AutoSaveButton
+                saveState={autoSave.saveState}
+                isDirty={autoSave.isDirty}
+                errorMessage={autoSave.lastError}
+                disabled={saving}
+                onSave={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+              />
             )}
           </div>
 
-          <div style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            background: '#f0fdfa',
-            padding: '2px',
-            borderRadius: '6px',
-            border: '1px solid #99f6e4'
-          }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem', flexShrink: 0 }}>
+            {template.linkedFormId && (
+              <>
+                <button
+                  type="button"
+                  title={selectedForm?.formTitle ? `${template.linkedFormId} — ${selectedForm.formTitle}` : template.linkedFormId}
+                  aria-label={`Open source form ${template.linkedFormId}`}
+                  onClick={() => {
+                    setActiveCanvasTab('form');
+                    setActiveBlockId(null);
+                    setSelectedFieldId(null);
+                    setActiveChartSelection(null);
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    borderRadius: '5px',
+                    padding: '0.15rem 0.35rem',
+                    margin: 0,
+                    fontFamily: 'monospace',
+                    fontSize: '0.76rem',
+                    fontWeight: 500,
+                    color: 'var(--text-muted)',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = 'var(--neutral-bg)';
+                    e.currentTarget.style.color = 'var(--text-primary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-muted)';
+                  }}
+                >
+                  {template.linkedFormId}
+                </button>
+                <span aria-hidden="true" style={{ color: 'var(--text-muted)', opacity: 0.45, fontSize: '0.82rem', userSelect: 'none' }}>/</span>
+              </>
+            )}
+
+            <div style={{ display: 'inline-grid', alignItems: 'center', position: 'relative' }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  gridArea: '1 / 1',
+                  visibility: 'hidden',
+                  whiteSpace: 'pre',
+                  pointerEvents: 'none',
+                  boxSizing: 'border-box',
+                  lineHeight: 1.3,
+                  fontFamily: 'monospace',
+                  fontSize: '0.78rem',
+                  fontWeight: 500,
+                  padding: '0.2rem 0.35rem',
+                  border: '1px solid transparent',
+                  minWidth: '48px',
+                  maxWidth: '170px',
+                  overflow: 'hidden'
+                }}
+              >
+                {template.reportId || 'RP-ID'}
+              </span>
+              <input
+                type="text"
+                size={1}
+                className="process-calm-input"
+                aria-label="Report ID"
+                placeholder="RP-ID"
+                disabled={isLocked}
+                value={template.reportId}
+                onChange={(e) => setTemplate(prev => ({ ...prev, reportId: e.target.value.toUpperCase() }))}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  boxSizing: 'border-box',
+                  lineHeight: 1.3,
+                  fontFamily: 'monospace',
+                  fontSize: '0.78rem',
+                  fontWeight: 500,
+                  color: 'var(--text-muted)',
+                  padding: '0.2rem 0.35rem',
+                  margin: 0,
+                  width: '100%',
+                  height: '100%',
+                  minWidth: 0
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'inline-grid', alignItems: 'center', position: 'relative', flex: '0 1 auto', minWidth: 0, marginLeft: '0.2rem' }}>
+            <span
+              aria-hidden="true"
+              style={{
+                gridArea: '1 / 1',
+                visibility: 'hidden',
+                whiteSpace: 'pre',
+                pointerEvents: 'none',
+                boxSizing: 'border-box',
+                lineHeight: 1.3,
+                fontSize: '0.94rem',
+                fontWeight: 600,
+                padding: '0.2rem 0.4rem',
+                border: '1px solid transparent',
+                minWidth: '64px',
+                maxWidth: '360px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis'
+              }}
+            >
+              {template.reportTitle || 'Untitled Report'}
+            </span>
+            <input
+              type="text"
+              size={1}
+              className="process-calm-input"
+              aria-label="Report title"
+              placeholder="Untitled Report"
+              disabled={isLocked}
+              value={template.reportTitle}
+              onChange={(e) => handleUpdateReportTitle(e.target.value)}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                boxSizing: 'border-box',
+                lineHeight: 1.3,
+                fontSize: '0.94rem',
+                fontWeight: 600,
+                color: 'var(--text-primary)',
+                padding: '0.2rem 0.4rem',
+                margin: 0,
+                width: '100%',
+                height: '100%',
+                minWidth: 0
+              }}
+            />
+          </div>
+
+          <button
+            ref={versionsBtnRef}
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => {
+              if (!versionsPopoverOpen && versionsBtnRef.current) {
+                setVersionsAnchorRect(versionsBtnRef.current.getBoundingClientRect());
+              }
+              setVersionsPopoverOpen(v => !v);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              padding: '0.25rem 0.45rem',
+              fontSize: '0.78rem',
+              fontFamily: 'monospace',
+              fontWeight: 500,
+              color: 'var(--text-secondary)',
+              flexShrink: 0
+            }}
+            title="Versions"
+          >
+            <span>v{major}.{minor}</span>
+            <ChevronDown size={12} />
+          </button>
+
+          {isReportDraftEditable && (
+            autoSave.saveState === 'saving' ? (
+              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                Saving...
+              </span>
+            ) : autoSave.saveState === 'error' ? (
+              <button
+                type="button"
+                onClick={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--danger)',
+                  fontSize: '0.73rem',
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  padding: '0.15rem 0.35rem',
+                  margin: 0,
+                  borderRadius: '4px',
+                  flexShrink: 0
+                }}
+              >
+                Save failed · Retry
+              </button>
+            ) : null
+          )}
+        </div>
+
+        {/* Right: [Form | Report] Mode Switcher + 32px Lifecycle Stepper Tray + Fixed 32x32 Icon Cluster */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexShrink: 0 }}>
+          <div className="process-segmented-tray" style={{ height: '32px', boxSizing: 'border-box' }}>
             <button
               type="button"
               onClick={() => {
                 setActiveCanvasTab('form');
                 setActiveBlockId(null);
                 setSelectedFieldId(null);
+                setActiveChartSelection(null);
               }}
-              style={{
-                padding: '2px 10px',
-                fontSize: '0.75rem',
-                fontWeight: activeCanvasTab === 'form' ? 700 : 500,
-                color: activeCanvasTab === 'form' ? 'var(--primary)' : '#64748b',
-                background: activeCanvasTab === 'form' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: activeCanvasTab === 'form' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Xem biểu mẫu gốc và chọn trực tiếp câu hỏi/bảng trên Canvas"
+              className={`process-segmented-btn ${activeCanvasTab === 'form' ? 'process-segmented-btn--active' : ''}`}
+              title="Source form scoring view"
             >
               Form
             </button>
@@ -2366,492 +2657,360 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                 setActiveCanvasTab('report');
                 setActiveBlockId(null);
                 setSelectedFieldId(null);
+                setActiveChartSelection(null);
               }}
-              style={{
-                padding: '2px 10px',
-                fontSize: '0.75rem',
-                fontWeight: activeCanvasTab === 'report' ? 700 : 500,
-                color: activeCanvasTab === 'report' ? 'var(--primary)' : '#64748b',
-                background: activeCanvasTab === 'report' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: activeCanvasTab === 'report' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Thiết kế bố cục và bảng điểm Báo cáo"
+              className={`process-segmented-btn ${activeCanvasTab === 'report' ? 'process-segmented-btn--active' : ''}`}
+              title="Report layout designer"
             >
               Report
             </button>
           </div>
-        </div>
 
-        {/* 2. CENTER: Section Adders Toolbar */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', background: '#f8fafc', padding: '2px', borderRadius: '6px', border: '1px solid #cbd5e1', gap: '2px', flexShrink: 0 }}>
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('TITLE')}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title="Thêm Tiêu đề báo cáo"
-          >
-            <FileText size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Title</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('INFO_GRID')}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title="Thêm Lưới thông tin"
-          >
-            <Grid size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Info Grid</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('TABLE')}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title="Thêm Bảng đánh giá tiêu chuẩn"
-          >
-            <TableIcon size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Table</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('SIGN')}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title="Thêm Khối chữ ký"
-          >
-            <PenTool size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Sign</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('SECTION_LABEL')}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
-            title="Thêm Nhãn phân cách"
-          >
-            <AlignLeft size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Label</span>
-          </button>
-        </div>
-
-        {/* 3. RIGHT: Page Setup, PDF Export, Print, Save, Close */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
-          {/* Page Size Segmented Switcher */}
-          <div style={{ 
-            display: 'inline-flex', 
-            alignItems: 'center', 
-            background: '#f1f5f9', 
-            padding: '2px', 
-            borderRadius: '6px', 
-            border: '1px solid #cbd5e1'
-          }}>
-            <button
-              type="button"
-              onClick={() => setTemplate(prev => ({ ...prev, pageSize: 'A4' }))}
-              style={{
-                padding: '2px 8px',
-                fontSize: '0.75rem',
-                fontWeight: (template.pageSize || 'A4') === 'A4' ? 600 : 400,
-                color: (template.pageSize || 'A4') === 'A4' ? '#0f172a' : '#64748b',
-                background: (template.pageSize || 'A4') === 'A4' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: (template.pageSize || 'A4') === 'A4' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Khổ in A4 Dọc tiêu chuẩn (210mm x 297mm)"
-            >
-              A4 Dọc
-            </button>
-            <button
-              type="button"
-              onClick={() => setTemplate(prev => ({ ...prev, pageSize: 'A5_LANDSCAPE' }))}
-              style={{
-                padding: '2px 8px',
-                fontSize: '0.75rem',
-                fontWeight: template.pageSize === 'A5_LANDSCAPE' ? 600 : 400,
-                color: template.pageSize === 'A5_LANDSCAPE' ? '#0f172a' : '#64748b',
-                background: template.pageSize === 'A5_LANDSCAPE' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: template.pageSize === 'A5_LANDSCAPE' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Khổ in A5 Ngang (210mm x 148mm)"
-            >
-              A5 Ngang
-            </button>
-          </div>
-
-          <div style={{ borderLeft: '1px solid var(--neutral-border)', height: '16px', margin: '0 0.1rem' }} />
-
-          {/* Export PDF & Print */}
-          <button 
-            type="button"
-            onClick={() => {
-              setAutoExportPdf(true);
-              setShowPrintPreview(true);
-            }}
-            style={{
-              background: 'none',
-              border: '1px solid #cbd5e1',
-              color: '#334155',
-              padding: '3px 10px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              transition: 'all 0.2s'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
-            title="Xuất báo cáo dạng file PDF vector"
-          >
-            <FileText size={13} />
-            <span>PDF</span>
-          </button>
-
-          <button 
-            type="button"
-            onClick={() => {
-              setAutoExportPdf(false);
-              setShowPrintPreview(true);
-            }}
-            style={{
-              background: 'none',
-              border: '1px solid #cbd5e1',
-              color: '#334155',
-              padding: '3px 10px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              transition: 'all 0.2s'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
-            title="In thử hoặc xem trước báo cáo"
-          >
-            <Printer size={13} />
-            <span>Print</span>
-          </button>
-
-          <div style={{ borderLeft: '1px solid var(--neutral-border)', height: '16px', margin: '0 0.1rem' }} />
-
-          {/* Save & Close Buttons */}
-          <button 
-            type="button"
-            disabled={isSaved || saving}
-            onClick={handleSaveDraft} 
-            style={{
-              background: isSaved ? '#f1f5f9' : '#0f172a',
-              border: isSaved ? '1px solid #cbd5e1' : '1px solid #0f172a',
-              color: isSaved ? '#94a3b8' : '#ffffff',
-              padding: '3px 12px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: 600,
-              cursor: isSaved ? 'default' : 'pointer',
-              transition: 'all 0.2s',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px'
-            }}
-            onMouseEnter={(e) => { if (!isSaved) e.currentTarget.style.background = '#1e293b'; }}
-            onMouseLeave={(e) => { if (!isSaved) e.currentTarget.style.background = '#0f172a'; }}
-            title={isSaved ? 'Đã lưu trạng thái mới nhất' : 'Lưu lại thay đổi'}
-          >
-            {isSaved ? (
+          <div className="lifecycle-stepper-tray" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+            {template.status === 'DRAFT' ? (
               <>
-                <Check size={13} strokeWidth={2.5} style={{ color: '#94a3b8' }} />
-                <span>Saved</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.26rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--primary)', display: 'inline-block' }} />
+                  <span>Draft</span>
+                </span>
+                <ChevronRight size={12} style={{ color: 'var(--text-muted)', opacity: 0.55 }} />
+                <button
+                  type="button"
+                  disabled={saving || Boolean(viewingRevisionVersion)}
+                  onClick={() => {
+                    if (!changeSummary.trim()) {
+                      const suggested = generateReportChangeSummary(initialBlocks, template.layoutBlocks, template.revisionHistory);
+                      if (suggested) setChangeSummary(suggested);
+                    }
+                    setPublishModalOpen(true);
+                  }}
+                  style={{
+                    height: '26px',
+                    padding: '0 0.7rem',
+                    margin: 0,
+                    fontSize: '0.77rem',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'var(--primary)',
+                    color: '#ffffff',
+                    cursor: saving || viewingRevisionVersion ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Publish
+                </button>
               </>
             ) : (
-              <span>{saving ? 'Saving...' : 'Save'}</span>
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.24rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <Check size={12} strokeWidth={2.5} style={{ color: 'var(--primary)' }} />
+                  <span>{template.status === 'ACTIVE' ? 'Active' : 'Archived'}</span>
+                </span>
+                <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.1rem' }} />
+                <button
+                  type="button"
+                  onClick={handleCreateNewVersion}
+                  style={{
+                    height: '24px',
+                    padding: '0 0.5rem',
+                    margin: 0,
+                    border: 'none',
+                    borderRadius: '5px',
+                    background: 'transparent',
+                    color: 'var(--primary)',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  New Draft
+                </button>
+              </>
             )}
+          </div>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            <button
+              type="button"
+              className="header-icon-btn"
+              title="Print"
+              aria-label="Print"
+              onClick={() => {
+                setAutoExportPdf(false);
+                setShowPrintPreview(true);
+              }}
+            >
+              <Printer size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="header-icon-btn"
+              title="Download PDF"
+              aria-label="Download PDF"
+              onClick={() => {
+                setAutoExportPdf(true);
+                setShowPrintPreview(true);
+              }}
+            >
+              <Download size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`header-icon-btn ${fieldsPanelOpen ? 'header-icon-btn--active' : ''}`}
+              title={fieldsPanelOpen ? 'Hide Fields' : `Fields (${allFormFields.length})`}
+              aria-label="Toggle Fields Panel"
+              aria-pressed={fieldsPanelOpen}
+              onClick={() => setFieldsPanelOpen(v => !v)}
+            >
+              <PanelLeft size={16} />
+            </button>
+
+            <button
+              type="button"
+              className={`header-icon-btn ${inspectorOpen ? 'header-icon-btn--active' : ''}`}
+              title={inspectorOpen ? 'Hide Inspector' : 'Inspector'}
+              aria-label="Toggle Inspector"
+              aria-pressed={inspectorOpen}
+              onClick={() => setInspectorOpen(v => !v)}
+            >
+              <PanelRight size={16} />
+            </button>
+
+            {isReportDraftEditable && (
+              <button
+                ref={moreBtnRef}
+                type="button"
+                className="header-icon-btn"
+                title="More"
+                aria-label="More"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!moreMenuOpen && moreBtnRef.current) {
+                    setMoreAnchorRect(moreBtnRef.current.getBoundingClientRect());
+                  }
+                  setMoreMenuOpen(v => !v);
+                }}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {Boolean(template.linkedFormId && !availableForms.some(f => f.formId === template.linkedFormId) && trashedFormIds.includes(template.linkedFormId)) && (
+        <div style={{
+          background: 'var(--warning-bg, #fffbeb)',
+          borderBottom: '1px solid var(--neutral-border)',
+          padding: '0.45rem 1.25rem',
+          fontSize: '0.8rem',
+          color: 'var(--warning, #b45309)',
+          fontWeight: 500,
+          flexShrink: 0
+        }}>
+          ! Source form &ldquo;{template.linkedFormId}&rdquo; is in Trash. Restore it or select another form.
+        </div>
+      )}
+
+      {/* Thin 38px Draft-Only Block & Chart Insert Sub-Bar (matches FormBuilder) */}
+      {activeCanvasTab === 'report' && !isLocked && !viewingRevisionVersion && (
+        <div
+          style={{
+            height: '38px',
+            minHeight: '38px',
+            background: '#ffffff',
+            borderBottom: '1px solid var(--neutral-border)',
+            padding: '0 1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-start',
+            gap: '0.15rem',
+            overflowX: 'auto',
+            flexShrink: 0
+          }}
+        >
+          <span style={{ fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-muted)', marginRight: '0.35rem', userSelect: 'none', flexShrink: 0 }}>
+            Insert
+          </span>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('TITLE')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <FileText size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Title</span>
           </button>
 
-          <button 
+          <button
             type="button"
-            onClick={handleDiscardChangesAndClose} 
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#64748b',
-              padding: '4px',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              transition: 'all 0.15s ease'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; e.currentTarget.style.background = 'none'; }}
-            title="Đóng (Close)"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('SECTION_LABEL')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
           >
-            <X size={18} />
+            <AlignLeft size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Section</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('INFO_GRID')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <LayoutGrid size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Info Grid</span>
+          </button>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('TABLE')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <TableIcon size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Table</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            draggable={true}
+            onDragStart={(e) => {
+              e.dataTransfer.setData('application/x-report-chart-type', 'RADAR');
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            className="contract-ghost-btn"
+            onClick={() => handleInsertChartIntoInfoGrid('RADAR')}
+            title="Click or drag onto an Info Grid to add a Radar chart"
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <Radar size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Radar</span>
+          </button>
+
+          <button
+            type="button"
+            draggable={true}
+            onDragStart={(e) => {
+              e.dataTransfer.setData('application/x-report-chart-type', 'BAR');
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            className="contract-ghost-btn"
+            onClick={() => handleInsertChartIntoInfoGrid('BAR')}
+            title="Click or drag onto an Info Grid to add a Bar chart"
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <BarChart2 size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Bar</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('SIGN')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <PenTool size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Sign</span>
           </button>
         </div>
-      </div>
+      )}
 
-      {/* ── Main 3-Panel Workspace ── */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        
-        {/* ── LEFT PANEL: Source & Field Data Tray (Option 3 Icon-First) ── */}
-        <div style={{ width: isLeftSidebarCollapsed ? '40px' : '256px', background: isLeftSidebarCollapsed ? '#f8fafc' : '#ffffff', borderRight: '1px solid var(--neutral-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden', transition: 'width 0.2s cubic-bezier(0.4, 0, 0.2, 1)', flexShrink: 0 }}>
-          {isLeftSidebarCollapsed ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '0.5rem 0', gap: '0.6rem', height: '100%' }}>
-              <button
-                type="button"
-                onClick={() => setIsLeftSidebarCollapsed(false)}
-                style={{ width: '26px', height: '26px', borderRadius: '5px', border: '1px solid transparent', background: 'transparent', color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                title="Mở rộng Sidebar trái"
-              >
-                <PanelLeftOpen size={15} />
-              </button>
-              <div style={{ width: '20px', height: '1px', background: '#cbd5e1' }} />
-              <button
-                type="button"
-                onClick={() => {
-                  setIsLeftSidebarCollapsed(false);
-                  setIsFieldsTrayOpen(true);
+      {/* Studio Body: Collapsible 272px Fields Drawer + Center Canvas + Collapsible 300px Inspector */}
+      <div className="process-studio-body">
+        {/* LEFT PANEL: Collapsible 272px Fields Drawer */}
+        <aside
+          aria-label="Fields Panel"
+          aria-hidden={!fieldsPanelOpen}
+          className={`process-studio-sidebar ${fieldsPanelOpen ? 'process-studio-sidebar--left' : ''}`}
+          style={{
+            width: fieldsPanelOpen ? '272px' : '0px',
+            opacity: fieldsPanelOpen ? 1 : 0,
+            pointerEvents: fieldsPanelOpen ? 'auto' : 'none'
+          }}
+        >
+          <div style={{ width: '272px', display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div
+              style={{
+                height: '40px',
+                minHeight: '40px',
+                padding: '0 0.65rem 0 0.85rem',
+                borderBottom: '1px solid var(--neutral-border)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexShrink: 0
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.06em',
+                  color: 'var(--text-muted)'
                 }}
-                style={{ width: '26px', height: '26px', borderRadius: '5px', border: '1px solid transparent', background: 'transparent', color: '#475569', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                title={`Mở danh sách FIELDS (${allFormFields.length})`}
               >
-                <Layers size={14} />
-              </button>
-              <span style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--primary)', background: '#ccfbf1', padding: '1px 5px', borderRadius: '99px' }}>
-                {allFormFields.length}
+                Fields · {filteredFormFields.length}{filteredFormFields.length !== allFormFields.length ? `/${allFormFields.length}` : ''}
               </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                <button
+                  type="button"
+                  className="header-icon-btn"
+                  style={{ width: '26px', height: '26px' }}
+                  onClick={() => setAllSectionsExpanded(true, hierarchyGroups)}
+                  title="Expand all"
+                  aria-label="Expand all sections"
+                >
+                  <ChevronsUpDown size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="header-icon-btn"
+                  style={{ width: '26px', height: '26px' }}
+                  onClick={() => setAllSectionsExpanded(false, hierarchyGroups)}
+                  title="Collapse all"
+                  aria-label="Collapse all sections"
+                >
+                  <ChevronsDownUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="header-icon-btn"
+                  style={{ width: '28px', height: '28px' }}
+                  onClick={() => setFieldsPanelOpen(false)}
+                  title="Close"
+                  aria-label="Close Fields Panel"
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
-          ) : (
-            <>
-              <div style={{ padding: '0.6rem 0.75rem', borderBottom: '1px solid var(--neutral-border)', background: '#f8fafc' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.28rem' }}>
-                  <label style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em' }}>
-                    SOURCE
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsLeftSidebarCollapsed(true)}
-                    style={{ width: '22px', height: '22px', borderRadius: '4px', border: 'none', background: 'transparent', color: '#64748b', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                    title="Thu gọn cột Sidebar trái"
-                  >
-                    <PanelLeftClose size={14} />
-                  </button>
-                </div>
-                <select
-                  value={template.linkedFormId}
-                  onChange={e => handleFormChange(e.target.value)}
-                  style={{ width: '100%', padding: '0.38rem 0.5rem', fontSize: '0.78rem', fontWeight: 600, color: '#0f172a', border: '1px solid var(--neutral-border)', borderRadius: '5px', background: '#ffffff' }}
-                >
-                  {availableForms.map(f => (
-                    <option key={f.formId} value={f.formId}>
-                      {f.formTitle || f.formId}
-                    </option>
-                  ))}
-                </select>
+
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '0.65rem 0.75rem' }}>
+              <div style={{ position: 'relative', marginBottom: '0.5rem', flexShrink: 0 }}>
+                <Search size={12} style={{ position: 'absolute', left: '8px', top: '9px', color: 'var(--text-muted)' }} />
+                <input
+                  type="text"
+                  placeholder="Search fields..."
+                  value={searchFieldQuery}
+                  onChange={e => setSearchFieldQuery(e.target.value)}
+                  style={{ width: '100%', padding: '0.32rem 0.5rem 0.32rem 1.65rem', fontSize: '0.76rem', border: '1px solid var(--neutral-border)', borderRadius: '5px', boxSizing: 'border-box' }}
+                />
               </div>
 
-              <div style={{ padding: '0.6rem 0.75rem', borderBottom: '1px solid var(--neutral-border)', background: '#ffffff' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.28rem' }}>
-                  <label style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em' }}>
-                    SUBMISSION
-                  </label>
-                </div>
-                <select
-                  value={sampleSubmission?.id || ''}
-                  onChange={e => {
-                    const found = sampleSubmissions.find(s => s.id === e.target.value);
-                    if (found) setSampleSubmission(found);
-                  }}
-                  style={{ width: '100%', padding: '0.38rem 0.5rem', fontSize: '0.78rem', fontWeight: 600, color: '#0f172a', border: '1px solid var(--neutral-border)', borderRadius: '5px', background: '#ffffff' }}
-                >
-                  {sampleSubmissions.length === 0 ? (
-                    <option value="">(Chưa có lượt nộp mẫu)</option>
-                  ) : (
-                    sampleSubmissions.map((s, idx) => {
-                      const op = (s as any).operatorId || (s as any).operator_id || 'Operator';
-                      const dt = (s as any).submittedAt || (s as any).submitted_at;
-                      const dtText = dt ? formatDateBySetting(dt, dateFormat) : '';
-                      return (
-                        <option key={s.id} value={s.id}>
-                          #{idx + 1} - {op} {dtText ? `(${dtText})` : ''}
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-              </div>
-
-              {/* Collapsible CHARTS Toggle Bar (Radar & Bar) */}
-              <div
-                onClick={() => {
-                  setIsChartsTrayOpen(prev => {
-                    const next = !prev;
-                    if (next) setIsFieldsTrayOpen(false);
-                    return next;
-                  });
-                }}
-                style={{
-                  padding: '0.52rem 0.75rem',
-                  borderBottom: '1px solid var(--neutral-border)',
-                  background: isChartsTrayOpen ? '#f0fdfa' : '#f8fafc',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  cursor: 'pointer',
-                  userSelect: 'none'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ fontSize: '0.78rem' }}>📊</span>
-                  <span style={{ fontSize: '0.7rem', fontWeight: 700, color: isChartsTrayOpen ? 'var(--primary)' : '#334155', letterSpacing: '0.03em' }}>
-                    CHARTS
-                  </span>
-                  <span style={{ fontSize: '0.62rem', fontWeight: 700, padding: '1px 6px', borderRadius: '99px', background: isChartsTrayOpen ? '#ccfbf1' : '#e2e8f0', color: isChartsTrayOpen ? 'var(--primary)' : '#475569' }}>
-                    2
-                  </span>
-                </div>
-                <span style={{ color: isChartsTrayOpen ? 'var(--primary)' : '#64748b' }}>
-                  {isChartsTrayOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                </span>
-              </div>
-
-              {isChartsTrayOpen && (
-                <div style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--neutral-border)', display: 'flex', flexDirection: 'column', gap: '0.35rem', background: '#ffffff' }}>
-                  {(['RADAR', 'BAR'] as const).map(cType => (
-                    <div
-                      key={cType}
-                      draggable={true}
-                      onDragStart={e => {
-                        e.dataTransfer.setData('application/x-report-chart-type', cType);
-                        e.dataTransfer.effectAllowed = 'copy';
-                      }}
-                      onClick={() => handleInsertChartIntoInfoGrid(cType)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.45rem',
-                        padding: '0.35rem 0.5rem',
-                        border: '1px solid #cbd5e1',
-                        borderRadius: '5px',
-                        background: '#f8fafc',
-                        cursor: 'grab',
-                        fontSize: '0.75rem',
-                        fontWeight: 700,
-                        color: '#1e293b'
-                      }}
-                      title={`Kéo thả vào INFO_GRID hoặc bấm để thêm ${cType === 'RADAR' ? 'Radar Chart' : 'Bar Chart'}`}
-                    >
-                      <span style={{ color: '#94a3b8' }}>⠿</span>
-                      <span>{cType === 'RADAR' ? '🕸' : '📊'}</span>
-                      <span>{cType === 'RADAR' ? 'Radar' : 'Bar'}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Collapsible Icon-First FIELDS Toggle Bar */}
-              <div
-                onClick={() => {
-                  setIsFieldsTrayOpen(prev => {
-                    const next = !prev;
-                    if (next) setIsChartsTrayOpen(false);
-                    return next;
-                  });
-                }}
-                style={{
-                  padding: '0.52rem 0.75rem',
-                  borderBottom: '1px solid var(--neutral-border)',
-                  background: isFieldsTrayOpen ? '#f0fdfa' : '#f8fafc',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                  transition: 'background 0.15s'
-                }}
-                title={isFieldsTrayOpen ? 'Đóng danh sách FIELDS' : 'Mở danh sách FIELDS'}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Layers size={13} style={{ color: 'var(--primary)' }} />
-                  <span style={{ fontSize: '0.7rem', fontWeight: 700, color: isFieldsTrayOpen ? 'var(--primary)' : '#334155', letterSpacing: '0.03em' }}>
-                    FIELDS
-                  </span>
-                  <span style={{ fontSize: '0.62rem', fontWeight: 700, padding: '1px 6px', borderRadius: '99px', background: isFieldsTrayOpen ? '#ccfbf1' : '#e2e8f0', color: isFieldsTrayOpen ? 'var(--primary)' : '#475569' }}>
-                    {filteredFormFields.length}{filteredFormFields.length !== allFormFields.length ? `/${allFormFields.length}` : ''}
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-                  {isFieldsTrayOpen && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setAllSectionsExpanded(true, hierarchyGroups);
-                        }}
-                        style={{ width: '22px', height: '22px', borderRadius: '4px', border: 'none', background: 'transparent', color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                        title="Mở rộng tất cả các nhóm"
-                      >
-                        <ChevronsUpDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setAllSectionsExpanded(false, hierarchyGroups);
-                        }}
-                        style={{ width: '22px', height: '22px', borderRadius: '4px', border: 'none', background: 'transparent', color: '#64748b', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                        title="Thu gọn tất cả các nhóm"
-                      >
-                        <ChevronsDownUp size={13} />
-                      </button>
-                    </>
-                  )}
-                  <span style={{ width: '20px', height: '20px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: isFieldsTrayOpen ? 'var(--primary)' : '#64748b' }}>
-                    {isFieldsTrayOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  </span>
-                </div>
-              </div>
-
-              {/* Field Data Dictionary Tray (Rendered on demand when isFieldsTrayOpen is true) */}
-              {isFieldsTrayOpen ? (
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: '0.6rem 0.75rem' }}>
-                  <div style={{ position: 'relative', marginBottom: '0.5rem' }}>
-                    <Search size={12} style={{ position: 'absolute', left: '8px', top: '8px', color: 'var(--text-secondary)' }} />
-                    <input
-                      type="text"
-                      placeholder="Tìm kiếm trường..."
-                      value={searchFieldQuery}
-                      onChange={e => setSearchFieldQuery(e.target.value)}
-                      style={{ width: '100%', padding: '0.3rem 0.5rem 0.3rem 1.6rem', fontSize: '0.75rem', border: '1px solid var(--neutral-border)', borderRadius: '4px' }}
-                    />
-                  </div>
-
-                  <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingRight: '2px' }}>
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingRight: '2px' }}>
               {hierarchyGroups.length === 0 ? (
                 <div style={{ padding: '2rem 0.5rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.75rem' }}>
                   {allFormFields.length === 0 ? 'Chưa nạp được trường nào.' : 'Không tìm thấy trường khớp từ khoá.'}
@@ -3067,7 +3226,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                   onClick={() => {
                                     setSelectedFieldId(field.id);
                                     setActiveBlockId(null);
-                                    setRightTab('properties');
+                                    setInspectorOpen(true);
                                   }}
                                   style={{
                                     padding: '0.3rem 0.45rem',
@@ -3365,22 +3524,18 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                 })}
                 </>
               )}
-                  </div>
-                </div>
-              ) : (
-                <div style={{ flex: 1, background: '#fcfcfd' }} />
-              )}
-            </>
-          )}
-        </div>
+              </div>
+            </div>
+          </div>
+        </aside>
 
-        {/* ── CENTER PANEL: Canvas Workspace (Form | Report Tabs) ── */}
+        {/* CENTER PANEL: Canvas Workspace (Form | Report Tabs) */}
         <div
           onClick={() => {
             setActiveBlockId(null);
             setSelectedFieldId(null);
           }}
-          style={{ flex: 1, background: '#f1f5f9', overflowY: 'auto', padding: '1.25rem 1rem 5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'default', width: '100%', boxSizing: 'border-box' }}
+          style={{ flex: 1, minWidth: 0, background: '#f1f5f9', overflowY: 'auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'default', boxSizing: 'border-box' }}
         >
           {activeCanvasTab === 'form' ? (
             selectedForm ? (
@@ -3396,7 +3551,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                   setSelectedFieldId(fId);
                   setActiveBlockId(null);
                   setActiveChartSelection(null);
-                  setRightTab('properties');
+                  setInspectorOpen(true);
                 }}
                 onSelectTableGroup={handleSelectTableGroupFromCanvas}
                 onSelectH1Section={handleSelectH1Section}
@@ -3435,41 +3590,52 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                 background: '#ffffff',
                 border: '1px solid #cbd5e1',
                 borderRadius: '6px',
-                boxShadow: '0 4px 6px -1px rgba(0,0,0,0.06), 0 2px 4px -1px rgba(0,0,0,0.04)',
-                padding: '1.75rem 2rem',
+                boxShadow: '0 4px 6px -1px rgba(0,0,0,0.05)',
+                padding: '2.5rem',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '1rem',
+                gap: '0.85rem',
                 boxSizing: 'border-box',
                 marginBottom: '2.5rem'
               }}
             >
             {template.layoutBlocks.filter(b => !b.hiddenInReport).length === 0 ? (
-              <div style={{ border: '2px dashed var(--neutral-border)', borderRadius: '8px', padding: '3rem 1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                <FileText size={36} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
-                <h4 style={{ margin: '0 0 0.25rem 0', color: 'var(--text-primary)', fontSize: '0.95rem' }}>Trang báo cáo đang trống (Blank Page)</h4>
-                <p style={{ fontSize: '0.8rem', margin: 0 }}>
-                  Nhấp vào thanh công cụ bên trên để thêm khối <strong>TITLE</strong>, <strong>TABLE</strong>, hoặc <strong>SIGN</strong> vào trang.
-                </p>
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', border: '2px dashed #cbd5e1', borderRadius: '8px', padding: '3rem', textAlign: 'center' }}>
+                <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.75rem' }} />
+                <p style={{ fontWeight: 600, color: 'var(--text-primary)', margin: '0 0 0.25rem 0' }}>Empty Report Canvas</p>
+                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: 0 }}>Insert Title, Info Grid, Table, or Chart from the toolbar above to start building your report.</p>
               </div>
             ) : (
               template.layoutBlocks.map((block, idx) => {
                 if (block.hiddenInReport) return null;
                 const isActive = block.id === activeBlockId;
+                const isHovered = hoveredBlockId === block.id;
                 const isDroppable = block.type === 'INFO_GRID' || block.type === 'TABLE';
                 const isDragOverThis = dragOverBlockId === block.id;
+                const blockTypeLabel =
+                  block.type === 'INFO_GRID'
+                    ? (block.chartItems && block.chartItems.length > 0 && (!block.boundFieldIds || block.boundFieldIds.length === 0)
+                        ? 'CHART'
+                        : block.chartItems && block.chartItems.length > 0
+                        ? 'GRID & CHART'
+                        : 'INFO_GRID')
+                    : block.type === 'SECTION_LABEL'
+                    ? 'SECTION'
+                    : block.type;
 
                 return (
                   <React.Fragment key={block.id}>
                     {idx === 0 && renderBlockDropZone(0)}
                     <div
                       key={block.id}
+                    onMouseEnter={() => !isLocked && setHoveredBlockId(block.id)}
+                    onMouseLeave={() => setHoveredBlockId(prev => (prev === block.id ? null : prev))}
                     onClick={(e) => {
                       e.stopPropagation();
                       setActiveBlockId(block.id);
                       setSelectedFieldId(null);
                       setActiveChartSelection(null);
-                      setRightTab('properties');
+                      setInspectorOpen(true);
                     }}
                     onDragOver={(e) => {
                       if (e.dataTransfer.types.includes('application/x-report-block-reorder')) {
@@ -3588,8 +3754,8 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                         : isActive
                         ? '2px solid var(--primary)'
                         : '1px dashed #cbd5e1',
-                      borderRadius: '4px',
-                      padding: '0.5rem',
+                      borderRadius: '6px',
+                      padding: block.type === 'SECTION_LABEL' ? '0.35rem 0.65rem' : '0.85rem',
                       position: 'relative',
                       background: isDragOverThis
                         ? 'rgba(13, 148, 136, 0.05)'
@@ -3597,98 +3763,74 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                         ? 'rgba(16, 163, 163, 0.02)'
                         : '#ffffff',
                       transition: 'all 0.15s ease',
-                      opacity: blockDragFromIndex === idx ? 0.35 : 1
+                      opacity: blockDragFromIndex === idx ? 0.35 : 1,
+                      cursor: 'pointer'
                     }}
                   >
-                    {/* Block Drag Handle (Canvas Drag-to-Reorder) */}
-                    {activeCanvasTab === 'report' && (
-                      <div
-                        draggable={true}
-                        onDragStart={(e) => {
-                          e.stopPropagation();
-                          e.dataTransfer.setData('application/x-report-block-reorder', JSON.stringify({ blockId: block.id, fromIndex: idx }));
-                          e.dataTransfer.effectAllowed = 'move';
-                          setBlockDragFromIndex(idx);
-                        }}
-                        onDragEnd={() => {
-                          setBlockDragFromIndex(null);
-                          setBlockDragOverIndex(null);
-                        }}
-                        style={{
-                          position: 'absolute',
-                          top: '-10px',
-                          left: '10px',
-                          background: '#ffffff',
-                          border: '1px solid var(--neutral-border)',
-                          borderRadius: '4px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '2px',
-                          padding: '1px 5px',
-                          cursor: 'grab',
-                          color: '#64748b',
-                          fontSize: '0.65rem',
-                          fontWeight: 600,
-                          zIndex: 5,
-                          boxShadow: '0 1px 3px rgba(0,0,0,0.06)'
-                        }}
-                        title="Kéo thả để sắp xếp lại vị trí khối"
-                      >
-                        <GripVertical size={11} />
-                        <span>#{idx + 1}</span>
-                      </div>
-                    )}
-
-                    {/* Floating Block Type Label Badge (Step 1 Layout Block Shell) */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: '-10px',
-                        right: isActive ? '84px' : '10px',
-                        background: isActive ? 'var(--primary)' : '#94a3b8',
-                        color: 'white',
-                        fontSize: '0.65rem',
-                        padding: '1px 6px',
-                        borderRadius: '4px',
-                        fontWeight: 600,
-                        letterSpacing: '0.5px',
-                        zIndex: 5
-                      }}
-                    >
-                      {block.type === 'INFO_GRID' ? (block.chartItems && block.chartItems.length > 0 && (!block.boundFieldIds || block.boundFieldIds.length === 0) ? 'BIỂU ĐỒ' : block.chartItems && block.chartItems.length > 0 ? 'LƯỚI & BIỂU ĐỒ' : 'INFO_GRID') : block.type}
+                    {/* Unified Top-Right Block Chrome (matches FormBuilder) */}
+                    <div style={{
+                      position: 'absolute',
+                      top: '-11px',
+                      right: '10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.2rem',
+                      background: '#ffffff',
+                      padding: '0 4px',
+                      fontSize: '0.65rem',
+                      zIndex: 10
+                    }}>
+                      <span style={{ fontWeight: 700, color: isActive ? 'var(--primary)' : 'var(--text-muted)', letterSpacing: '0.03em' }}>
+                        {blockTypeLabel}
+                      </span>
+                      {(isActive || isHovered) && !isLocked && !viewingRevisionVersion && (
+                        <>
+                          <div
+                            draggable={true}
+                            onDragStart={(e) => {
+                              e.stopPropagation();
+                              e.dataTransfer.setData('application/x-report-block-reorder', JSON.stringify({ blockId: block.id, fromIndex: idx }));
+                              e.dataTransfer.effectAllowed = 'move';
+                              setBlockDragFromIndex(idx);
+                            }}
+                            onDragEnd={() => {
+                              setBlockDragFromIndex(null);
+                              setBlockDragOverIndex(null);
+                            }}
+                            style={{ cursor: 'grab', padding: '1px 2px', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', marginLeft: '0.15rem' }}
+                            title="Drag to reorder block"
+                          >
+                            <GripVertical size={11} />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleMoveBlock(idx, 'up'); }}
+                            disabled={idx === 0}
+                            style={{ border: '1px solid #cbd5e1', borderRadius: '2px', background: '#ffffff', padding: '1px 3px', cursor: idx === 0 ? 'not-allowed' : 'pointer', color: 'var(--text-secondary)', opacity: idx === 0 ? 0.45 : 1 }}
+                            title="Move up"
+                          >
+                            <ArrowUp size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleMoveBlock(idx, 'down'); }}
+                            disabled={idx === template.layoutBlocks.length - 1}
+                            style={{ border: '1px solid #cbd5e1', borderRadius: '2px', background: '#ffffff', padding: '1px 3px', cursor: idx === template.layoutBlocks.length - 1 ? 'not-allowed' : 'pointer', color: 'var(--text-secondary)', opacity: idx === template.layoutBlocks.length - 1 ? 0.45 : 1 }}
+                            title="Move down"
+                          >
+                            <ArrowDown size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); handleDeleteBlock(block.id); }}
+                            style={{ border: '1px solid #fca5a5', borderRadius: '2px', background: '#ffffff', padding: '1px 3px', cursor: 'pointer', color: 'var(--danger)' }}
+                            title="Delete block"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        </>
+                      )}
                     </div>
-
-                    {/* Block Toolbar */}
-                    {isActive && (
-                      <div style={{ position: 'absolute', right: '4px', top: '-14px', background: '#ffffff', border: '1px solid var(--neutral-border)', borderRadius: '4px', display: 'flex', alignItems: 'center', gap: '2px', padding: '2px', zIndex: 5, boxShadow: '0 2px 4px rgba(0,0,0,0.08)' }}>
-                        <div
-                          draggable={true}
-                          onDragStart={(e) => {
-                            e.stopPropagation();
-                            e.dataTransfer.setData('application/x-report-block-reorder', JSON.stringify({ blockId: block.id, fromIndex: idx }));
-                            e.dataTransfer.effectAllowed = 'move';
-                            setBlockDragFromIndex(idx);
-                          }}
-                          onDragEnd={() => {
-                            setBlockDragFromIndex(null);
-                            setBlockDragOverIndex(null);
-                          }}
-                          style={{ cursor: 'grab', padding: '2px 4px', color: '#64748b', display: 'flex', alignItems: 'center' }}
-                          title="Kéo thả để di chuyển khối"
-                        >
-                          <GripVertical size={12} />
-                        </div>
-                        <button onClick={(e) => { e.stopPropagation(); handleMoveBlock(idx, 'up'); }} disabled={idx === 0} style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '2px 4px', color: '#64748b' }}>
-                          <ArrowUp size={12} />
-                        </button>
-                        <button onClick={(e) => { e.stopPropagation(); handleMoveBlock(idx, 'down'); }} disabled={idx === template.layoutBlocks.length - 1} style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '2px 4px', color: '#64748b' }}>
-                          <ArrowDown size={12} />
-                        </button>
-                        <button onClick={(e) => { e.stopPropagation(); handleDeleteBlock(block.id); }} style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '2px 4px', color: '#ef4444' }}>
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    )}
 
                     {/* Block Renderer based on Type */}
                     {block.type === 'TITLE' && (
@@ -3776,7 +3918,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                         onSelectBlock={() => {
                           setActiveBlockId(block.id);
                           setSelectedFieldId(null);
-                          setRightTab('properties');
+                          setInspectorOpen(true);
                         }}
                       />
                     )}
@@ -3804,7 +3946,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                             onSelectBlock={() => {
                               setActiveBlockId(block.id);
                               setSelectedFieldId(null);
-                              setRightTab('properties');
+                              setInspectorOpen(true);
                             }}
                           />
 
@@ -3895,7 +4037,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setSelectedFieldId(fid);
-                                      setRightTab('properties');
+                                      setInspectorOpen(true);
                                     }}
                                     style={{
                                       gridRow: rSpan ? `span ${rSpan}` : undefined,
@@ -4161,7 +4303,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                           setActiveChartSelection({ blockId: block.id, chartId: chart.id });
                                           setActiveBlockId(block.id);
                                           setSelectedFieldId(null);
-                                          setRightTab('properties');
+                                          setInspectorOpen(true);
                                         }}
                                       />
                                     ) : (
@@ -4173,7 +4315,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                           setActiveChartSelection({ blockId: block.id, chartId: chart.id });
                                           setActiveBlockId(block.id);
                                           setSelectedFieldId(null);
-                                          setRightTab('properties');
+                                          setInspectorOpen(true);
                                         }}
                                       />
                                     )}
@@ -4296,7 +4438,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                             onSelectBlock={() => {
                               setActiveBlockId(block.id);
                               setSelectedFieldId(null);
-                              setRightTab('properties');
+                              setInspectorOpen(true);
                             }}
                           />
 
@@ -4327,7 +4469,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                     e.stopPropagation();
                                     setActiveBlockId(block.id);
                                     setSelectedFieldId(null);
-                                    setRightTab('properties');
+                                    setInspectorOpen(true);
                                   }}
                                   style={{ cursor: 'pointer' }}
                                   title="Click để xem Table Properties"
@@ -4417,7 +4559,7 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setSelectedFieldId(fid);
-                                        setRightTab('properties');
+                                        setInspectorOpen(true);
                                       }}
                                       style={{
                                         borderBottom: cellBorder,
@@ -4577,68 +4719,70 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
           <div style={{ height: '4rem', flexShrink: 0, width: '100%', pointerEvents: 'none' }} />
         </div>
 
-        {/* ── RIGHT PANEL: Properties & Versions Inspector ── */}
-        <div style={{ width: '320px', background: '#ffffff', borderLeft: '1px solid var(--neutral-border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          
-          {/* Tab Switcher */}
-          <div style={{
-            display: 'flex',
-            borderBottom: '1px solid var(--neutral-border)',
-            marginBottom: '0.25rem',
-            paddingBottom: '2px',
-            gap: '0.5rem',
-            padding: '0.5rem 0.75rem 0'
-          }}>
-            <button
-              type="button"
-              onClick={() => setRightTab('properties')}
-              style={{
-                flex: 1,
-                padding: '0.45rem 0.25rem',
-                fontSize: '0.78rem',
-                fontWeight: rightTab === 'properties' ? 700 : 500,
-                color: rightTab === 'properties' ? 'var(--primary)' : 'var(--text-secondary)',
-                border: 'none',
-                background: 'none',
-                borderBottom: rightTab === 'properties' ? '2px solid var(--primary)' : '2px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                textAlign: 'center'
-              }}
-            >
-              Properties
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightTab('versions')}
-              style={{
-                flex: 1,
-                padding: '0.45rem 0.25rem',
-                fontSize: '0.78rem',
-                fontWeight: rightTab === 'versions' ? 700 : 500,
-                color: rightTab === 'versions' ? 'var(--primary)' : 'var(--text-secondary)',
-                border: 'none',
-                background: 'none',
-                borderBottom: rightTab === 'versions' ? '2px solid var(--primary)' : '2px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                textAlign: 'center'
-              }}
-            >
-              Versions
-            </button>
-          </div>
-
-          {/* Tab 1: Properties */}
-          {rightTab === 'properties' && (() => {
+        {/* RIGHT PANEL: Collapsible 300px Studio Inspector */}
+        <aside
+          aria-label="Report Inspector"
+          aria-hidden={!inspectorOpen}
+          className={`process-studio-sidebar ${inspectorOpen ? 'process-studio-sidebar--right' : ''}`}
+          style={{
+            width: inspectorOpen ? '300px' : '0px',
+            opacity: inspectorOpen ? 1 : 0,
+            pointerEvents: inspectorOpen ? 'auto' : 'none'
+          }}
+        >
+          {(() => {
             const activeChartBlock = activeChartSelection
               ? template.layoutBlocks.find(b => b.id === activeChartSelection.blockId) || null
               : null;
             const activeChartItem = activeChartBlock?.chartItems?.find(c => c.id === activeChartSelection?.chartId) || null;
+            const inspectorTitle =
+              activeChartBlock && activeChartItem
+                ? 'Chart Properties'
+                : selectedField
+                ? 'Field Properties'
+                : activeBlock
+                ? 'Block Properties'
+                : 'Report Settings';
 
             return (
-              <div style={{ flex: 1, overflowY: 'auto', padding: '0.75rem' }}>
-                {activeChartBlock && activeChartItem ? (
+              <div style={{ width: '300px', display: 'flex', flexDirection: 'column', height: '100%' }}>
+                <div
+                  style={{
+                    height: '40px',
+                    minHeight: '40px',
+                    padding: '0 0.85rem 0 1rem',
+                    borderBottom: '1px solid var(--neutral-border)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexShrink: 0
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.06em',
+                      color: 'var(--text-muted)'
+                    }}
+                  >
+                    {inspectorTitle}
+                  </span>
+                  <button
+                    type="button"
+                    className="header-icon-btn"
+                    style={{ width: '28px', height: '28px' }}
+                    onClick={() => setInspectorOpen(false)}
+                    title="Close"
+                    aria-label="Close Inspector"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+
+                <div style={{ flex: 1, overflowY: 'auto', padding: '1rem' }}>
+                  {activeChartBlock && activeChartItem ? (
                   activeChartItem.chartType === 'RADAR' ? (
                     <RadarChartInspector
                       chart={activeChartItem}
@@ -6241,378 +6385,178 @@ export const ReportBuilder: React.FC<ReportBuilderProps> = ({
                   })()}
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.25rem' }}>
-                    <h3 style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-primary)', margin: 0 }}>
-                      Report Properties
-                    </h3>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'block', marginBottom: '0.25rem' }}>
-                      Report Title
+                /* REPORT SETTINGS */
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem', fontSize: '0.8rem' }}>
+                  {/* Source Form */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                    <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                      Source Form
                     </label>
-                    <input
-                      type="text"
-                      value={template.reportTitle}
-                      onChange={e => setTemplate({ ...template, reportTitle: e.target.value })}
-                      style={{ width: '100%', padding: '0.35rem 0.5rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '4px', fontWeight: 600 }}
-                      placeholder="Tiêu đề mẫu báo cáo..."
-                    />
+                    <select
+                      disabled={isLocked}
+                      value={template.linkedFormId}
+                      onChange={e => handleFormChange(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.42rem 0.55rem',
+                        fontSize: '0.8rem',
+                        fontWeight: 500,
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--neutral-border)',
+                        borderRadius: '6px',
+                        background: isLocked ? '#f8fafc' : '#ffffff',
+                        cursor: isLocked ? 'not-allowed' : 'pointer',
+                        margin: 0
+                      }}
+                    >
+                      {availableForms.map(f => (
+                        <option key={f.formId} value={f.formId}>
+                          {f.formId} — {f.formTitle || f.formId}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Sample Submission */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                    <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                      Sample Submission
+                    </label>
+                    <select
+                      value={sampleSubmission?.id || ''}
+                      onChange={e => {
+                        const found = sampleSubmissions.find(s => s.id === e.target.value);
+                        if (found) setSampleSubmission(found);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '0.42rem 0.55rem',
+                        fontSize: '0.8rem',
+                        fontWeight: 500,
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--neutral-border)',
+                        borderRadius: '6px',
+                        background: '#ffffff',
+                        margin: 0
+                      }}
+                    >
+                      {sampleSubmissions.length === 0 ? (
+                        <option value="">No sample submissions</option>
+                      ) : (
+                        sampleSubmissions.map((s, idx) => {
+                          const op = (s as any).operatorId || (s as any).operator_id || 'Operator';
+                          const dt = (s as any).submittedAt || (s as any).submitted_at;
+                          const dtText = dt ? formatDateBySetting(dt, dateFormat) : '';
+                          return (
+                            <option key={s.id} value={s.id}>
+                              #{idx + 1} - {op} {dtText ? `(${dtText})` : ''}
+                            </option>
+                          );
+                        })
+                      )}
+                    </select>
+                  </div>
+
+                  {/* Page Size */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
+                    <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                      Page Size
+                    </label>
+                    <div className="process-segmented-tray" style={{ width: '100%', display: 'flex' }}>
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => setTemplate(prev => ({ ...prev, pageSize: 'A4' }))}
+                        className={`process-segmented-btn ${(template.pageSize || 'A4') === 'A4' ? 'process-segmented-btn--active' : ''}`}
+                        style={{ flex: 1 }}
+                      >
+                        A4 Portrait
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLocked}
+                        onClick={() => setTemplate(prev => ({ ...prev, pageSize: 'A5_LANDSCAPE' }))}
+                        className={`process-segmented-btn ${template.pageSize === 'A5_LANDSCAPE' ? 'process-segmented-btn--active' : ''}`}
+                        style={{ flex: 1 }}
+                      >
+                        A5 Landscape
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
+                </div>
               </div>
             );
           })()}
-
-          {/* Tab 2: Versions */}
-          {rightTab === 'versions' && (
-            <div style={{ flex: 1, overflowY: 'auto', padding: '0.75rem', display: 'flex', flexDirection: 'column', gap: '1rem', fontSize: '0.8rem' }}>
-              
-              {/* Report ID Input */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                <label style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Report ID</label>
-                <input
-                  type="text"
-                  disabled={template.status === 'ACTIVE'}
-                  value={template.reportId}
-                  onChange={(e) => setTemplate({ ...template, reportId: e.target.value.toUpperCase() })}
-                  placeholder="e.g. RP-QC-F01"
-                  style={{
-                    padding: '0.35rem 0.5rem',
-                    borderRadius: '4px',
-                    border: '1px solid var(--neutral-border)',
-                    backgroundColor: template.status === 'ACTIVE' ? '#f1f5f9' : '#ffffff',
-                    cursor: template.status === 'ACTIVE' ? 'not-allowed' : 'text',
-                    fontWeight: 600
-                  }}
-                />
-              </div>
-
-              {/* Card 1: Version Control & Status */}
-              <div style={{
-                backgroundColor: '#ffffff',
-                border: '1px solid var(--neutral-border, #cbd5e1)',
-                borderRadius: '6px',
-                padding: '0.85rem 1rem',
-                boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.5rem'
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <GitBranch size={13} style={{ color: 'var(--primary)' }} />
-                  <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>
-                    Version Control
-                  </span>
-                </div>
-
-                {template.status === 'ACTIVE' ? (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                        <span style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {template.version}
-                        </span>
-                        <span className="badge badge-success" style={{ fontSize: '0.65rem', padding: '0.05rem 0.35rem', backgroundColor: '#d1fae5', color: '#065f46', border: '1px solid #6ee7b7', textTransform: 'uppercase', fontWeight: 700 }}>
-                          Active
-                        </span>
-                      </div>
-                      {template.effectiveDate && (
-                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                          ({template.effectiveDate})
-                        </span>
-                      )}
-                    </div>
-
-                    <div style={{ marginTop: '0.15rem' }}>
-                      <button
-                        type="button"
-                        onClick={handleCreateNewVersion}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '0.35rem',
-                          width: '100%',
-                          padding: '0.45rem 0.75rem',
-                          background: '#0f172a',
-                          border: '1px solid #0f172a',
-                          color: '#ffffff',
-                          borderRadius: '6px',
-                          fontSize: '0.78rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          transition: 'background-color 0.15s ease'
-                        }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = '#1e293b'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = '#0f172a'; }}
-                      >
-                        <Plus size={12} /> NEW DRAFT
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center', flexWrap: 'nowrap', width: '100%' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>v</span>
-                      <input
-                        type="number"
-                        min="0"
-                        value={major}
-                        onChange={(e) => handleMajorChange(parseInt(e.target.value, 10) || 0)}
-                        style={{ width: '38px', padding: '0.2rem 0.15rem', borderRadius: '4px', border: '1px solid var(--neutral-border)', textAlign: 'center', fontSize: '0.8rem' }}
-                      />
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>.</span>
-                      <input
-                        type="number"
-                        min="0"
-                        value={minor}
-                        onChange={(e) => handleMinorChange(parseInt(e.target.value, 10) || 0)}
-                        style={{ width: '38px', padding: '0.2rem 0.15rem', borderRadius: '4px', border: '1px solid var(--neutral-border)', textAlign: 'center', fontSize: '0.8rem' }}
-                      />
-
-                      <span className="badge badge-warning" style={{ fontSize: '0.65rem', padding: '0.05rem 0.35rem', backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d', textTransform: 'uppercase', fontWeight: 700, marginLeft: '0.15rem' }}>
-                        Draft
-                      </span>
-
-                      <button
-                        type="button"
-                        title="Xóa bản nháp này"
-                        onClick={handleDeleteActiveDraft}
-                        style={{
-                          marginLeft: 'auto',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          padding: '0.2rem 0.4rem',
-                          background: '#fee2e2',
-                          border: '1px solid #fca5a5',
-                          borderRadius: '4px',
-                          color: '#dc2626',
-                          cursor: 'pointer',
-                          transition: 'background-color 0.15s ease'
-                        }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = '#fca5a5'; }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = '#fee2e2'; }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-
-                    {!viewingRevisionVersion && (
-                      <>
-                        <div style={{ borderTop: '1px solid var(--neutral-border)', margin: '0.4rem 0' }} />
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Change Summary</label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const suggested = generateReportChangeSummary(initialBlocks, template.layoutBlocks, template.revisionHistory);
-                                setChangeSummary(suggested);
-                              }}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: '#0d9488',
-                                fontSize: '0.7rem',
-                                fontWeight: 600,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '2px',
-                                padding: 0
-                              }}
-                              title="Tự động phân tích thay đổi và tạo tóm tắt"
-                            >
-                              <Sparkles size={11} /> Gợi ý tự động
-                            </button>
-                          </div>
-                          <textarea 
-                            value={changeSummary}
-                            onChange={(e) => setChangeSummary(e.target.value)}
-                            placeholder="Mô tả tóm tắt thay đổi..."
-                            rows={3}
-                            style={{
-                              padding: '0.35rem 0.5rem',
-                              fontSize: '0.8rem',
-                              border: '1px solid var(--neutral-border)',
-                              borderRadius: '4px',
-                              resize: 'none'
-                            }}
-                          />
-                        </div>
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                          <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Release Date & Action</label>
-                          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <DateInput
-                                value={effectiveDate}
-                                onChange={(iso) => setEffectiveDate(iso)}
-                                style={{
-                                  padding: '0.35rem 0.5rem',
-                                  fontSize: '0.78rem',
-                                  border: '1px solid var(--neutral-border)',
-                                  borderRadius: '4px',
-                                  outline: 'none'
-                                }}
-                              />
-                            </div>
-                            <button 
-                              type="button"
-                              disabled={saving}
-                              onClick={handlePublish} 
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                padding: '0.35rem 0.75rem',
-                                background: '#10b981',
-                                border: '1px solid #10b981',
-                                color: '#ffffff',
-                                borderRadius: '4px',
-                                fontSize: '0.78rem',
-                                fontWeight: 600,
-                                cursor: saving ? 'default' : 'pointer',
-                                whiteSpace: 'nowrap',
-                                transition: 'background-color 0.15s ease'
-                              }}
-                              onMouseEnter={(e) => { e.currentTarget.style.background = '#059669'; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.background = '#10b981'; }}
-                            >
-                              Publish
-                            </button>
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* Card 2: Revision History & Audit Log */}
-              <div style={{
-                backgroundColor: '#ffffff',
-                border: '1px solid var(--neutral-border, #cbd5e1)',
-                borderRadius: '6px',
-                padding: '0.85rem 1rem',
-                boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.65rem'
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <Clock size={13} style={{ color: '#94a3b8' }} />
-                  <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>
-                    Revision History
-                  </span>
-                </div>
-
-                {template.revisionHistory.length === 0 ? (
-                  <div style={{ padding: '0.75rem 1rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.75rem', border: '1px dashed var(--neutral-border)', borderRadius: '5px' }}>
-                    No version history available.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '350px', overflowY: 'auto', paddingRight: '4px' }}>
-                    {template.revisionHistory.map((h, i) => {
-                      const hasLayout = !!(h.layoutBlocks && h.layoutBlocks.length > 0);
-                      const cleanTemplateVer = template.version.replace(/\s*\([^)]*\)/g, '').trim();
-                      const isCurrentActive = h.version === cleanTemplateVer && template.status === 'ACTIVE';
-                      const isCurrentDraft = h.version === cleanTemplateVer && template.status === 'DRAFT';
-                      const itemStatus = isCurrentActive
-                        ? 'ACTIVE'
-                        : (h.status === 'ACTIVE'
-                            ? 'ACTIVE'
-                            : (isCurrentDraft || h.status === 'DRAFT' ? 'DRAFT' : 'RETIRED'));
-                      
-                      const statusColor = 
-                        itemStatus === 'ACTIVE' ? { bg: '#d1fae5', text: '#065f46', border: '#6ee7b7', label: 'Active' } :
-                        itemStatus === 'DRAFT'  ? { bg: '#fef3c7', text: '#92400e', border: '#fcd34d', label: 'Draft' }  :
-                                                  { bg: '#fee2e2', text: '#991b1b', border: '#fca5a5', label: 'Retired' };
-
-                      return (
-                        <div 
-                          key={i} 
-                          onClick={() => hasLayout && handleRestoreRevision(h)}
-                          style={{ 
-                            padding: '0.5rem 0.65rem', 
-                            background: viewingRevisionVersion === h.version ? '#f0fdfa' : '#f9fafb', 
-                            borderRadius: '6px', 
-                            border: viewingRevisionVersion === h.version ? '1px solid #99f6e4' : '1px solid var(--neutral-border)', 
-                            fontSize: '0.75rem',
-                            cursor: hasLayout ? 'pointer' : 'default',
-                            transition: 'all 0.15s ease',
-                          }}
-                          onMouseEnter={e => { if (hasLayout && viewingRevisionVersion !== h.version) { e.currentTarget.style.background = '#e0f2fe'; e.currentTarget.style.borderColor = '#7dd3fc'; } }}
-                          onMouseLeave={e => { if (hasLayout && viewingRevisionVersion !== h.version) { e.currentTarget.style.background = '#f9fafb'; e.currentTarget.style.borderColor = 'var(--neutral-border)'; } }}
-                          title={hasLayout ? "Click to view this version in read-only mode" : "Version log details"}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 700, marginBottom: h.change ? '4px' : '0px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                              <span style={{ color: 'var(--text-primary)' }}>{h.version}</span>
-                              {viewingRevisionVersion === h.version && (
-                                <span style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--primary)', background: '#f0fdfa', border: '1px solid #99f6e4', padding: '0.01rem 0.2rem', borderRadius: '3px', textTransform: 'uppercase' }}>
-                                  VIEWING
-                                </span>
-                              )}
-                              <span className="badge" style={{ backgroundColor: statusColor.bg, color: statusColor.text, border: `1px solid ${statusColor.border}`, fontSize: '0.62rem', padding: '0.02rem 0.25rem', borderRadius: '3px', textTransform: 'uppercase', fontWeight: 700 }}>
-                                {statusColor.label}
-                              </span>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                              <span style={{ color: 'var(--text-muted)', fontSize: '0.68rem', fontWeight: 500 }}>{h.date}</span>
-                              {!isCurrentActive && !isCurrentDraft && (
-                                <button
-                                  type="button"
-                                  title={`Xóa phiên bản ${h.version}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteRevisionEntry(h.version);
-                                  }}
-                                  style={{
-                                    background: '#fee2e2',
-                                    border: '1px solid #fca5a5',
-                                    color: '#b91c1c',
-                                    borderRadius: '4px',
-                                    padding: '0.1rem 0.3rem',
-                                    fontSize: '0.65rem',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    transition: 'all 0.15s ease'
-                                  }}
-                                  onMouseEnter={(e) => { e.currentTarget.style.background = '#fca5a5'; }}
-                                  onMouseLeave={(e) => { e.currentTarget.style.background = '#fee2e2'; }}
-                                >
-                                  <Trash2 size={11} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                          
-                          {h.change && (
-                            <div style={{ color: 'var(--text-secondary)', fontSize: '0.72rem', wordBreak: 'break-word', whiteSpace: 'pre-line', lineHeight: '1.25' }}>
-                              {h.change}
-                            </div>
-                          )}
-                          
-                          <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'right' }}>
-                            By: {h.author || 'Admin'}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        </aside>
       </div>
+
+      <FormVersionsPopover<ReportRevisionEntry>
+        isOpen={versionsPopoverOpen}
+        anchorRect={versionsAnchorRect}
+        major={major}
+        minor={minor}
+        canEditVersion={!isLocked && template.status === 'DRAFT'}
+        onChangeMajor={handleMajorChange}
+        onChangeMinor={handleMinorChange}
+        status={template.status}
+        revisionHistory={template.revisionHistory}
+        viewingRevisionVersion={viewingRevisionVersion}
+        dateFormat={dateFormat}
+        onSelectRevision={handleRestoreRevision}
+        onDeleteRevision={handleDeleteRevisionEntry}
+        onClose={() => setVersionsPopoverOpen(false)}
+      />
+
+      <FormPublishModal
+        isOpen={publishModalOpen}
+        versionLabel={`v${major}.${minor}`}
+        effectiveDate={effectiveDate}
+        onChangeEffectiveDate={setEffectiveDate}
+        changeSummary={changeSummary}
+        onChangeSummary={setChangeSummary}
+        onAutoSuggest={() => {
+          const suggested = generateReportChangeSummary(initialBlocks, template.layoutBlocks, template.revisionHistory);
+          setChangeSummary(suggested);
+        }}
+        saving={saving}
+        onConfirm={() => { void handlePublish(); }}
+        onClose={() => setPublishModalOpen(false)}
+      />
+
+      {moreMenuOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            top: `${Math.min(window.innerHeight - 90, (moreAnchorRect?.bottom ?? 52) + 6)}px`,
+            right: `${Math.max(12, window.innerWidth - (moreAnchorRect?.right ?? window.innerWidth - 16))}px`,
+            minWidth: '140px',
+            background: 'var(--neutral-card)',
+            border: '1px solid var(--neutral-border)',
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
+            padding: '0.3rem',
+            zIndex: 9990,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.15rem'
+          }}
+        >
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            style={{ justifyContent: 'flex-start', padding: '0.4rem 0.65rem', color: 'var(--danger)' }}
+            onClick={() => {
+              setMoreMenuOpen(false);
+              handleDeleteActiveDraft();
+            }}
+          >
+            <Trash2 size={14} /> Delete
+          </button>
+        </div>
+      )}
 
       {/* ── Print Preview Portal ── */}
       {showPrintPreview && (

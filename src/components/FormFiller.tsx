@@ -86,6 +86,7 @@ import DateInput from './common/DateInput';
 import { LocationInputFiller } from './form/LocationInputFiller';
 import { PhotoFieldFiller } from './form/PhotoFieldFiller';
 import { FormattedNumberInput } from './form/FormattedNumberInput';
+import { FormFillerHeader } from './form/FormFillerHeader';
 
 const PrintFilledForm = lazy(() => import('./print/PrintFilledForm'));
 const PrintBlankForm = lazy(() => import('./print/PrintBlankForm'));
@@ -101,16 +102,15 @@ import {
   PenTool,
   Pencil,
   Trash2,
-  Printer,
   Star,
   Copy,
-  Save,
-  Share2,
   BarChart2,
   FileText,
-  Check,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Clock,
+  Lock,
+  History
 } from 'lucide-react';
 
 const parseSubtableValue = (val: string): Record<string, string>[] => {
@@ -316,6 +316,8 @@ interface FormFillerProps {
   preloadedFormTemplate?: FormTemplateISO;
   initialSubmissionTab?: 'form' | 'report';
   onOpenReportBuilder?: (formId: string) => void;
+  headerStatusSlot?: React.ReactNode;
+  footerSlot?: React.ReactNode;
 }
 
 
@@ -405,7 +407,9 @@ function FormFillerInner({
   isShortLinkFlow,
   preloadedFormTemplate,
   initialSubmissionTab,
-  onOpenReportBuilder
+  onOpenReportBuilder,
+  headerStatusSlot,
+  footerSlot
 }: FormFillerProps) {
 // #region STATE_HOOKS — useState, useEffect, auto-save, data loading (FormFillerInner)
 
@@ -956,6 +960,8 @@ function FormFillerInner({
     const shareUrl = isPublic ? cleanPublicUrl : internalUrl;
     navigator.clipboard.writeText(shareUrl)
       .then(() => {
+        setCopiedShareLink(true);
+        setTimeout(() => setCopiedShareLink(false), 2000);
         setLocalToast({
           message: isPublic 
             ? '✓ Đã sao chép liên kết công khai vào clipboard!'
@@ -975,23 +981,25 @@ function FormFillerInner({
   if (loading) {
     if (isShortLinkFlow) return null;
     return (
-      <div style={{ textAlign: 'center', padding: '5rem 2rem' }}>
-        <div style={{ fontSize: '1.2rem', color: 'var(--text-secondary)' }}>Loading digital template form...</div>
+      <div style={{ minHeight: '100vh', background: 'var(--neutral-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem' }}>
+        <div style={{ fontSize: '1.05rem', color: 'var(--text-secondary)' }}>Loading form...</div>
       </div>
     );
   }
 
   if (!process || !process.workflowFormsData || !process.workflowFormsData[formName]) {
     return (
-      <div className="paper-card" style={{ padding: '3rem 2rem', textAlign: 'center', maxWidth: '600px', margin: '2rem auto' }}>
-        <X size={48} style={{ color: '#ef4444', marginBottom: '1rem' }} />
-        <h3>Form template not found</h3>
-        <p>Could not locate the form "{formName}" in process "{process?.title || processId}".</p>
-        {onBack && (
-          <button className="btn btn-secondary" onClick={onBack} style={{ marginTop: '1rem' }}>
-            <ArrowLeft size={16} /> Back
-          </button>
-        )}
+      <div style={{ minHeight: '100vh', background: 'var(--neutral-bg)', padding: '2rem 1rem' }}>
+        <div className="paper-card" style={{ padding: '3rem 2rem', textAlign: 'center', maxWidth: '600px', margin: '2rem auto' }}>
+          <X size={48} style={{ color: '#ef4444', marginBottom: '1rem' }} />
+          <h3>Form template not found</h3>
+          <p>Could not locate the form "{formName}" in process "{process?.title || processId}".</p>
+          {onBack && (
+            <button className="btn btn-secondary" onClick={onBack} style={{ marginTop: '1rem' }}>
+              <ArrowLeft size={16} /> Back
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -1017,8 +1025,9 @@ function FormFillerInner({
     const viewUrl = `${window.location.origin}/f/${slug}/s/${submitResult.id}`;
     const reportUrl = `${window.location.origin}/f/${slug}/r/${submitResult.id}`;
     return (
-      <div style={{ maxWidth: '640px', margin: '3rem auto', padding: '0 1rem' }}>
-        <div className="paper-card" style={{ padding: '2.5rem 2rem', textAlign: 'center' }}>
+      <div style={{ minHeight: '100vh', background: 'var(--neutral-bg)', padding: '3rem 1rem' }}>
+        <div style={{ maxWidth: '640px', margin: '0 auto' }}>
+          <div className="paper-card" style={{ padding: '2.5rem 2rem', textAlign: 'center' }}>
           <div style={{
             width: '56px',
             height: '56px',
@@ -1124,6 +1133,7 @@ function FormFillerInner({
               </button>
             )}
           </div>
+        </div>
         </div>
       </div>
     );
@@ -2455,7 +2465,7 @@ function FormFillerInner({
                                   </thead>
                                   <tbody>
                                     {rows.map((row, rowIdx) => (
-                                      <tr key={rowIdx}>
+                                      <tr key={rowIdx} className="process-hover-row">
                                         {cols.map((col: any) => {
                                           if (col.type === 'static_text') {
                                             const sttAlign = col.align || 'left';
@@ -2526,12 +2536,13 @@ function FormFillerInner({
                                         <td style={{ border: '1px solid #e2e8f0', textAlign: 'center', padding: '1px', verticalAlign: 'middle' }}>
                                           <button
                                             type="button"
+                                            className="process-hover-reveal"
                                             onClick={() => {
                                               const newRows = rows.filter((_, i) => i !== rowIdx);
                                               updateRows(newRows.length === 0 ? [{}] : newRows);
                                             }}
                                             style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-                                            title="Xóa dòng này"
+                                            title="Delete"
                                             onMouseEnter={(e) => e.currentTarget.style.color = '#ef4444'}
                                             onMouseLeave={(e) => e.currentTarget.style.color = '#94a3b8'}
                                           >
@@ -3220,7 +3231,7 @@ function FormFillerInner({
                             const itemColId = getTableItemColumnId(block.tableColumns);
 
                             return [
-                              <tr key={row.id} style={{ borderBottom: bStyle === 'borderless' ? 'none' : '1px solid var(--neutral-border)' }}>
+                              <tr key={row.id} className="process-hover-row" style={{ borderBottom: bStyle === 'borderless' ? 'none' : '1px solid var(--neutral-border)' }}>
                               {(block.tableColumns || []).map((col: any) => {
                                 const colWidth = getColStyleWidth(col.id, col.width, block.tableColumns || []);
                                 const cellKey = `${block.id}_${row.id}_${col.id}`;
@@ -3705,9 +3716,10 @@ function FormFillerInner({
                                 {!effectiveReadOnly && isDeletable && (
                                   <button
                                     type="button"
+                                    className="process-hover-reveal"
                                     onClick={() => handleDeleteTableRow(block.id, row.id, block)}
                                     style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', padding: '2px' }}
-                                    title="Xóa dòng này"
+                                    title="Delete"
                                     onMouseEnter={e => e.currentTarget.style.color = '#ef4444'}
                                     onMouseLeave={e => e.currentTarget.style.color = '#94a3b8'}
                                   >
@@ -4239,16 +4251,55 @@ function FormFillerInner({
   const canvasMaxWidth = isA5Page ? '920px' : '820px';
 
   return (
-    <div style={{ maxWidth: canvasMaxWidth, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-      
+    <div style={{ minHeight: '100vh', width: '100%', background: 'var(--neutral-bg)', display: 'flex', flexDirection: 'column' }}>
+      <FormFillerHeader
+        showBackButton={initialSubmission ? Boolean(onBack) : (!isPublicGuestMode || Boolean(fromProcessParam))}
+        onBack={initialSubmission ? (isEditModeActive ? handleCancelEdit : (onBack || handleBackNavigation)) : handleBackNavigation}
+        isSubmissionMode={Boolean(initialSubmission)}
+        isEditModeActive={isEditModeActive}
+        isPublicViewOnly={isPublicViewOnly}
+        recordId={initialSubmission?.id}
+        processId={process?.id || processId}
+        formId={formTemplate.formId || formName}
+        formTitle={formTemplate.formTitle || formName}
+        formVersion={formTemplate.version || 'v0.1'}
+        submissionTab={submissionTab}
+        onSubmissionTabChange={setSubmissionTab}
+        showFocusToggle={(initialSubmission ? submissionTab === 'form' : true) && sections.length >= 1}
+        viewMode={viewMode}
+        onToggleViewMode={handleToggleViewMode}
+        showGuidanceToggle={initialSubmission ? submissionTab === 'form' : true}
+        isAllGuidanceExpanded={isAllGuidanceExpanded}
+        onToggleAllGuidance={handleToggleAllGuidance}
+        onPrint={handlePrintWYSIWYG}
+        canShare={initialSubmission ? Boolean(!isEditModeActive && currentShareUrl) : (!isPublicGuestMode && !effectiveReadOnly)}
+        copiedShareLink={copiedShareLink}
+        shareTitle={initialSubmission ? (submissionTab === 'report' ? 'Copy report link' : 'Copy record link') : (isPublic ? 'Copy public link' : 'Copy internal link')}
+        onShare={initialSubmission ? handleCopyCurrentLink : handleCopyShareLink}
+        canEdit={initialSubmission ? (submissionTab === 'form' ? Boolean(effectiveReadOnly && canAmend) : Boolean(onOpenReportBuilder)) : false}
+        onStartEdit={() => {
+          if (submissionTab === 'form') {
+            setIsEditModeActive(true);
+          } else if (onOpenReportBuilder && initialSubmission) {
+            onOpenReportBuilder(rawFormTemplate?.formId || initialSubmission.formId);
+          }
+        }}
+        onCancelEdit={handleCancelEdit}
+        showSubmitButton={!initialSubmission && !effectiveReadOnly}
+        submitting={submitting}
+        onSubmit={handleSubmitForm}
+        headerStatusSlot={headerStatusSlot}
+      />
 
+      <main style={{ flex: 1, width: '100%', padding: '1.5rem 1rem 3rem 1rem', boxSizing: 'border-box' }}>
+        <div style={{ maxWidth: canvasMaxWidth, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
       {/* Local Device Submission History Card */}
       {!readOnly && isPublicGuestMode && localSubmissions.length > 0 && (
         <div className="paper-card" style={{ padding: '0.85rem 1.25rem', border: '1px solid var(--neutral-border)', background: 'var(--neutral-bg, #f8fafc)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              📋 Phiếu đã gửi từ thiết bị này ({localSubmissions.length})
+            <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+              <History size={13} /> Submitted from this device ({localSubmissions.length})
             </span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
@@ -4260,12 +4311,12 @@ function FormFillerInner({
                     {formatDateBySetting(item.submittedAt, dateFormat)} {new Date(item.submittedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                   </span>
                   {item.signedOff ? (
-                    <span style={{ fontSize: '0.7rem', color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: '2px', fontWeight: 600 }}>
-                      🔒 Đã ký duyệt
+                    <span style={{ fontSize: '0.7rem', color: '#10b981', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                      <Lock size={11} /> Verified
                     </span>
                   ) : (
-                    <span style={{ fontSize: '0.7rem', color: '#f59e0b', display: 'inline-flex', alignItems: 'center', gap: '2px', fontWeight: 600 }}>
-                      🕒 Chờ duyệt
+                    <span style={{ fontSize: '0.7rem', color: '#f59e0b', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                      <Clock size={11} /> Pending
                     </span>
                   )}
                 </div>
@@ -4275,7 +4326,7 @@ function FormFillerInner({
                     className="btn btn-secondary btn-sm"
                     style={{ fontSize: '0.75rem', padding: '0.2rem 0.6rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                   >
-                    👁 Xem
+                    <Eye size={12} /> View
                   </a>
                   {!item.signedOff && (
                     <a
@@ -4283,380 +4334,12 @@ function FormFillerInner({
                       className="btn btn-primary btn-sm"
                       style={{ fontSize: '0.75rem', padding: '0.2rem 0.6rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                     >
-                      ✏️ Sửa
+                      <Pencil size={12} /> Edit
                     </a>
                   )}
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* Unified Executive Header Toolbar for Submission View / Edit / Fill */}
-      {initialSubmission ? (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', gap: '0.5rem', width: '100%' }}>
-          {/* Left Context: Back button + Submission ID + Segmented Tab [ Form | Report ] */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'nowrap', flexShrink: 0 }}>
-            {onBack && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={isEditModeActive ? handleCancelEdit : onBack}
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '28px', height: '28px', padding: 0 }}
-                title={isEditModeActive ? "Discard changes and return to view" : (isPublicGuestMode ? "Back to form" : "Back")}
-              >
-                <ArrowLeft size={14} />
-              </button>
-            )}
-
-            {isEditModeActive ? (
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#1e40af', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                <Pencil size={13} /> Edit Record <code style={{ fontFamily: 'monospace' }}>{initialSubmission.id}</code>
-              </span>
-            ) : (
-              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                Record <code style={{ fontFamily: 'monospace', color: 'var(--primary)' }}>{initialSubmission.id}</code>
-              </span>
-            )}
-          </div>
-
-          {/* Right Actions: Focus mode + Dynamic Link Box + Print + Edit */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'nowrap', flexShrink: 0 }}>
-            {/* Focus Mode Switch Toggle - Only in Form tab */}
-            {submissionTab === 'form' && sections.length >= 1 && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', marginRight: '0.15rem' }}>
-                <label
-                  onClick={handleToggleViewMode}
-                  style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.78rem', margin: 0, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
-                >
-                  Focus mode
-                </label>
-                <button
-                  type="button"
-                  onClick={handleToggleViewMode}
-                  style={{
-                    width: '30px',
-                    height: '16px',
-                    borderRadius: '8px',
-                    background: viewMode === 'focus' ? 'var(--primary)' : '#cbd5e1',
-                    border: 'none',
-                    cursor: 'pointer',
-                    position: 'relative',
-                    padding: '2px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    transition: 'background-color 0.2s ease',
-                    outline: 'none',
-                    flexShrink: 0
-                  }}
-                  title={viewMode === 'focus' ? 'Section focus mode (On)' : 'Full form view (Off)'}
-                >
-                  <span
-                    style={{
-                      width: '12px',
-                      height: '12px',
-                      borderRadius: '50%',
-                      background: '#ffffff',
-                      boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
-                      transform: viewMode === 'focus' ? 'translateX(14px)' : 'translateX(0px)',
-                      transition: 'transform 0.2s ease',
-                      display: 'block'
-                    }}
-                  />
-                </button>
-              </div>
-            )}
-
-            {/* Contextual View Switcher: Xem báo cáo / Xem phiếu gốc */}
-            {!isEditModeActive && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setSubmissionTab(submissionTab === 'form' ? 'report' : 'form')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.3rem',
-                  fontSize: '0.78rem',
-                  padding: '0.25rem 0.65rem',
-                  whiteSpace: 'nowrap',
-                  color: 'var(--primary)',
-                  borderColor: '#99f6e4',
-                  background: submissionTab === 'form' ? '#f0fdfa' : '#ffffff'
-                }}
-                title={submissionTab === 'form' ? 'View KPI evaluation report & charts' : 'Return to original form'}
-              >
-                {submissionTab === 'form' ? (
-                  <>
-                    <BarChart2 size={13} style={{ color: 'var(--primary)' }} />
-                    <span>View Report</span>
-                  </>
-                ) : (
-                  <>
-                    <FileText size={13} style={{ color: 'var(--primary)' }} />
-                    <span>View Form</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {/* 1-Click Share Button */}
-            {!isEditModeActive && currentShareUrl && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleCopyCurrentLink}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.25rem',
-                  fontSize: '0.78rem',
-                  padding: '0.25rem 0.65rem',
-                  whiteSpace: 'nowrap',
-                  background: copiedShareLink ? '#dcfce7' : undefined,
-                  color: copiedShareLink ? '#15803d' : undefined,
-                  borderColor: copiedShareLink ? '#86efac' : undefined,
-                  transition: 'all 0.15s ease'
-                }}
-                title={submissionTab === 'report' ? 'Copy report link' : 'Copy record link'}
-              >
-                {copiedShareLink ? (
-                  <>
-                    <Check size={13} />
-                    <span>Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 size={13} />
-                    <span>Share</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {isEditModeActive ? (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleSubmitForm}
-                disabled={submitting}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', padding: '0.25rem 0.75rem', whiteSpace: 'nowrap' }}
-              >
-                <Save size={13} />
-                <span>{submitting ? 'Saving...' : 'Save Changes'}</span>
-              </button>
-            ) : (
-              <>
-                {/* Guidance toggle */}
-                {submissionTab === 'form' && (
-                  <button
-                    type="button"
-                    onClick={handleToggleAllGuidance}
-                    style={{
-                      background: isAllGuidanceExpanded ? '#f0fdfa' : 'none',
-                      border: `1px solid ${isAllGuidanceExpanded ? '#0d9488' : 'var(--neutral-border)'}`,
-                      color: isAllGuidanceExpanded ? '#0f766e' : 'var(--text-secondary)',
-                      padding: '0.25rem 0.55rem',
-                      borderRadius: '6px',
-                      fontSize: '0.78rem',
-                      fontWeight: isAllGuidanceExpanded ? 600 : 500,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.3rem',
-                      transition: 'all 0.2s',
-                      boxShadow: isAllGuidanceExpanded ? '0 1px 2px rgba(13, 148, 136, 0.12)' : 'none',
-                      whiteSpace: 'nowrap'
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = isAllGuidanceExpanded ? '#e6fffa' : '#f8fafc';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = isAllGuidanceExpanded ? '#f0fdfa' : 'none';
-                    }}
-                    title={isAllGuidanceExpanded ? "Collapse all guidance (clean print)" : "Expand all guidance (print with guidance)"}
-                  >
-                    <span style={{ fontSize: '0.8rem', lineHeight: 1, filter: isAllGuidanceExpanded ? 'none' : 'grayscale(100%) opacity(0.7)' }}>💡</span>
-                    <span>Guidance</span>
-                    <span style={{
-                      width: '5px',
-                      height: '5px',
-                      borderRadius: '50%',
-                      background: isAllGuidanceExpanded ? '#0d9488' : '#94a3b8',
-                      marginLeft: '1px'
-                    }} />
-                  </button>
-                )}
-
-                {/* Nút In WYSIWYG 1 chạm */}
-                <button 
-                  type="button"
-                  className="btn btn-secondary btn-sm" 
-                  onClick={handlePrintWYSIWYG}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.78rem', padding: '0.25rem 0.55rem', whiteSpace: 'nowrap' }}
-                  title={submissionTab === 'report' ? 'Print evaluation report' : 'Print form (WYSIWYG)'}
-                >
-                  <Printer size={13} style={{ color: '#0d9488' }} />
-                  <span>Print</span>
-                </button>
-
-                {/* Chỉnh sửa button */}
-                {submissionTab === 'form' ? (
-                  effectiveReadOnly && canAmend && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => setIsEditModeActive(true)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.78rem', padding: '0.25rem 0.65rem', whiteSpace: 'nowrap' }}
-                    >
-                      <Pencil size={13} />
-                      <span>Edit</span>
-                    </button>
-                  )
-                ) : (
-                  onOpenReportBuilder && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => onOpenReportBuilder(rawFormTemplate?.formId || initialSubmission.formId)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.78rem', padding: '0.25rem 0.65rem', whiteSpace: 'nowrap' }}
-                    >
-                      <Pencil size={13} />
-                      <span>Edit</span>
-                    </button>
-                  )
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      ) : (
-        /* Standalone Header for regular form filling */
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', gap: '0.5rem', width: '100%' }}>
-          <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            {(!isPublicGuestMode || Boolean(fromProcessParam)) && (
-              <button className="btn btn-secondary btn-sm" onClick={handleBackNavigation} style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', padding: '0.25rem 0.5rem' }}>
-                <ArrowLeft size={14} /> Back
-              </button>
-            )}
-            {isPublicViewOnly && (
-              <span style={{ fontSize: '0.78rem', color: '#64748b', background: '#f1f5f9', padding: '0.25rem 0.55rem', borderRadius: '4px', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-                <Eye size={12} />
-                <span>View Only</span>
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'nowrap', flexShrink: 0 }}>
-            {/* Focus Mode Switch Toggle */}
-            {sections.length >= 1 && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginRight: '0.25rem' }}>
-                <label
-                  onClick={handleToggleViewMode}
-                  style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.8rem', margin: 0, cursor: 'pointer', userSelect: 'none' }}
-                >
-                  Focus mode
-                </label>
-                <button
-                  type="button"
-                  onClick={handleToggleViewMode}
-                  style={{
-                    width: '32px',
-                    height: '18px',
-                    borderRadius: '9px',
-                    background: viewMode === 'focus' ? 'var(--primary)' : '#cbd5e1',
-                    border: 'none',
-                    cursor: 'pointer',
-                    position: 'relative',
-                    padding: '2px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    transition: 'background-color 0.2s ease',
-                    outline: 'none'
-                  }}
-                  title={viewMode === 'focus' ? 'Section focus mode (On)' : 'Full form view (Off)'}
-                >
-                  <span
-                    style={{
-                      width: '14px',
-                      height: '14px',
-                      borderRadius: '50%',
-                      background: '#ffffff',
-                      boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
-                      transform: viewMode === 'focus' ? 'translateX(14px)' : 'translateX(0px)',
-                      transition: 'transform 0.2s ease',
-                      display: 'block'
-                    }}
-                  />
-                </button>
-              </div>
-            )}
-
-            {/* Guidance Toggle Button */}
-            <button
-              type="button"
-              onClick={handleToggleAllGuidance}
-              style={{
-                background: isAllGuidanceExpanded ? '#f0fdfa' : 'none',
-                border: `1px solid ${isAllGuidanceExpanded ? '#0d9488' : 'var(--neutral-border)'}`,
-                color: isAllGuidanceExpanded ? '#0f766e' : 'var(--text-secondary)',
-                padding: '0.25rem 0.55rem',
-                borderRadius: '6px',
-                fontSize: '0.78rem',
-                fontWeight: isAllGuidanceExpanded ? 600 : 500,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                transition: 'all 0.2s',
-                boxShadow: isAllGuidanceExpanded ? '0 1px 2px rgba(13, 148, 136, 0.12)' : 'none',
-                whiteSpace: 'nowrap'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = isAllGuidanceExpanded ? '#e6fffa' : '#f8fafc';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = isAllGuidanceExpanded ? '#f0fdfa' : 'none';
-              }}
-              title={isAllGuidanceExpanded ? "Collapse all guidance (clean print)" : "Expand all guidance (print with guidance)"}
-            >
-              <span style={{ fontSize: '0.8rem', lineHeight: 1, filter: isAllGuidanceExpanded ? 'none' : 'grayscale(100%) opacity(0.7)' }}>💡</span>
-              <span>Guidance</span>
-              <span style={{
-                width: '5px',
-                height: '5px',
-                borderRadius: '50%',
-                background: isAllGuidanceExpanded ? '#0d9488' : '#94a3b8',
-                marginLeft: '1px'
-              }} />
-            </button>
-
-            {/* Nút In WYSIWYG 1 chạm */}
-            <button 
-              type="button"
-              className="btn btn-secondary btn-sm" 
-              onClick={handlePrintWYSIWYG}
-              style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.35rem 0.75rem' }}
-              title="Print form (WYSIWYG)"
-            >
-              <Printer size={13} style={{ color: '#0d9488' }} />
-              <span>Print</span>
-            </button>
-
-            {/* Single Copy Link Button */}
-            {!isPublicGuestMode && !effectiveReadOnly && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleCopyShareLink}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', padding: '0.35rem 0.75rem' }}
-                title={isPublic ? "Copy public form link" : "Copy internal form link (sign-in required)"}
-              >
-                <Link2 size={13} />
-                <span>Copy Link</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -4929,14 +4612,16 @@ function FormFillerInner({
 
         {/* Static layout-driven footer matching paper printouts & Form Builder */}
         <div style={{
-          borderTop: '1px solid #334155',
-          paddingTop: '0.5rem',
+          marginTop: '1.75rem',
+          borderTop: '1px solid var(--neutral-border)',
+          paddingTop: '0.75rem',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          fontSize: '0.65rem',
+          fontSize: '0.72rem',
           color: 'var(--text-muted)',
-          fontFamily: 'monospace'
+          fontFamily: 'monospace',
+          opacity: 0.85
         }}>
           <span>{formTemplate.formId || 'N/A'}</span>
           <span>{formatFormVersion(formTemplate.version || 'v0.1', formTemplate.status, formTemplate.effectiveDate, formTemplate.updatedAt)}</span>
@@ -4946,59 +4631,9 @@ function FormFillerInner({
       </fieldset>
       )}
 
-      {/* Action Footer Bar (Only shown in Edit or Fill mode, completely hidden in View mode) */}
-      {!effectiveReadOnly && (
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '0.75rem',
-          padding: '0.5rem 0 2rem 0'
-        }}>
-          <div>
-            {isEditModeActive ? (
-              <button 
-                type="button" 
-                className="btn btn-secondary" 
-                onClick={handleCancelEdit}
-                disabled={submitting}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                <ArrowLeft size={14} />
-                <span>Cancel</span>
-              </button>
-            ) : (onBack || fromProcessParam) ? (
-              <button 
-                type="button" 
-                className="btn btn-secondary" 
-                onClick={handleBackNavigation}
-                disabled={submitting}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                <ArrowLeft size={14} />
-                <span>Cancel</span>
-              </button>
-            ) : null}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <button 
-              type="button" 
-              className="btn btn-primary" 
-              onClick={handleSubmitForm}
-              disabled={submitting}
-              style={{ padding: '0.5rem 2rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-            >
-              {isEditModeActive && <Save size={15} />}
-              <span>
-                {submitting 
-                  ? (isEditModeActive ? 'Saving...' : 'Submitting...') 
-                  : (isEditModeActive ? 'Save Changes' : 'Submit')}
-              </span>
-            </button>
-          </div>
+      {footerSlot}
         </div>
-      )}
+      </main>
 
       {/* Floating Local Toast Notification */}
       {localToast && (

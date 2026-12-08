@@ -1722,3 +1722,43 @@ export function getEffectiveFirstSumColIdx(
     ? firstActiveColIdx
     : fallbackColIdx;
 }
+
+/**
+ * Pure helper returning a shallow-copied list of workflow steps with trashed form IDs
+ * excluded from display/BPMN rendering while leaving source state intact for Restore.
+ */
+export function filterTrashedFormsFromSteps(
+  steps: ProcessStep[],
+  trashedFormIds: ReadonlySet<string>
+): ProcessStep[] {
+  if (!trashedFormIds || trashedFormIds.size === 0 || !Array.isArray(steps)) {
+    return steps;
+  }
+  return steps.map((step) => {
+    if (!step.producesForm) return step;
+    const rawNames = step.formNames && step.formNames.length > 0
+      ? step.formNames.map(n => (n || '').trim()).filter(Boolean)
+      : (step.formName ? [step.formName.trim()] : []);
+    const visibleNames = rawNames.filter(name => !trashedFormIds.has(name));
+    if (visibleNames.length === rawNames.length) return step;
+    return {
+      ...step,
+      formName: visibleNames[0] || '',
+      formNames: visibleNames,
+      producesForm: visibleNames.length > 0
+    };
+  });
+}
+
+/**
+ * Formats a form version string into a compact lowercase `vX.Y` label for studio rows.
+ */
+export function normalizeCompactFormVersion(rawVersion?: string): string {
+  const raw = (rawVersion || '').trim();
+  if (!raw) return 'v0.1';
+  let clean = raw.replace(/\s*\(draft\)/gi, '').replace(/\s*\([^)]*\)/g, '').trim();
+  clean = clean.replace(/[-.\s]*(\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}\.\d{4})$/, '').trim();
+  if (!clean) return 'v0.1';
+  const normalized = clean.replace(/^[vV]/, 'v');
+  return normalized.startsWith('v') ? normalized : `v${normalized}`;
+}

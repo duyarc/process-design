@@ -213,12 +213,12 @@ export const LocationInputFiller: React.FC<LocationInputFillerProps> = ({
                   gap: '2px',
                   padding: '2px 5px',
                   borderRadius: '3px',
-                  color: 'var(--primary)',
+                  color: 'var(--text-secondary)',
                   fontSize: '0.72rem',
                   fontWeight: 600,
                   textDecoration: 'none',
-                  background: '#f0fdfa',
-                  border: '1px solid rgba(13, 148, 136, 0.2)'
+                  background: '#f8fafc',
+                  border: '1px solid var(--neutral-border)'
                 }}
                 title="Mở trên Google Maps"
               >
@@ -238,9 +238,9 @@ export const LocationInputFiller: React.FC<LocationInputFillerProps> = ({
                     gap: '2px',
                     padding: '2px 6px',
                     borderRadius: '3px',
-                    border: '1px solid var(--primary)',
-                    background: '#f0fdfa',
-                    color: 'var(--primary)',
+                    border: '1px solid var(--neutral-border)',
+                    background: '#ffffff',
+                    color: 'var(--text-secondary)',
                     fontSize: '0.72rem',
                     fontWeight: 600,
                     cursor: isLocating ? 'wait' : 'pointer'
@@ -328,9 +328,9 @@ export const LocationInputFiller: React.FC<LocationInputFillerProps> = ({
                 fontSize: '0.72rem',
                 fontWeight: 600,
                 borderRadius: '4px',
-                border: '1px solid var(--primary)',
-                background: '#f0fdfa',
-                color: 'var(--primary)',
+                border: '1px solid var(--neutral-border)',
+                background: '#ffffff',
+                color: 'var(--text-secondary)',
                 cursor: isLocating ? 'wait' : 'pointer',
                 whiteSpace: 'nowrap',
                 flexShrink: 0,

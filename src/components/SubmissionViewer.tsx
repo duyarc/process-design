@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import type { Submission, FormTemplateISO } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -51,6 +51,8 @@ export const SubmissionViewer: React.FC<SubmissionViewerProps> = ({
   );
   const [verificationNotes, setVerificationNotes] = useState('');
   const [signingOff, setSigningOff] = useState(false);
+  const verificationCardRef = useRef<HTMLDivElement>(null);
+  const supervisorInputRef = useRef<HTMLInputElement>(null);
 
   const fallbackRoute = isInternalMode
     ? '/submissions'
@@ -146,9 +148,9 @@ export const SubmissionViewer: React.FC<SubmissionViewerProps> = ({
 
   if (loading) {
     return (
-      <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ minHeight: '100vh', background: 'var(--neutral-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div style={{ fontSize: '1rem', color: 'var(--text-secondary)' }}>
-          Đang xác thực và tải bản ghi phiếu...
+          Loading submission...
         </div>
       </div>
     );
@@ -163,9 +165,157 @@ export const SubmissionViewer: React.FC<SubmissionViewerProps> = ({
   const effectiveFormName = (formName === 'submission' && submission.formId)
     ? submission.formId : formName;
 
+  const headerStatusSlot = isInternalMode ? (
+    submission.supervisorSignoff ? (
+      <button
+        type="button"
+        onClick={() => verificationCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '0.3rem',
+          height: '28px',
+          padding: '0 0.6rem',
+          borderRadius: '999px',
+          fontSize: '0.75rem',
+          fontWeight: 600,
+          background: '#f0fdf4',
+          color: '#15803d',
+          border: '1px solid #bbf7d0',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap'
+        }}
+        title="View verification details"
+      >
+        <CheckCircle2 size={13} />
+        <span>Verified</span>
+      </button>
+    ) : canVerify ? (
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        onClick={() => {
+          verificationCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(() => supervisorInputRef.current?.focus(), 250);
+        }}
+        style={{
+          height: '32px',
+          padding: '0 0.85rem',
+          fontSize: '0.8rem',
+          margin: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '0.35rem',
+          whiteSpace: 'nowrap'
+        }}
+      >
+        <CheckCircle size={13} />
+        <span>Verify</span>
+      </button>
+    ) : (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '0.3rem',
+          fontSize: '0.76rem',
+          fontWeight: 500,
+          color: 'var(--text-secondary)',
+          whiteSpace: 'nowrap'
+        }}
+      >
+        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
+        <span>Pending</span>
+      </span>
+    )
+  ) : undefined;
+
+  const verificationFooterSlot =
+    isInternalMode && (submission.supervisorSignoff || canVerify) ? (
+      <div
+        ref={verificationCardRef}
+        className="paper-card no-print"
+        style={{
+          padding: '1.1rem 1.5rem',
+          border: '1px solid var(--neutral-border)',
+          margin: 0
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', paddingBottom: '0.5rem', borderBottom: '1px solid var(--neutral-border)' }}>
+          <h4 style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', margin: 0, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <UserCheck size={14} style={{ color: 'var(--primary)' }} />
+            <span>Supervisor QMS Verification</span>
+          </h4>
+          {submission.supervisorSignoff ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', padding: '0.15rem 0.5rem', borderRadius: '12px', fontSize: '0.72rem', fontWeight: 600, background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' }}>
+              <CheckCircle2 size={12} />
+              <span>Verified &amp; Sealed</span>
+            </span>
+          ) : (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: '#b45309' }}>
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
+              <span>Pending Review</span>
+            </span>
+          )}
+        </div>
+
+        {submission.supervisorSignoff ? (
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-primary)', display: 'flex', flexWrap: 'wrap', gap: '0.75rem 1.5rem', alignItems: 'center' }}>
+            <div>
+              <span style={{ color: 'var(--text-secondary)' }}>Verified by: </span>
+              <strong>{submission.supervisorSignoff.signedBy}</strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--text-secondary)' }}>Date: </span>
+              <span>{new Date(submission.supervisorSignoff.signedAt).toLocaleString('en-GB')}</span>
+            </div>
+            {submission.supervisorSignoff.notes && (
+              <div style={{ width: '100%', background: '#f8fafc', padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid var(--neutral-border)', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                <strong>Notes:</strong> {submission.supervisorSignoff.notes}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(220px, 1.5fr) auto', gap: '0.65rem', alignItems: 'end' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+              <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Supervisor Signature Name *</label>
+              <input
+                ref={supervisorInputRef}
+                type="text"
+                value={supervisorName}
+                onChange={(e) => setSupervisorName(e.target.value)}
+                placeholder="Enter supervisor name"
+                style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+              <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Review Notes (optional)</label>
+              <input
+                type="text"
+                value={verificationNotes}
+                onChange={(e) => setVerificationNotes(e.target.value)}
+                placeholder="Review observations..."
+                style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={signingOff}
+              onClick={() => handleSignOffSubmit(submission.id)}
+              className="btn btn-primary btn-sm"
+              style={{ height: '34px', padding: '0 1rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', margin: 0, whiteSpace: 'nowrap' }}
+            >
+              <CheckCircle size={14} />
+              <span>{signingOff ? 'Signing off...' : 'Verify & Sign Off'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+    ) : undefined;
+
   return (
     <div style={{ width: '100%', margin: '0 auto' }}>
-      {/* FormFiller handles the unified executive toolbar & minimalist form canvas */}
+      {/* FormFiller handles the unified 52px sticky studio header & minimalist form canvas */}
       <FormFiller
         processId={effectiveProcessId}
         formName={effectiveFormName}
@@ -180,92 +330,13 @@ export const SubmissionViewer: React.FC<SubmissionViewerProps> = ({
         preloadedFormTemplate={bundledFormTemplate || undefined}
         onOpenReportBuilder={isInternalMode ? onOpenReportBuilder : undefined}
         onBack={onBack || (() => navigate(isInternalMode ? '/submissions' : `/f/${encodeURIComponent(effectiveFormName)}`))}
+        headerStatusSlot={headerStatusSlot}
+        footerSlot={verificationFooterSlot}
         onSubmitSuccess={async () => {
-          setToast({ message: 'Đã cập nhật dữ liệu phiếu thành công!', type: 'success' });
+          setToast({ message: 'Submission updated.', type: 'success' });
           await fetchSubmission();
         }}
       />
-
-      {isInternalMode && (submission.supervisorSignoff || canVerify) && (
-        <div
-          className="paper-card no-print"
-          style={{
-            maxWidth: '820px',
-            margin: '1rem auto 2rem auto',
-            padding: '1.1rem 1.5rem',
-            border: '1px solid var(--neutral-border)'
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', paddingBottom: '0.5rem', borderBottom: '1px solid var(--neutral-border)' }}>
-            <h4 style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px', margin: 0, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <UserCheck size={14} style={{ color: 'var(--primary)' }} />
-              <span>Supervisor QMS Verification</span>
-            </h4>
-            {submission.supervisorSignoff ? (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', padding: '0.15rem 0.5rem', borderRadius: '12px', fontSize: '0.72rem', fontWeight: 600, background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0' }}>
-                <CheckCircle2 size={12} />
-                <span>Verified & Sealed</span>
-              </span>
-            ) : (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: '#b45309' }}>
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
-                <span>Pending Review</span>
-              </span>
-            )}
-          </div>
-
-          {submission.supervisorSignoff ? (
-            <div style={{ fontSize: '0.82rem', color: 'var(--text-primary)', display: 'flex', flexWrap: 'wrap', gap: '0.75rem 1.5rem', alignItems: 'center' }}>
-              <div>
-                <span style={{ color: 'var(--text-secondary)' }}>Verified by: </span>
-                <strong>{submission.supervisorSignoff.signedBy}</strong>
-              </div>
-              <div>
-                <span style={{ color: 'var(--text-secondary)' }}>Date: </span>
-                <span>{new Date(submission.supervisorSignoff.signedAt).toLocaleString('en-GB')}</span>
-              </div>
-              {submission.supervisorSignoff.notes && (
-                <div style={{ width: '100%', background: '#f8fafc', padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid var(--neutral-border)', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  <strong>Notes:</strong> {submission.supervisorSignoff.notes}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(220px, 1.5fr) auto', gap: '0.65rem', alignItems: 'end' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Supervisor Signature Name *</label>
-                <input
-                  type="text"
-                  value={supervisorName}
-                  onChange={(e) => setSupervisorName(e.target.value)}
-                  placeholder="Enter supervisor name"
-                  style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
-                />
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                <label style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Review Notes (optional)</label>
-                <input
-                  type="text"
-                  value={verificationNotes}
-                  onChange={(e) => setVerificationNotes(e.target.value)}
-                  placeholder="Review observations..."
-                  style={{ height: '34px', padding: '0 0.6rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '6px' }}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={signingOff}
-                onClick={() => handleSignOffSubmit(submission.id)}
-                className="btn btn-primary btn-sm"
-                style={{ height: '34px', padding: '0 1rem', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', margin: 0, whiteSpace: 'nowrap' }}
-              >
-                <CheckCircle size={14} />
-                <span>{signingOff ? 'Signing off...' : 'Verify & Sign Off'}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
 
       {toast && (
         <div style={{ position: 'fixed', bottom: '1.5rem', right: '1.5rem', zIndex: 9999, display: 'flex', alignItems: 'center', gap: '0.6rem', padding: '0.75rem 1.1rem', background: toast.type === 'success' ? '#065f46' : '#991b1b', color: '#ffffff', borderRadius: '8px', boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)', fontSize: '0.85rem', fontWeight: 500 }}>

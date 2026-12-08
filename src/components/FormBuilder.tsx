@@ -18,11 +18,11 @@ import {
   PenTool, 
   Camera, 
   Grid,
+  LayoutGrid,
   Copy,
   AlignLeft,
   AlignCenter,
   AlignRight,
-  GitBranch,
   Rows2,
   Columns2,
   Link,
@@ -31,33 +31,45 @@ import {
   EyeOff,
   CheckSquare,
   Printer,
+  Download,
   Star,
   SquareDashed,
   Table as TableIcon,
   CircleDot,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Check,
   SlidersHorizontal,
   Sparkles,
   RotateCcw,
   PanelTop,
+  PanelRight,
+  MoreHorizontal,
   Zap,
   GripVertical,
   Image as ImageIcon,
   MapPin
 } from 'lucide-react';
-import PrintBlankForm from './print/PrintBlankForm';
+import AutoSaveButton from './common/AutoSaveButton';
 import ConfirmModal from './common/ConfirmModal';
-import DateInput from './common/DateInput';
 import InCanvasGuidanceEditor from './form/InCanvasGuidanceEditor';
 import InCanvasLabelField from './form/InCanvasLabelField';
 import InCanvasImageField from './form/InCanvasImageField';
 import InCanvasColSpanToggle from './form/InCanvasColSpanToggle';
-import ImageGalleryModal from './form/ImageGalleryModal';
 import TableSummaryFooter from './form/table/TableSummaryFooter';
-import CopySectionModal from './form/CopySectionModal';
+import FormVersionsPopover from './form/FormVersionsPopover';
+import FormPublishModal from './form/FormPublishModal';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
+import { useToast } from '../context/ToastContext';
+import { useAutoSave, type AutoSaveContext } from '../hooks/useAutoSave';
+import { useUnsavedNavigationGuard } from '../hooks/useUnsavedNavigationGuard';
+import { getCachedForm, setCachedForm, invalidateCachedForm, prefetchFormTemplate } from '../utils/formCache';
+
+const PrintBlankForm = React.lazy(() => import('./print/PrintBlankForm'));
+const CopySectionModal = React.lazy(() => import('./form/CopySectionModal'));
+const ImageGalleryModal = React.lazy(() => import('./form/ImageGalleryModal'));
 
 interface FormBuilderProps {
   formName: string;
@@ -88,6 +100,9 @@ interface FormBuilderProps {
    * Trả về Promise<boolean>: true = thành công, false = thất bại.
    */
   onUnlinkFromProcess?: () => Promise<boolean>;
+  isPersistedInDb?: boolean;
+  onFormDeleted?: (formId: string, opts?: { unsaved?: boolean; alreadyTrashed?: boolean }) => void | Promise<void>;
+  onOpenLinkedProcess?: () => void;
 }
 
 
@@ -510,7 +525,7 @@ export const getFormSnapshot = (data: {
   defaultGuidanceExpanded?: boolean;
   effectiveDate?: string;
   layoutBlocks: LayoutBlockISO[];
-  revisionHistory: FormRevisionEntry[];
+  revisionHistory?: FormRevisionEntry[];
 }) => {
   return JSON.stringify({
     formId: data.formId,
@@ -522,8 +537,7 @@ export const getFormSnapshot = (data: {
     defaultFocusMode: data.defaultFocusMode ?? false,
     defaultGuidanceExpanded: data.defaultGuidanceExpanded ?? false,
     effectiveDate: data.effectiveDate,
-    layoutBlocks: data.layoutBlocks,
-    revisionHistory: data.revisionHistory
+    layoutBlocks: data.layoutBlocks
   });
 };
 
@@ -1110,40 +1124,57 @@ function InCanvasTitleHeader({
 
 // #endregion HELPER_COMPONENTS
 
-export default function FormBuilder({ formName, initialData, onSave, onClose, linkedProcessId, linkedProcessTitle, linkedWorkSteps, onUnlinkFromProcess }: FormBuilderProps) {
+export default function FormBuilder({ formName, initialData, onSave, onClose, linkedProcessId, linkedProcessTitle, linkedWorkSteps, onUnlinkFromProcess, isPersistedInDb = true, onFormDeleted, onOpenLinkedProcess }: FormBuilderProps) {
 // #region STATE_HOOKS — 59 useState, useRef, useEffect, computed values
 
   const { currentUser } = useAuth();
-  // 1. Core Layout State
-  const [formId, setFormId] = useState(initialData?.formId || `FM-${formName.toUpperCase().replace(/[^A-Z0-9]/g, '-')}-001`);
-  const [formTitle, setFormTitle] = useState(initialData?.formTitle || formName);
+  const { dateFormat } = useSettings();
+  const { showToast } = useToast();
+  const [formIdError, setFormIdError] = useState<string | null>(null);
+  const persistedInDbRef = useRef<boolean>(isPersistedInDb);
+  useEffect(() => {
+    persistedInDbRef.current = isPersistedInDb;
+  }, [isPersistedInDb]);
+  // 1. Core Layout State (Frame-0 hydration from initialData or SWR cache avoids empty/spinner flash)
+  const [{ syncCached, bootData, bootBlocks }] = useState(() => {
+    const preloaded = Boolean(initialData?.layoutBlocks && initialData.layoutBlocks.length > 0);
+    const cached = preloaded ? null : getCachedForm(initialData?.formId || formName);
+    const seed: any = preloaded ? initialData : (cached || initialData);
+    const rawBlocks = seed?.layout_blocks ?? seed?.layoutBlocks;
+    let parsedBlocks: LayoutBlockISO[] = [];
+    try {
+      parsedBlocks = rawBlocks ? (typeof rawBlocks === 'string' ? JSON.parse(rawBlocks) : rawBlocks) : [];
+    } catch { parsedBlocks = []; }
+    return { syncCached: cached, bootData: seed, bootBlocks: parsedBlocks };
+  });
+  const [formId, setFormId] = useState(bootData?.form_id || bootData?.formId || formName || `FM-${formName.toUpperCase().replace(/[^A-Z0-9]/g, '-')}-001`);
+  const [formTitle, setFormTitle] = useState(bootData?.form_title || bootData?.form_name || bootData?.formTitle || formName);
   const [version, setVersion] = useState(
-    initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : 'v0.1'
+    bootData?.version ? bootData.version.replace(/\s*\([^)]*\)/g, '').trim() : 'v0.1'
   );
-  const [status, setStatus] = useState<'DRAFT' | 'ACTIVE' | 'ARCHIVED'>(initialData?.status || 'DRAFT');
+  const [status, setStatus] = useState<'DRAFT' | 'ACTIVE' | 'ARCHIVED'>(bootData?.status || 'DRAFT');
   const [pageSize, setPageSize] = useState<'A4' | 'A5_LANDSCAPE'>(
-    initialData?.pageSize || (initialData as any)?.page_size || 'A4'
+    bootData?.pageSize || bootData?.page_size || 'A4'
   );
   const [isPublic, setIsPublic] = useState<boolean>(
-    initialData?.isPublic ?? (initialData as any)?.is_public ?? false
+    bootData?.isPublic ?? bootData?.is_public ?? false
   );
   const [publicPermission, setPublicPermission] = useState<'fill' | 'view'>(
-    (initialData as any)?.publicPermission || (initialData as any)?.public_permission || 'fill'
+    bootData?.publicPermission || bootData?.public_permission || 'fill'
   );
   const [defaultFocusMode, setDefaultFocusMode] = useState<boolean>(
-    initialData?.defaultFocusMode ?? (initialData as any)?.default_focus_mode ?? false
+    bootData?.defaultFocusMode ?? bootData?.default_focus_mode ?? false
   );
   const [defaultGuidanceExpanded, setDefaultGuidanceExpanded] = useState<boolean>(
-    initialData?.defaultGuidanceExpanded ?? (initialData as any)?.default_guidance_expanded ?? false
+    bootData?.defaultGuidanceExpanded ?? bootData?.default_guidance_expanded ?? false
   );
   const [copiedLink, setCopiedLink] = useState(false);
-  
-  // Default blocks if none provided
-  const defaultBlocks: LayoutBlockISO[] = [];
 
-  const [layoutBlocks, setLayoutBlocks] = useState<LayoutBlockISO[]>(initialData?.layoutBlocks || defaultBlocks);
+  const [layoutBlocks, setLayoutBlocks] = useState<LayoutBlockISO[]>(bootBlocks);
   const [revisionHistory, setRevisionHistory] = useState<FormRevisionEntry[]>(initialData?.revisionHistory || []);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<boolean>(() =>
+    Boolean((initialData?.formId || formName) && !(initialData?.layoutBlocks && initialData.layoutBlocks.length > 0) && !syncCached && isPersistedInDb)
+  );
   const [saving, setSaving] = useState(false);
   // Drag-and-drop state for reordering options across Canvas and Property Bar
   const [draggedOption, setDraggedOption] = useState<{ listId: string; index: number } | null>(null);
@@ -1224,28 +1255,95 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
 
   const [effectiveDate, setEffectiveDate] = useState(() => (initialData as any)?.effectiveDate || (initialData as any)?.effective_date || new Date().toISOString().split('T')[0]);
 
-  // Track saved state via Snapshot comparison
-  const [lastSavedSnapshot, setLastSavedSnapshot] = useState<string>(() => {
-    return getFormSnapshot({
-      formId: initialData?.formId || `FM-${formName.toUpperCase().replace(/[^A-Z0-9]/g, '-')}-001`,
-      formTitle: initialData?.formTitle || formName,
-      version: initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : 'v0.1',
-      status: initialData?.status || 'DRAFT',
-      pageSize: initialData?.pageSize || (initialData as any)?.page_size || 'A4',
-      isPublic: initialData?.isPublic ?? (initialData as any)?.is_public ?? false,
-      defaultFocusMode: initialData?.defaultFocusMode ?? (initialData as any)?.default_focus_mode ?? false,
-      defaultGuidanceExpanded: initialData?.defaultGuidanceExpanded ?? (initialData as any)?.default_guidance_expanded ?? false,
-      effectiveDate: (initialData as any)?.effectiveDate || (initialData as any)?.effective_date,
-      layoutBlocks: initialData?.layoutBlocks || defaultBlocks,
-      revisionHistory: initialData?.revisionHistory || []
-    });
+  const initialCleanVerStr = initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : '';
+  const persistedFormIdentityRef = useRef<{ formId: string; version: string }>({
+    formId: initialData?.formId || '',
+    version: initialCleanVerStr
   });
+  const persistFormDraftRef = useRef<(ctx: AutoSaveContext) => Promise<void>>(async () => {});
+  const autoSaveResetRef = useRef<(opts?: { baseline?: string; nextState?: 'idle' | 'saving' | 'saved' | 'error' }) => void>(() => {});
+  const autoSaveDirtyRef = useRef<boolean>(false);
+  const [unsavedConfirmModal, setUnsavedConfirmModal] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
 
   const initialLoadDoneRef = useRef(false);
+
+  const hydrateFormFromRecord = (data: any, targetId: string, resetBaseline: boolean) => {
+    persistedInDbRef.current = true;
+    const targetFormId = data.form_id || data.formId || targetId;
+    const targetFormTitle = data.form_title || data.form_name || data.formTitle || targetId;
+    const targetVersion = (data.version || 'v0.1').replace(/\s*\([^)]*\)/g, '').trim();
+    const rawEffDate = data.effective_date || data.effectiveDate;
+    const targetEffectiveDate = rawEffDate ? String(rawEffDate).split('T')[0] : undefined;
+    const targetStatus: 'DRAFT' | 'ACTIVE' | 'ARCHIVED' = data.status || 'DRAFT';
+    const targetPageSize = data.page_size || data.pageSize || 'A4';
+    const targetIsPublic = data.is_public ?? data.isPublic ?? false;
+    const targetPublicPerm = data.public_permission || data.publicPermission || 'fill';
+    const targetFocus = data.default_focus_mode ?? data.defaultFocusMode ?? false;
+    const targetGuidance = data.default_guidance_expanded ?? data.defaultGuidanceExpanded ?? false;
+    const rawBlocks = data.layout_blocks ?? data.layoutBlocks;
+    const targetBlocks: LayoutBlockISO[] = rawBlocks ? (typeof rawBlocks === 'string' ? JSON.parse(rawBlocks) : rawBlocks) : [];
+
+    setFormId(targetFormId);
+    setFormTitle(targetFormTitle);
+    setVersion(targetVersion);
+    if (targetEffectiveDate) setEffectiveDate(targetEffectiveDate);
+    setStatus(targetStatus);
+    setIsLocked(targetStatus === 'ACTIVE' || targetStatus === 'ARCHIVED');
+    setPageSize(targetPageSize);
+    setIsPublic(targetIsPublic);
+    setPublicPermission(targetPublicPerm);
+    setDefaultFocusMode(targetFocus);
+    setDefaultGuidanceExpanded(targetGuidance);
+    setIsAllGuidanceExpanded(targetGuidance);
+    if (targetGuidance && targetBlocks.length > 0) {
+      const nextMap: Record<string, boolean> = {};
+      targetBlocks.forEach((b: any) => {
+        if (b.description || b.guidance) nextMap[b.id] = true;
+        (b.fields || []).forEach((f: any) => { if (f.guidance) nextMap[f.id] = true; });
+        (b.tableRows || []).forEach((r: any) => { if (r.guidance) nextMap[r.id] = true; });
+      });
+      setCanvasExpandedGuidanceMap(nextMap);
+    } else {
+      setCanvasExpandedGuidanceMap({});
+    }
+    setLayoutBlocks(targetBlocks);
+    persistedFormIdentityRef.current = { formId: targetFormId, version: targetVersion };
+    if (resetBaseline) {
+      autoSaveResetRef.current({
+        baseline: getFormSnapshot({
+          formId: targetFormId,
+          formTitle: targetFormTitle,
+          version: targetVersion,
+          status: targetStatus,
+          pageSize: targetPageSize,
+          isPublic: targetIsPublic,
+          defaultFocusMode: targetFocus,
+          defaultGuidanceExpanded: targetGuidance,
+          effectiveDate: targetEffectiveDate,
+          layoutBlocks: targetBlocks
+        }),
+        nextState: 'saved'
+      });
+    }
+    return { targetFormId, targetFormTitle, targetVersion, targetStatus, targetPageSize, targetIsPublic, targetFocus, targetGuidance, targetEffectiveDate, targetBlocks };
+  };
+
+  useEffect(() => {
+    setFormIdLinked(Boolean(linkedProcessId));
+  }, [linkedProcessId]);
 
   useEffect(() => {
     if (initialLoadDoneRef.current) return;
     initialLoadDoneRef.current = true;
+
+    const loadHistoryMeta = (targetId: string) => {
+      void fetch(`/api/forms/${encodeURIComponent(targetId)}/history?fields=meta`)
+        .then(r => (r.ok ? r.json() : null))
+        .then((targetHistory: FormRevisionEntry[] | null) => {
+          if (Array.isArray(targetHistory)) setRevisionHistory(targetHistory);
+        })
+        .catch(err => console.error('Error fetching form history metadata:', err));
+    };
 
     const fetchFormTemplate = async () => {
       const targetId = initialData?.formId || formName;
@@ -1255,119 +1353,50 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
 
       try {
         if (hasPreloadedBlocks) {
-          // ═══════════════════════════════════════════════════════════
-          // HOT PATH: Blocks are already preloaded from initialData.
-          // Zero-delay paint (NO full-screen spinner!).
-          // Fetch unified revision history in background to keep timeline synced.
-          // ═══════════════════════════════════════════════════════════
-          try {
-            const historyRes = await fetch(`/api/forms/${encodeURIComponent(targetId)}/history`);
-            if (historyRes.ok) {
-              const targetHistory: FormRevisionEntry[] = await historyRes.json();
-              setRevisionHistory(targetHistory);
-              // Update saved snapshot WITH targetHistory to prevent false dirty state
-              setLastSavedSnapshot(getFormSnapshot({
-                formId: initialData?.formId || targetId,
-                formTitle: initialData?.formTitle || targetId,
-                version: initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : 'v0.1',
-                status: initialData?.status || 'DRAFT',
-                pageSize: initialData?.pageSize || (initialData as any)?.page_size || 'A4',
-                isPublic: initialData?.isPublic ?? (initialData as any)?.is_public ?? false,
-                defaultFocusMode: initialData?.defaultFocusMode ?? (initialData as any)?.default_focus_mode ?? false,
-                effectiveDate: (initialData as any)?.effectiveDate || (initialData as any)?.effective_date,
-                layoutBlocks: initialData?.layoutBlocks || [],
-                revisionHistory: targetHistory
-              }));
-            }
-          } catch (err) {
-            console.error("Error fetching form history in background:", err);
-          }
-        } else {
-          // ═══════════════════════════════════════════════════════════
-          // COLD PATH: No preloaded blocks → Show spinner, fetch form and history in parallel!
-          // ═══════════════════════════════════════════════════════════
-          setLoading(true);
-          const [res, historyRes] = await Promise.all([
-            fetch(`/api/forms/${encodeURIComponent(targetId)}`),
-            fetch(`/api/forms/${encodeURIComponent(targetId)}/history`)
-          ]);
+          // HOT PATH: Preloaded blocks render immediately; fetch slim history metadata in background.
+          loadHistoryMeta(targetId);
+          return;
+        }
 
-          if (res.ok) {
-            const data = await res.json();
-            const targetFormId = data.form_id || targetId;
-            const targetFormTitle = data.form_title || data.form_name || targetId;
-            const targetVersion = (data.version || 'v0.1').replace(/\s*\([^)]*\)/g, '').trim();
-            const targetEffectiveDate = data.effective_date ? data.effective_date.split('T')[0] : undefined;
-            const targetStatus = data.status || 'DRAFT';
-            const targetPageSize = data.page_size || data.pageSize || 'A4';
-            const targetIsPublic = data.is_public ?? data.isPublic ?? false;
-            const targetDefaultFocusMode = data.default_focus_mode ?? data.defaultFocusMode ?? false;
-            const targetDefaultGuidanceExpanded = data.default_guidance_expanded ?? data.defaultGuidanceExpanded ?? false;
-            const targetBlocks = data.layout_blocks
-              ? (typeof data.layout_blocks === 'string' ? JSON.parse(data.layout_blocks) : data.layout_blocks)
-              : [];
-
-            setFormId(targetFormId);
-            setFormTitle(targetFormTitle);
-            setVersion(targetVersion);
-            if (targetEffectiveDate) {
-              setEffectiveDate(targetEffectiveDate);
+        const cached = syncCached || getCachedForm(targetId);
+        if (cached) {
+          // WARM SWR PATH: Already painted on Frame 0, ensure baseline + revalidate & load history meta in background.
+          hydrateFormFromRecord(cached, targetId, true);
+          loadHistoryMeta(targetId);
+          void prefetchFormTemplate(targetId, { force: true }).then((fresh) => {
+            if (fresh.ok && fresh.data && !autoSaveDirtyRef.current && fresh.data.updated_at !== cached.updated_at) {
+              hydrateFormFromRecord(fresh.data, targetId, true);
             }
-            setStatus(targetStatus);
-            setPageSize(targetPageSize);
-            setIsPublic(targetIsPublic);
-            setDefaultFocusMode(targetDefaultFocusMode);
-            setDefaultGuidanceExpanded(targetDefaultGuidanceExpanded);
-            setIsAllGuidanceExpanded(targetDefaultGuidanceExpanded);
-            if (targetDefaultGuidanceExpanded && targetBlocks.length > 0) {
-              const nextMap: Record<string, boolean> = {};
-              targetBlocks.forEach((b: any) => {
-                if (b.description || b.guidance) nextMap[b.id] = true;
-                (b.fields || []).forEach((f: any) => {
-                  if (f.guidance) nextMap[f.id] = true;
-                });
-                (b.tableRows || []).forEach((r: any) => {
-                  if (r.guidance) nextMap[r.id] = true;
-                });
-              });
-              setCanvasExpandedGuidanceMap(nextMap);
-            } else {
-              setCanvasExpandedGuidanceMap({});
-            }
-            setLayoutBlocks(targetBlocks);
+          });
+          return;
+        }
 
-            let targetHistory: FormRevisionEntry[] = [];
-            if (historyRes.ok) {
-              targetHistory = await historyRes.json();
-              setRevisionHistory(targetHistory);
-            }
+        if (!isPersistedInDb) {
+          // Brand-new unsaved form stub created inline inside ProcessEditor — skip guaranteed-404 round-trip.
+          setLoading(false);
+          return;
+        }
 
-            setLastSavedSnapshot(getFormSnapshot({
-              formId: targetFormId,
-              formTitle: targetFormTitle,
-              version: targetVersion,
-              status: targetStatus,
-              pageSize: targetPageSize,
-              isPublic: targetIsPublic,
-              defaultFocusMode: targetDefaultFocusMode,
-              defaultGuidanceExpanded: targetDefaultGuidanceExpanded,
-              effectiveDate: targetEffectiveDate,
-              layoutBlocks: targetBlocks,
-              revisionHistory: targetHistory
-            }));
-          }
+        // COLD PATH: Fetch ONLY main form record (without revision_history), fetch slim history in parallel non-blocking.
+        setLoading(true);
+        loadHistoryMeta(targetId);
+        const detailRes = await prefetchFormTemplate(targetId);
+        if (detailRes.ok && detailRes.data) {
+          hydrateFormFromRecord(detailRes.data, targetId, true);
+        } else if (detailRes.status === 404) {
+          persistedInDbRef.current = false;
         }
       } catch (err) {
-        console.error("Error fetching form template and history:", err);
+        console.error('Error fetching form template:', err);
       } finally {
         setLoading(false);
       }
     };
-    
-    fetchFormTemplate();
+
+    void fetchFormTemplate();
   }, [initialData?.formId, formName]);
 
-  const saveFormToBackend = async (opts: { versionOverride?: string, statusOverride?: 'ACTIVE' | 'DRAFT' | 'ARCHIVED', historyOverride?: FormRevisionEntry[], effectiveDateOverride?: string, layoutBlocksOverride?: LayoutBlockISO[], allowActiveUpdate?: boolean, oldVersionOverride?: string } = {}) => {
+  const saveFormToBackend = async (opts: { versionOverride?: string, statusOverride?: 'ACTIVE' | 'DRAFT' | 'ARCHIVED', historyOverride?: FormRevisionEntry[], effectiveDateOverride?: string, layoutBlocksOverride?: LayoutBlockISO[], allowActiveUpdate?: boolean, oldVersionOverride?: string, suppressAlert?: boolean } = {}) => {
     const activeVersion = opts.versionOverride || version;
     const activeStatus = opts.statusOverride || status;
     let activeHistory = opts.historyOverride || revisionHistory;
@@ -1419,19 +1448,54 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
       });
       
       if (!res.ok) {
-        let errMsg = 'Failed to save form template to database';
+        let errMsg = 'Failed to save form template.';
+        let errCode: string | undefined;
         try {
           const errData = await res.json();
           if (errData?.error) errMsg = errData.error;
+          if (errData?.code) errCode = errData.code;
         } catch {
           if (res.status === 413) {
-            errMsg = 'Dung lượng biểu mẫu vượt quá giới hạn máy chủ (413 Payload Too Large).';
+            errMsg = 'Form size exceeds server limit (413 Payload Too Large).';
           }
+        }
+        if (res.status === 409 && errCode === 'IN_TRASH') {
+          setFormIdError(errMsg);
+          showToast(errMsg, 'error');
+          const trashErr = new Error(errMsg);
+          (trashErr as any).isInTrashCollision = true;
+          throw trashErr;
         }
         throw new Error(errMsg);
       }
-      
+
+      persistedInDbRef.current = true;
+      setFormIdError(null);
       const savedForm = await res.json();
+      const updatedBlocks = syncedBlocks;
+      const cachedFormRecord = {
+        ...savedForm,
+        form_id: formId,
+        form_name: formId,
+        form_title: formTitle,
+        version: activeVersion,
+        status: activeStatus,
+        page_size: pageSize,
+        is_public: isPublic,
+        public_permission: publicPermission,
+        publicPermission: publicPermission,
+        default_focus_mode: defaultFocusMode,
+        defaultFocusMode: defaultFocusMode,
+        default_guidance_expanded: defaultGuidanceExpanded,
+        defaultGuidanceExpanded: defaultGuidanceExpanded,
+        layout_blocks: updatedBlocks,
+        layoutBlocks: updatedBlocks,
+        updated_at: savedForm?.updated_at || new Date().toISOString()
+      };
+      setCachedForm(formId, cachedFormRecord);
+      if (payload.oldFormId && payload.oldFormId !== formId) {
+        invalidateCachedForm(payload.oldFormId);
+      }
       try {
         const cachedRaw = sessionStorage.getItem('swr_forms');
         if (cachedRaw) {
@@ -1440,27 +1504,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
             cachedForms = cachedForms.filter((f: any) => f.form_id !== payload.oldFormId && f.formId !== payload.oldFormId && f.form_name !== payload.oldFormId);
           }
           const idx = cachedForms.findIndex((f: any) => f.form_id === formId || f.formId === formId);
-          const updatedBlocks = syncedBlocks;
-          const formRecord = {
-            ...(idx >= 0 ? cachedForms[idx] : {}),
-            ...savedForm,
-            form_id: formId,
-            form_name: formId,
-            form_title: formTitle,
-            version: activeVersion,
-            status: activeStatus,
-            page_size: pageSize,
-            is_public: isPublic,
-            public_permission: publicPermission,
-            publicPermission: publicPermission,
-            default_focus_mode: defaultFocusMode,
-            defaultFocusMode: defaultFocusMode,
-            default_guidance_expanded: defaultGuidanceExpanded,
-            defaultGuidanceExpanded: defaultGuidanceExpanded,
-            layout_blocks: updatedBlocks,
-            layoutBlocks: updatedBlocks,
-            updated_at: new Date().toISOString()
-          };
+          const formRecord = { ...(idx >= 0 ? cachedForms[idx] : {}), ...cachedFormRecord };
           if (idx >= 0) {
             cachedForms[idx] = formRecord;
           } else {
@@ -1474,7 +1518,9 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
       return savedForm;
     } catch (err) {
       console.error(err);
-      alert(err instanceof Error ? err.message : 'Error saving form template.');
+      if (!opts.suppressAlert && !(err as any)?.isInTrashCollision) {
+        showToast(err instanceof Error ? err.message : 'Failed to save form template.', 'error');
+      }
       throw err;
     }
   };
@@ -1483,7 +1529,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [activeFieldId, setActiveFieldId] = useState<string | null>(null);
   const [changeSummary, setChangeSummary] = useState('');
-  const [isLocked, setIsLocked] = useState(initialData?.status === 'ACTIVE');
+  const [isLocked, setIsLocked] = useState(bootData?.status === 'ACTIVE' || bootData?.status === 'ARCHIVED');
   /** true = Form ID đang được liên kết với quy trình */
   const [formIdLinked, setFormIdLinked] = useState(!!linkedProcessId);
   const [showUnlinkModal, setShowUnlinkModal] = useState(false);
@@ -1497,9 +1543,20 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     title: string;
     message: string;
     confirmText: string;
+    cancelText?: string;
+    variant?: 'danger' | 'warning';
     onConfirm: () => Promise<void>;
   } | null>(null);
-  const [rightTab, setRightTab] = useState<'properties' | 'versions'>('properties');
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024
+  );
+  const [versionsPopoverOpen, setVersionsPopoverOpen] = useState(false);
+  const [versionsAnchorRect, setVersionsAnchorRect] = useState<DOMRect | null>(null);
+  const versionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreAnchorRect, setMoreAnchorRect] = useState<DOMRect | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const [hoveredTableRowKey, setHoveredTableRowKey] = useState<string | null>(null);
   const [hoveredBlockId, setHoveredBlockId] = useState<string | null>(null);
   const [activeLineCountRowKey, setActiveLineCountRowKey] = useState<string | null>(null);
@@ -1517,25 +1574,45 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     defaultFocusMode,
     defaultGuidanceExpanded,
     effectiveDate: status === 'ACTIVE' ? effectiveDate : undefined,
-    layoutBlocks,
-    revisionHistory
-  }), [formId, formTitle, version, status, pageSize, isPublic, defaultFocusMode, defaultGuidanceExpanded, effectiveDate, layoutBlocks, revisionHistory]);
-  const isSaved = lastSavedSnapshot !== '' && lastSavedSnapshot === currentSnapshot;
+    layoutBlocks
+  }), [formId, formTitle, version, status, pageSize, isPublic, defaultFocusMode, defaultGuidanceExpanded, effectiveDate, layoutBlocks]);
+
+  const isFormDraftEditable = !loading && !isLocked && status === 'DRAFT' && !viewingRevisionVersion;
+  const autoSave = useAutoSave<void>({
+    enabled: isFormDraftEditable,
+    debounceMs: 1200,
+    snapshot: currentSnapshot,
+    canAutoSave: () => Boolean(formId.trim() && formTitle.trim()),
+    onSave: (ctx) => persistFormDraftRef.current(ctx),
+    onError: (err, { silent }) => {
+      if (!silent && !(err as any)?.isInTrashCollision) {
+        showToast(err instanceof Error ? err.message : 'Failed to save form template.', 'error');
+      }
+    }
+  });
+  autoSaveResetRef.current = autoSave.resetSaved;
+  autoSaveDirtyRef.current = autoSave.isDirty;
+  const navGuard = useUnsavedNavigationGuard(autoSave.shouldBlockNavigation);
 
   useEffect(() => {
     if (activeBlockId) {
-      setRightTab('properties');
+      setInspectorOpen(true);
     }
   }, [activeBlockId]);
 
   useEffect(() => {
-    if (rightTab === 'versions' && !changeSummary.trim()) {
-      const suggested = generateFormChangeSummary(initialData?.layoutBlocks, layoutBlocks, revisionHistory);
-      if (suggested) {
-        setChangeSummary(suggested);
-      }
-    }
-  }, [rightTab, layoutBlocks, initialData, revisionHistory]);
+    if (!moreMenuOpen) return;
+    const closeMenu = () => setMoreMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     setIsLocked(status === 'ACTIVE');
@@ -1705,6 +1782,22 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         b.id === blockId ? { ...b, logo: pdfKey } : b
       );
       await saveFormToBackend({ layoutBlocksOverride: updatedBlocks });
+      autoSave.resetSaved({
+        baseline: getFormSnapshot({
+          formId,
+          formTitle,
+          version,
+          status,
+          pageSize,
+          isPublic,
+          defaultFocusMode,
+          defaultGuidanceExpanded,
+          effectiveDate: status === 'ACTIVE' ? effectiveDate : undefined,
+          layoutBlocks: updatedBlocks,
+          revisionHistory
+        }),
+        nextState: 'saved'
+      });
       alert('Logo uploaded and saved successfully!');
     } catch (err) {
       console.error(err);
@@ -3002,6 +3095,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
   // 4. Save and Publish
 
   const handlePublish = async () => {
+    await autoSave.flushBeforeAction({ silent: true });
     let activeSummary = changeSummary.trim();
     if (!activeSummary) {
       activeSummary = generateFormChangeSummary(initialData?.layoutBlocks, layoutBlocks, revisionHistory);
@@ -3035,7 +3129,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     }
 
     if (versionExists) {
-      alert(`Phiên bản ${targetVersion} của mã biểu mẫu ${formId} đã tồn tại`);
+      showToast(`Version ${targetVersion} of "${formId}" already exists.`, 'error');
       return;
     }
 
@@ -3075,6 +3169,24 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         effectiveDateOverride: approveDate
       });
 
+      persistedFormIdentityRef.current = { formId, version: newActiveVersion };
+      autoSave.resetSaved({
+        baseline: getFormSnapshot({
+          formId,
+          formTitle,
+          version: newActiveVersion,
+          status: 'ACTIVE',
+          pageSize,
+          isPublic,
+          defaultFocusMode,
+          defaultGuidanceExpanded,
+          effectiveDate: approveDate,
+          layoutBlocks,
+          revisionHistory: updatedHistory
+        }),
+        nextState: 'saved'
+      });
+
       onSave({
         formId,
         formTitle,
@@ -3087,6 +3199,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         defaultGuidanceExpanded
       });
 
+      setPublishModalOpen(false);
       setPublishedVersionModal(newActiveVersion);
     } catch (err) {
       console.error(err);
@@ -3095,12 +3208,31 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     }
   };
 
-  const handleRestoreRevision = (entry: FormRevisionEntry) => {
-    if (!entry.layoutBlocks || entry.layoutBlocks.length === 0) {
-      alert(`This revision entry (${entry.version}) does not have layout blocks stored. It might be a log-only entry from an older version.`);
+  const handleRestoreRevision = async (entry: FormRevisionEntry) => {
+    let blocksToLoad = entry.layoutBlocks;
+    if (!blocksToLoad || blocksToLoad.length === 0) {
+      try {
+        const targetVer = (entry as any).rawVersion || entry.version;
+        const res = await fetch(`/api/forms/${encodeURIComponent(formId)}?version=${encodeURIComponent(targetVer)}&excludeHistory=1`);
+        if (res.ok) {
+          const data = await res.json();
+          const rawBlocks = data?.layout_blocks ?? data?.layoutBlocks;
+          const parsed = rawBlocks ? (typeof rawBlocks === 'string' ? JSON.parse(rawBlocks) : rawBlocks) : [];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            blocksToLoad = parsed;
+            setRevisionHistory(prev => prev.map(h => h.version === entry.version ? { ...h, layoutBlocks: parsed } : h));
+          }
+        }
+      } catch (err) {
+        console.error('Error loading historical form version:', err);
+      }
+    }
+
+    if (!blocksToLoad || blocksToLoad.length === 0) {
+      showToast(`Version ${entry.version} has no saved layout blocks.`, 'warning');
       return;
     }
-    
+
     // Backup the current working draft if we haven't already
     if (!currentDraftBackup) {
       setCurrentDraftBackup({
@@ -3111,7 +3243,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     }
 
     // Load the revision blocks
-    const restoredBlocks = JSON.parse(JSON.stringify(entry.layoutBlocks));
+    const restoredBlocks = JSON.parse(JSON.stringify(blocksToLoad));
     setLayoutBlocks(restoredBlocks);
 
     // Set version name, status as retired, and lock the view
@@ -3135,7 +3267,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         });
 
         if (matchingSubs.length > 0) {
-          alert(`⛔ Không thể xóa phiên bản ${targetVersion} vì đã có ${matchingSubs.length} lượt điền dữ liệu lưu trữ trong hệ thống.`);
+          showToast(`Cannot delete ${targetVersion}: ${matchingSubs.length} submissions exist.`, 'error');
           return;
         }
       }
@@ -3198,25 +3330,26 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
 
   const handleCommitRestore = () => {
     if (!viewingRevisionVersion) return;
-    if (confirm(`Bạn có chắc chắn muốn khôi phục phiên bản ${viewingRevisionVersion} thành bản nháp hiện tại không? Bản nháp chưa lưu hiện tại sẽ bị ghi đè.`)) {
-      // Find the revision entry to get its clean version number (e.g. "v0.1")
-      const entry = revisionHistory.find(h => h.version === viewingRevisionVersion);
-      const baseVersion = entry ? entry.version : 'v0.1';
-      
-      // Parse major/minor of the restored version
-      const { major, minor } = parseVersion(baseVersion);
-      const draftVersion = `v${major}.${minor}`;
-      
-      setVersion(draftVersion);
-      setStatus('DRAFT');
-      setIsLocked(false);
-      
-      // Discard the backup draft and exit read-only preview mode
-      setCurrentDraftBackup(null);
-      setViewingRevisionVersion(null);
-      
-      alert(`Đã khôi phục phiên bản ${baseVersion} thành bản nháp hiện tại.`);
-    }
+    const targetVer = viewingRevisionVersion;
+    setDeleteConfirmModal({
+      title: `Restore ${targetVer} to draft?`,
+      message: 'Unsaved changes in the current draft will be replaced.',
+      confirmText: 'Restore',
+      cancelText: 'Cancel',
+      variant: 'warning',
+      onConfirm: async () => {
+        const entry = revisionHistory.find(h => h.version === targetVer);
+        const baseVersion = entry ? entry.version : 'v0.1';
+        const { major: m, minor: n } = parseVersion(baseVersion);
+        setVersion(`v${m}.${n}`);
+        setStatus('DRAFT');
+        setIsLocked(false);
+        setCurrentDraftBackup(null);
+        setViewingRevisionVersion(null);
+        setDeleteConfirmModal(null);
+        showToast(`Restored ${baseVersion} to draft.`, 'success');
+      }
+    });
   };
 
   const handleDeleteVersion = () => {
@@ -3225,9 +3358,11 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     const actor = currentUser?.full_name || currentUser?.username || '';
     const deletedByParam = actor ? `&deletedBy=${encodeURIComponent(actor)}` : '';
     setDeleteConfirmModal({
-      title: `Chuyển phiên bản ${targetVer} vào Thùng rác?`,
-      message: `Phiên bản ${targetVer} của biểu mẫu "${formId}" sẽ được chuyển vào Thùng rác và có thể khôi phục bất kỳ lúc nào.`,
-      confirmText: 'Chuyển vào thùng rác',
+      title: `Move "${formId}" (${targetVer}) to Trash?`,
+      message: 'You can restore this version later from Trash.',
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      variant: 'danger',
       onConfirm: async () => {
         try {
           setLoading(true);
@@ -3236,8 +3371,10 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
           });
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.error || `Yêu cầu không hợp lệ (${res.status})`);
+            throw new Error(errData.error || `Request failed (${res.status})`);
           }
+          const resData = await res.json().catch(() => ({}));
+          invalidateCachedForm(formId);
           const updatedHistory = revisionHistory.filter(h => h.version !== targetVer);
           setRevisionHistory(updatedHistory);
           if (currentDraftBackup) {
@@ -3247,9 +3384,13 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
             setCurrentDraftBackup(null);
           }
           setViewingRevisionVersion(null);
+          showToast(
+            resData.alreadyTrashed ? `"${formId}" is already in Trash.` : `Moved "${formId}" (${targetVer}) to Trash.`,
+            resData.alreadyTrashed ? 'info' : 'success'
+          );
         } catch (err) {
           console.error(err);
-          alert(`Không thể chuyển phiên bản vào Thùng rác: ${err instanceof Error ? err.message : 'Lỗi máy chủ'}`);
+          showToast(err instanceof Error ? err.message : 'Failed to move version to Trash.', 'error');
         } finally {
           setLoading(false);
           setDeleteConfirmModal(null);
@@ -3259,22 +3400,49 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
   };
 
   const handleDeleteActiveDraft = () => {
+    if (!persistedInDbRef.current) {
+      setDeleteConfirmModal({
+        title: `Delete draft "${formId}"?`,
+        message: 'This form has not been saved yet and will be removed from the current process step.',
+        confirmText: 'Delete',
+        cancelText: 'Cancel',
+        variant: 'warning',
+        onConfirm: async () => {
+          setDeleteConfirmModal(null);
+          await onFormDeleted?.(formId, { unsaved: true });
+          onClose();
+        }
+      });
+      return;
+    }
+
     const actor = currentUser?.full_name || currentUser?.username || '';
     const deletedByParam = actor ? `&deletedBy=${encodeURIComponent(actor)}` : '';
     setDeleteConfirmModal({
-      title: `Chuyển bản nháp ${version} vào Thùng rác?`,
-      message: `Bản nháp hiện tại (${version}) của biểu mẫu "${formId}" sẽ được chuyển vào Thùng rác và có thể khôi phục lại từ Dashboard.`,
-      confirmText: 'Chuyển vào thùng rác',
+      title: `Move "${formId}" (${version}) to Trash?`,
+      message: 'You can restore this draft later from Trash.',
+      confirmText: 'Delete',
+      cancelText: 'Cancel',
+      variant: 'danger',
       onConfirm: async () => {
         try {
           setLoading(true);
           const res = await fetch(`/api/forms/${encodeURIComponent(formId)}?version=${encodeURIComponent(version)}${deletedByParam}`, {
             method: 'DELETE'
           });
+          if (res.status === 404) {
+            setDeleteConfirmModal(null);
+            showToast(`"${formId}" is no longer in the system.`, 'info');
+            await onFormDeleted?.(formId, { unsaved: true });
+            onClose();
+            return;
+          }
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.error || `Yêu cầu không hợp lệ (${res.status})`);
+            throw new Error(errData.error || `Request failed (${res.status})`);
           }
+          const resData = await res.json().catch(() => ({}));
+          invalidateCachedForm(formId);
           try {
             const cachedRaw = sessionStorage.getItem('swr_forms');
             if (cachedRaw) {
@@ -3284,10 +3452,15 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
             }
           } catch (_) {}
           setDeleteConfirmModal(null);
+          showToast(
+            resData.alreadyTrashed ? `"${formId}" is already in Trash.` : `Moved "${formId}" (${version}) to Trash.`,
+            resData.alreadyTrashed ? 'info' : 'success'
+          );
+          await onFormDeleted?.(formId, { alreadyTrashed: Boolean(resData.alreadyTrashed) });
           onClose();
         } catch (err) {
           console.error(err);
-          alert(`Không thể chuyển bản nháp vào Thùng rác: ${err instanceof Error ? err.message : 'Lỗi máy chủ'}`);
+          showToast(err instanceof Error ? err.message : 'Failed to move draft to Trash.', 'error');
         } finally {
           setLoading(false);
           setDeleteConfirmModal(null);
@@ -3303,48 +3476,41 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
     setStatus('DRAFT');
     setIsLocked(false);
     setChangeSummary('');
-    alert(`New draft version created: ${draftVersion} (draft). You can now make edits. The previous version remains active in production until you publish this draft.`);
+    showToast(`Opened draft ${draftVersion}.`, 'success');
   };
 
-  const handleSaveDraft = async () => {
-    if (isSaved || isLocked) return;
+  persistFormDraftRef.current = async ({ silent }) => {
+    if (isLocked || status !== 'DRAFT') return;
+    if (!formId.trim() || !formTitle.trim()) {
+      throw new Error('Form ID and Title are required.');
+    }
 
-    // Validation: Ensure the draft version doesn't conflict with any published version in history
     const { major, minor } = parseVersion(version);
     const targetVersion = `v${major}.${minor}`;
-    
-    // Check if the combination of formId and targetVersion already exists in the database
-    const initialCleanVersion = initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : '';
-    const isSameFormAndVersion = formId === initialData?.formId && targetVersion === initialCleanVersion;
-    
-    let versionExists = false;
-    if (!isSameFormAndVersion) {
+    const isSameIdentity =
+      formId === persistedFormIdentityRef.current.formId &&
+      targetVersion === persistedFormIdentityRef.current.version;
+
+    if (!isSameIdentity) {
+      if (!silent) setSaving(true);
       try {
-        setSaving(true);
         const checkRes = await fetch(`/api/forms/${encodeURIComponent(formId)}?version=${encodeURIComponent(targetVersion)}`);
         if (checkRes.ok) {
-          versionExists = true;
+          throw new Error(`Phiên bản ${targetVersion} của mã biểu mẫu ${formId} đã tồn tại`);
         }
-      } catch (err) {
-        console.error('Error verifying version existence:', err);
       } finally {
-        if (versionExists) {
-          setSaving(false);
-        }
+        if (!silent) setSaving(false);
       }
     }
 
-    if (versionExists) {
-      alert(`Phiên bản ${targetVersion} của mã biểu mẫu ${formId} đã tồn tại`);
-      return;
-    }
-
+    if (!silent) setSaving(true);
     try {
-      setSaving(true);
-      const initialCleanVersion = initialData?.version ? initialData.version.replace(/\s*\([^)]*\)/g, '').trim() : undefined;
+      const prevVer = persistedFormIdentityRef.current.version;
       await saveFormToBackend({
-        oldVersionOverride: initialCleanVersion && initialCleanVersion !== targetVersion ? initialCleanVersion : undefined
+        oldVersionOverride: prevVer && prevVer !== targetVersion ? prevVer : undefined,
+        suppressAlert: true
       });
+      persistedFormIdentityRef.current = { formId, version: targetVersion };
       onSave({
         formId,
         formTitle,
@@ -3356,17 +3522,32 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         defaultFocusMode,
         defaultGuidanceExpanded
       });
-      setLastSavedSnapshot(currentSnapshot);
-    } catch (err) {
-      console.error(err);
     } finally {
-      setSaving(false);
+      if (!silent) setSaving(false);
     }
   };
 
-  const handleDiscardChangesAndClose = () => {
-    onClose();
+  const handleNavigateWithAutoSave = async (targetAction: () => void) => {
+    if (!isFormDraftEditable) {
+      targetAction();
+      return;
+    }
+    const ok = await autoSave.flushBeforeAction({ silent: true });
+    if (ok) {
+      targetAction();
+      return;
+    }
+    setUnsavedConfirmModal({
+      title: 'Thoát không lưu?',
+      message: 'Bản nháp có thay đổi chưa lưu thành công. Bạn có chắc muốn thoát mà không lưu?',
+      onConfirm: () => {
+        setUnsavedConfirmModal(null);
+        targetAction();
+      }
+    });
   };
+
+  const handleRequestClose = () => handleNavigateWithAutoSave(onClose);
 
   // Find currently selected element details
   const activeBlock = layoutBlocks.find(b => b.id === activeBlockId);
@@ -3398,16 +3579,18 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
   // Render Print Preview bypass
   if (printPreviewData) {
     return (
-      <PrintBlankForm
-        template={printPreviewData}
-        autoExportPdf={autoExportPdf}
-        exportMode={autoExportPdf}
-        includeGuidance={isAllGuidanceExpanded}
-        onClose={() => {
-          setPrintPreviewData(null);
-          setAutoExportPdf(false);
-        }}
-      />
+      <React.Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading print view...</div>}>
+        <PrintBlankForm
+          template={printPreviewData}
+          autoExportPdf={autoExportPdf}
+          exportMode={autoExportPdf}
+          includeGuidance={isAllGuidanceExpanded}
+          onClose={() => {
+            setPrintPreviewData(null);
+            setAutoExportPdf(false);
+          }}
+        />
+      </React.Suspense>
     );
   }
 
@@ -3433,13 +3616,13 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
       background: '#f8fafc',
       overflow: 'hidden'
     }}>
-      {/* Warning banner when viewing old revision in read-only mode */}
+      {/* Historical Revision Preview Bar */}
       {viewingRevisionVersion && (
         <div style={{
           background: '#fffbeb',
           borderBottom: '1px solid #fde68a',
-          padding: '0.5rem 1.25rem',
-          fontSize: '0.82rem',
+          padding: '0.45rem 1.25rem',
+          fontSize: '0.8rem',
           color: '#b45309',
           display: 'flex',
           justifyContent: 'space-between',
@@ -3448,472 +3631,577 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
           flexShrink: 0
         }}>
           <span>
-            ⚠️ Bạn đang xem phiên bản cũ <strong>{viewingRevisionVersion}</strong> (Chế độ chỉ đọc - Read-only).
+            Viewing historical version <strong>{viewingRevisionVersion}</strong> (read-only)
           </span>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
             <button
               type="button"
               onClick={handleCommitRestore}
               style={{
-                background: '#059669',
+                background: 'var(--primary)',
                 border: 'none',
                 color: '#ffffff',
-                padding: '0.2rem 0.6rem',
-                borderRadius: '4px',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
                 fontSize: '0.75rem',
                 fontWeight: 600,
                 cursor: 'pointer'
               }}
             >
-              Khôi phục thành bản nháp hiện tại
+              Restore
             </button>
             <button
               type="button"
               onClick={handleReturnToDraft}
               style={{
-                background: '#b45309',
-                border: 'none',
-                color: '#ffffff',
-                padding: '0.2rem 0.6rem',
-                borderRadius: '4px',
+                background: '#ffffff',
+                border: '1px solid var(--neutral-border)',
+                color: 'var(--text-primary)',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
                 fontSize: '0.75rem',
-                fontWeight: 600,
+                fontWeight: 500,
                 cursor: 'pointer'
               }}
             >
-              Quay lại bản nháp hiện tại
+              Return
             </button>
             <button
               type="button"
               onClick={handleDeleteVersion}
               style={{
-                background: '#dc2626',
-                border: 'none',
-                color: '#ffffff',
-                padding: '0.2rem 0.6rem',
-                borderRadius: '4px',
+                background: 'transparent',
+                border: '1px solid #fca5a5',
+                color: 'var(--danger)',
+                padding: '0.25rem 0.65rem',
+                borderRadius: '5px',
                 fontSize: '0.75rem',
-                fontWeight: 600,
+                fontWeight: 500,
                 cursor: 'pointer'
               }}
             >
-              Xóa phiên bản này
+              Delete
             </button>
           </div>
         </div>
       )}
-      {/* Title bar */}
-      <div style={{
-        height: '56px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: '0 1.25rem',
-        background: '#ffffff',
-        borderBottom: '1px solid var(--neutral-border)',
-        gap: '0.75rem',
-        flexWrap: 'nowrap',
-        overflowX: 'auto',
-        zIndex: 10,
-        boxSizing: 'border-box',
-        flexShrink: 0
-      }}>
-        {/* 1. LEFT: Identity & Status */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
-          <FileText size={18} style={{ color: 'var(--primary)' }} />
-          <h2 style={{ fontSize: '0.95rem', fontWeight: 700, margin: 0, whiteSpace: 'nowrap' }}>Form Builder</h2>
-          {status !== 'DRAFT' && (
-            <span className={`badge ${status === 'ACTIVE' ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '0.65rem', padding: '0.1rem 0.4rem' }}>
-              {status}
-            </span>
-          )}
-        </div>
 
-        {/* 2. CENTER: Section Adders Toolbar (ISO Logical Order) */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', background: '#f8fafc', padding: '2px', borderRadius: '6px', border: '1px solid #cbd5e1', gap: '2px', flexShrink: 0 }}>
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('TITLE')}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Tiêu đề biểu mẫu"
-          >
-            <FileText size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Title</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('INFO_GRID', 2)}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Lưới thông tin"
-          >
-            <Grid size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Info Grid</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('TABLE')}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Bảng kiểm tra"
-          >
-            <TableIcon size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Table</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('MATRIX_TABLE')}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Bảng ma trận"
-          >
-            <Grid size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Matrix</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('SIGN', 2)}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Khối chữ ký"
-          >
-            <PenTool size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Sign</span>
-          </button>
-
-          <button 
-            type="button" 
-            onClick={() => handleAddBlock('SECTION_LABEL')}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#334155', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Thêm Nhãn phân cách"
-          >
-            <AlignLeft size={13} style={{ color: 'var(--primary)' }} />
-            <span>+ Label</span>
-          </button>
-
-          <div style={{ borderLeft: '1px solid #cbd5e1', height: '14px', margin: '0 2px' }} />
-
-          <button 
-            type="button" 
-            onClick={() => {
-              setShowCopyModal(true);
-            }}
-            disabled={isLocked}
-            className="btn"
-            style={{ padding: '3px 8px', fontSize: '0.75rem', fontWeight: 500, background: 'transparent', border: 'none', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px', cursor: isLocked ? 'not-allowed' : 'pointer' }}
-            title="Sao chép khối từ biểu mẫu khác"
-          >
-            <Copy size={13} style={{ color: '#64748b' }} />
-            <span>Copy...</span>
-          </button>
-        </div>
-
-        {/* 3. RIGHT: Page Setup, PDF/Print, Save (with Greyout state) & Close */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-          {/* Page size toggle */}
-          <div style={{ 
-            display: 'inline-flex', 
-            alignItems: 'center', 
-            background: '#f1f5f9', 
-            padding: '2px', 
-            borderRadius: '6px', 
-            border: '1px solid #cbd5e1'
-          }}>
+      {/* 52px Studio Header (unified with ContractBuilder & ProcessEditor) */}
+      <header
+        style={{
+          height: '52px',
+          minHeight: '52px',
+          background: '#ffffff',
+          borderBottom: '1px solid var(--neutral-border)',
+          padding: '0 1rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexShrink: 0
+        }}
+      >
+        {/* Left: Back + AutoSave | Form ID + Link Cue + Inline Title + Version Popover + Save State */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
             <button
               type="button"
-              onClick={() => setPageSize('A4')}
-              style={{
-                padding: '2px 8px',
-                fontSize: '0.75rem',
-                fontWeight: pageSize === 'A4' ? 600 : 400,
-                color: pageSize === 'A4' ? '#0f172a' : '#64748b',
-                background: pageSize === 'A4' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: pageSize === 'A4' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Khổ in A4 Dọc tiêu chuẩn (210mm x 297mm)"
+              className="header-icon-btn"
+              title="Back"
+              aria-label="Back"
+              onClick={() => { void handleRequestClose(); }}
             >
-              A4 Dọc
+              <ArrowLeft size={17} />
             </button>
-            <button
-              type="button"
-              onClick={() => setPageSize('A5_LANDSCAPE')}
-              style={{
-                padding: '2px 8px',
-                fontSize: '0.75rem',
-                fontWeight: pageSize === 'A5_LANDSCAPE' ? 600 : 400,
-                color: pageSize === 'A5_LANDSCAPE' ? '#0f172a' : '#64748b',
-                background: pageSize === 'A5_LANDSCAPE' ? '#ffffff' : 'transparent',
-                border: 'none',
-                borderRadius: '4px',
-                boxShadow: pageSize === 'A5_LANDSCAPE' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                cursor: 'pointer',
-                transition: 'all 0.15s'
-              }}
-              title="Khổ in A5 Ngang (210mm x 148mm)"
-            >
-              A5 Ngang
-            </button>
+            {isFormDraftEditable && (
+              <AutoSaveButton
+                saveState={autoSave.saveState}
+                isDirty={autoSave.isDirty}
+                errorMessage={autoSave.lastError}
+                disabled={saving}
+                onSave={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+              />
+            )}
           </div>
 
-          <div style={{ borderLeft: '1px solid var(--neutral-border)', height: '16px', margin: '0 0.1rem' }} />
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem', flexShrink: 0 }}>
+            {linkedProcessId && formIdLinked && (
+              <>
+                <button
+                  type="button"
+                  title={linkedProcessTitle ? `${linkedProcessId} — ${linkedProcessTitle}` : linkedProcessId}
+                  aria-label={`Open process ${linkedProcessId}`}
+                  onClick={() => { void handleNavigateWithAutoSave(onOpenLinkedProcess || onClose); }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    borderRadius: '5px',
+                    padding: '0.15rem 0.35rem',
+                    margin: 0,
+                    fontFamily: 'monospace',
+                    fontSize: '0.76rem',
+                    fontWeight: 500,
+                    color: 'var(--text-muted)',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = 'var(--neutral-bg)';
+                    e.currentTarget.style.color = 'var(--text-primary)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-muted)';
+                  }}
+                >
+                  {linkedProcessId}
+                </button>
+                <span aria-hidden="true" style={{ color: 'var(--text-muted)', opacity: 0.45, fontSize: '0.82rem', userSelect: 'none' }}>/</span>
+              </>
+            )}
 
-          {/* Guidance Toggle Button (Refined Minimalist Pill) */}
-          <button
-            type="button"
-            onClick={handleToggleAllGuidance}
-            style={{
-              background: isAllGuidanceExpanded ? '#f0fdfa' : 'none',
-              border: `1px solid ${isAllGuidanceExpanded ? '#0d9488' : '#cbd5e1'}`,
-              color: isAllGuidanceExpanded ? '#0f766e' : '#334155',
-              padding: '3px 8px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: isAllGuidanceExpanded ? 600 : 500,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.3rem',
-              transition: 'all 0.2s',
-              boxShadow: isAllGuidanceExpanded ? '0 1px 2px rgba(13, 148, 136, 0.12)' : 'none'
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = isAllGuidanceExpanded ? '#e6fffa' : '#f8fafc';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = isAllGuidanceExpanded ? '#f0fdfa' : 'none';
-            }}
-            title={isAllGuidanceExpanded ? "Mặc định mở hướng dẫn khi vào form (Click để đổi sang Mặc định thu gọn)" : "Mặc định thu gọn hướng dẫn khi vào form (Click để đổi sang Mặc định mở)"}
-          >
-            <span style={{ fontSize: '0.8rem', lineHeight: 1, filter: isAllGuidanceExpanded ? 'none' : 'grayscale(100%) opacity(0.7)' }}>💡</span>
-            <span>Hướng dẫn</span>
-            <span style={{
-              width: '5px',
-              height: '5px',
-              borderRadius: '50%',
-              background: isAllGuidanceExpanded ? '#0d9488' : '#94a3b8',
-              marginLeft: '1px'
-            }} />
-          </button>
-
-          <div style={{ borderLeft: '1px solid var(--neutral-border)', height: '16px', margin: '0 0.1rem' }} />
-
-          {/* Export PDF & Print */}
-          <button 
-            type="button"
-            onClick={() => {
-              setAutoExportPdf(true);
-              setPrintPreviewData({
-                formId,
-                formTitle,
-                version,
-                status,
-                pageSize,
-                isPublic,
-                defaultFocusMode,
-                defaultGuidanceExpanded,
-                effectiveDate: status === 'ACTIVE' ? (effectiveDate || (initialData as any)?.effectiveDate || (initialData as any)?.effective_date) : undefined,
-                updatedAt: initialData?.updatedAt || (initialData as any)?.updated_at || new Date().toISOString(),
-                layoutBlocks,
-                revisionHistory
-              });
-            }}
-            style={{
-              background: 'none',
-              border: '1px solid #cbd5e1',
-              color: '#334155',
-              padding: '3px 10px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              transition: 'all 0.2s'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
-            title="Xuất biểu mẫu dạng Fillable PDF tương tác"
-          >
-            <FileText size={13} />
-            <span>PDF</span>
-          </button>
-
-          <button 
-            type="button"
-            onClick={() => setPrintPreviewData({
-              formId,
-              formTitle,
-              version,
-              status,
-              pageSize,
-              isPublic,
-              defaultFocusMode,
-              effectiveDate: status === 'ACTIVE' ? (effectiveDate || (initialData as any)?.effectiveDate || (initialData as any)?.effective_date) : undefined,
-              updatedAt: initialData?.updatedAt || (initialData as any)?.updated_at || new Date().toISOString(),
-              layoutBlocks,
-              revisionHistory
-            })}
-            style={{
-              background: 'none',
-              border: '1px solid #cbd5e1',
-              color: '#334155',
-              padding: '3px 10px',
-              borderRadius: '4px',
-              fontSize: '0.78rem',
-              fontWeight: 500,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.35rem',
-              transition: 'all 0.2s'
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#f8fafc'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; }}
-            title="In thử hoặc xem trước biểu mẫu"
-          >
-            <Printer size={13} />
-            <span>Print</span>
-          </button>
-
-          <div style={{ borderLeft: '1px solid var(--neutral-border)', height: '16px', margin: '0 0.1rem' }} />
-
-          {/* Save & Close Buttons */}
-          {!isLocked ? (
-            <>
-              <button 
-                type="button" 
-                disabled={isSaved || saving}
-                onClick={handleSaveDraft} 
+            <div style={{ display: 'inline-grid', alignItems: 'center', position: 'relative' }}>
+              <span
+                aria-hidden="true"
                 style={{
-                  background: isSaved ? '#f1f5f9' : '#0f172a',
-                  border: isSaved ? '1px solid #cbd5e1' : '1px solid #0f172a',
-                  color: isSaved ? '#94a3b8' : '#ffffff',
-                  padding: '3px 12px',
-                  borderRadius: '4px',
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  cursor: (isSaved || saving) ? 'default' : 'pointer',
-                  transition: 'all 0.2s',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  opacity: saving ? 0.75 : 1
-                }}
-                onMouseEnter={(e) => { if (!isSaved && !saving) e.currentTarget.style.background = '#1e293b'; }}
-                onMouseLeave={(e) => { if (!isSaved && !saving) e.currentTarget.style.background = '#0f172a'; }}
-                title={saving ? 'Đang lưu...' : isSaved ? 'Đã lưu trạng thái mới nhất' : 'Lưu lại thay đổi'}
-              >
-                {saving ? (
-                  <>
-                    <div className="spinner-border spinner-border-sm" role="status" style={{ width: '11px', height: '11px', borderWidth: '1.5px', color: '#ffffff' }} />
-                    <span>Saving...</span>
-                  </>
-                ) : isSaved ? (
-                  <>
-                    <Check size={13} strokeWidth={2.5} style={{ color: '#94a3b8' }} />
-                    <span>Saved</span>
-                  </>
-                ) : (
-                  <span>Save</span>
-                )}
-              </button>
-              
-              <button 
-                type="button"
-                onClick={handleDiscardChangesAndClose} 
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#64748b',
-                  padding: '4px',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  transition: 'all 0.15s ease'
-                }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; e.currentTarget.style.background = 'none'; }}
-                title="Đóng (Close)"
-              >
-                <X size={18} />
-              </button>
-            </>
-          ) : (
-            <>
-              <button 
-                type="button"
-                onClick={handleCreateNewVersion} 
-                style={{
-                  background: '#0f172a',
-                  border: '1px solid #0f172a',
-                  color: '#ffffff',
-                  padding: '3px 12px',
-                  borderRadius: '4px',
+                  gridArea: '1 / 1',
+                  visibility: 'hidden',
+                  whiteSpace: 'pre',
+                  pointerEvents: 'none',
+                  boxSizing: 'border-box',
+                  lineHeight: 1.3,
+                  fontFamily: 'monospace',
                   fontSize: '0.78rem',
                   fontWeight: 500,
-                  cursor: 'pointer',
-                  transition: 'background-color 0.2s'
+                  padding: '0.2rem 0.35rem',
+                  border: '1px solid transparent',
+                  minWidth: '44px',
+                  maxWidth: '160px',
+                  overflow: 'hidden'
                 }}
-                onMouseEnter={(e) => { e.currentTarget.style.background = '#1e293b'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.background = '#0f172a'; }}
               >
-                Edit
-              </button>
-              <button 
-                type="button"
-                onClick={onClose} 
+                {formId || 'FORM-ID'}
+              </span>
+              <input
+                type="text"
+                size={1}
+                className="process-calm-input"
+                aria-label="Form ID"
+                placeholder="FORM-ID"
+                disabled={isLocked}
+                value={formId}
+                onChange={(e) => {
+                  setFormId(e.target.value);
+                  if (formIdError) setFormIdError(null);
+                }}
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#64748b',
-                  padding: '4px',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  transition: 'all 0.15s ease'
+                  position: 'absolute',
+                  inset: 0,
+                  boxSizing: 'border-box',
+                  lineHeight: 1.3,
+                  fontFamily: 'monospace',
+                  fontSize: '0.78rem',
+                  fontWeight: 500,
+                  color: formIdError ? 'var(--danger, #dc2626)' : 'var(--text-muted)',
+                  ...(formIdError ? { borderColor: 'var(--danger, #dc2626)' } : {}),
+                  padding: '0.2rem 0.35rem',
+                  margin: 0,
+                  width: '100%',
+                  height: '100%',
+                  minWidth: 0
                 }}
-                onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = '#fee2e2'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; e.currentTarget.style.background = 'none'; }}
-                title="Đóng (Close)"
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'inline-grid', alignItems: 'center', position: 'relative', flex: '0 1 auto', minWidth: 0, marginLeft: '0.2rem' }}>
+            <span
+              aria-hidden="true"
+              style={{
+                gridArea: '1 / 1',
+                visibility: 'hidden',
+                whiteSpace: 'pre',
+                pointerEvents: 'none',
+                boxSizing: 'border-box',
+                lineHeight: 1.3,
+                fontSize: '0.94rem',
+                fontWeight: 600,
+                padding: '0.2rem 0.4rem',
+                border: '1px solid transparent',
+                minWidth: '64px',
+                maxWidth: '380px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis'
+              }}
+            >
+              {formTitle || 'Untitled Form'}
+            </span>
+            <input
+              type="text"
+              size={1}
+              className="process-calm-input"
+              aria-label="Form title"
+              placeholder="Untitled Form"
+              disabled={isLocked}
+              value={formTitle}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setFormTitle(nextVal);
+                const titleBlock = layoutBlocks.find(b => b.type === 'TITLE');
+                if (titleBlock) handleUpdateBlockTitle(titleBlock.id, nextVal);
+              }}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                boxSizing: 'border-box',
+                lineHeight: 1.3,
+                fontSize: '0.94rem',
+                fontWeight: 600,
+                color: 'var(--text-primary)',
+                padding: '0.2rem 0.4rem',
+                margin: 0,
+                width: '100%',
+                height: '100%',
+                minWidth: 0
+              }}
+            />
+          </div>
+
+          <button
+            ref={versionsBtnRef}
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => {
+              if (!versionsPopoverOpen && versionsBtnRef.current) {
+                setVersionsAnchorRect(versionsBtnRef.current.getBoundingClientRect());
+              }
+              setVersionsPopoverOpen(v => !v);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              padding: '0.25rem 0.45rem',
+              fontSize: '0.78rem',
+              fontFamily: 'monospace',
+              fontWeight: 500,
+              color: 'var(--text-secondary)',
+              flexShrink: 0
+            }}
+            title="Versions"
+          >
+            <span>v{major}.{minor}</span>
+            <ChevronDown size={12} />
+          </button>
+
+          {isFormDraftEditable && (
+            autoSave.saveState === 'saving' ? (
+              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                Saving...
+              </span>
+            ) : autoSave.saveState === 'error' ? (
+              <button
+                type="button"
+                onClick={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--danger)',
+                  fontSize: '0.73rem',
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  padding: '0.15rem 0.35rem',
+                  margin: 0,
+                  borderRadius: '4px',
+                  flexShrink: 0
+                }}
               >
-                <X size={18} />
+                Save failed · Retry
               </button>
-            </>
+            ) : null
           )}
         </div>
-      </div>
 
-      {/* Main Designer Grid (2-Column Streamlined Layout) */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 300px', flex: 1, overflow: 'hidden' }}>
-        
+        {/* Right: 32px Lifecycle Stepper Tray + Fixed 32x32 Icon Cluster */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexShrink: 0 }}>
+          <div className="lifecycle-stepper-tray" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+            {status === 'DRAFT' ? (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.26rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--primary)', display: 'inline-block' }} />
+                  <span>Draft</span>
+                </span>
+                <ChevronRight size={12} style={{ color: 'var(--text-muted)', opacity: 0.55 }} />
+                <button
+                  type="button"
+                  disabled={saving || Boolean(viewingRevisionVersion)}
+                  onClick={() => {
+                    if (!changeSummary.trim()) {
+                      const suggested = generateFormChangeSummary(initialData?.layoutBlocks, layoutBlocks, revisionHistory);
+                      if (suggested) setChangeSummary(suggested);
+                    }
+                    setPublishModalOpen(true);
+                  }}
+                  style={{
+                    height: '26px',
+                    padding: '0 0.7rem',
+                    margin: 0,
+                    fontSize: '0.77rem',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'var(--primary)',
+                    color: '#ffffff',
+                    cursor: saving || viewingRevisionVersion ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Publish
+                </button>
+              </>
+            ) : (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.24rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <Check size={12} strokeWidth={2.5} style={{ color: 'var(--primary)' }} />
+                  <span>{status === 'ACTIVE' ? 'Active' : 'Archived'}</span>
+                </span>
+                <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.1rem' }} />
+                <button
+                  type="button"
+                  onClick={handleCreateNewVersion}
+                  style={{
+                    height: '24px',
+                    padding: '0 0.5rem',
+                    margin: 0,
+                    border: 'none',
+                    borderRadius: '5px',
+                    background: 'transparent',
+                    color: 'var(--primary)',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  New Draft
+                </button>
+              </>
+            )}
+          </div>
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            <button
+              type="button"
+              className="header-icon-btn"
+              title="Print"
+              aria-label="Print"
+              onClick={() => {
+                setAutoExportPdf(false);
+                setPrintPreviewData({
+                  formId,
+                  formTitle,
+                  version,
+                  status,
+                  pageSize,
+                  isPublic,
+                  defaultFocusMode,
+                  defaultGuidanceExpanded,
+                  effectiveDate: status === 'ACTIVE' ? (effectiveDate || (initialData as any)?.effectiveDate || (initialData as any)?.effective_date) : undefined,
+                  updatedAt: initialData?.updatedAt || (initialData as any)?.updated_at || new Date().toISOString(),
+                  layoutBlocks,
+                  revisionHistory
+                });
+              }}
+            >
+              <Printer size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="header-icon-btn"
+              title="Download PDF"
+              aria-label="Download PDF"
+              onClick={() => {
+                setAutoExportPdf(true);
+                setPrintPreviewData({
+                  formId,
+                  formTitle,
+                  version,
+                  status,
+                  pageSize,
+                  isPublic,
+                  defaultFocusMode,
+                  defaultGuidanceExpanded,
+                  effectiveDate: status === 'ACTIVE' ? (effectiveDate || (initialData as any)?.effectiveDate || (initialData as any)?.effective_date) : undefined,
+                  updatedAt: initialData?.updatedAt || (initialData as any)?.updated_at || new Date().toISOString(),
+                  layoutBlocks,
+                  revisionHistory
+                });
+              }}
+            >
+              <Download size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`header-icon-btn ${inspectorOpen ? 'header-icon-btn--active' : ''}`}
+              title={inspectorOpen ? 'Hide Inspector' : 'Inspector'}
+              aria-label="Toggle Inspector"
+              aria-pressed={inspectorOpen}
+              onClick={() => setInspectorOpen(v => !v)}
+            >
+              <PanelRight size={16} />
+            </button>
+
+            {isFormDraftEditable && (
+              <button
+                ref={moreBtnRef}
+                type="button"
+                className="header-icon-btn"
+                title="More"
+                aria-label="More"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!moreMenuOpen && moreBtnRef.current) {
+                    setMoreAnchorRect(moreBtnRef.current.getBoundingClientRect());
+                  }
+                  setMoreMenuOpen(v => !v);
+                }}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Inline Form ID Collision Notice (e.g., 409 IN_TRASH) */}
+      {formIdError && (
+        <div
+          style={{
+            background: '#fef2f2',
+            borderBottom: '1px solid #fecaca',
+            padding: '0.35rem 1rem',
+            fontSize: '0.78rem',
+            color: 'var(--danger, #dc2626)',
+            fontWeight: 500,
+            flexShrink: 0
+          }}
+        >
+          ! {formIdError}
+        </div>
+      )}
+
+      {/* Thin 38px Draft-Only Block Insert Sub-Bar */}
+      {!isLocked && !viewingRevisionVersion && (
+        <div
+          style={{
+            height: '38px',
+            minHeight: '38px',
+            background: '#ffffff',
+            borderBottom: '1px solid var(--neutral-border)',
+            padding: '0 1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-start',
+            gap: '0.15rem',
+            overflowX: 'auto',
+            flexShrink: 0
+          }}
+        >
+          <span style={{ fontSize: '0.66rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-muted)', marginRight: '0.35rem', userSelect: 'none', flexShrink: 0 }}>
+            Insert
+          </span>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('TITLE')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <FileText size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Title</span>
+          </button>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('SECTION_LABEL')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <AlignLeft size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Section</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('INFO_GRID', 2)}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <LayoutGrid size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Info Grid</span>
+          </button>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('TABLE')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <TableIcon size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Table</span>
+          </button>
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('MATRIX_TABLE')}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <Grid size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Matrix</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => handleAddBlock('SIGN', 2)}
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <PenTool size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Sign</span>
+          </button>
+
+          <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.3rem', flexShrink: 0 }} />
+
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => setShowCopyModal(true)}
+            title="Copy section from another form"
+            style={{ height: '26px', padding: '0 0.45rem', gap: '0.3rem', fontSize: '0.76rem', fontWeight: 500 }}
+          >
+            <Copy size={13} style={{ color: 'var(--text-muted)' }} />
+            <span>Copy</span>
+          </button>
+        </div>
+      )}
+
+      {/* Studio Body: Canvas + Collapsible 300px Right Inspector */}
+      <div className="process-studio-body">
         {/* CENTER CANVAS: A4/A5 Document Simulation */}
         <div
           onClick={() => {
             setActiveBlockId(null);
             setActiveFieldId(null);
           }}
-          style={{ padding: '1.5rem', overflowY: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', flex: 1, background: '#f1f5f9', cursor: 'default' }}
+          style={{ padding: '1.5rem', overflowY: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', flex: 1, minWidth: 0, background: '#f1f5f9', cursor: 'default' }}
         >
           <div
             onClick={(e) => {
@@ -8125,59 +8413,55 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
 
 
 
-        {/* RIGHT PANEL: Properties Configuration Panel */}
-        <div style={{ background: '#ffffff', borderLeft: '1px solid var(--neutral-border)', padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          
-          {/* Tab Switcher */}
-          <div style={{
-            display: 'flex',
-            borderBottom: '1px solid var(--neutral-border)',
-            marginBottom: '0.25rem',
-            paddingBottom: '2px',
-            gap: '0.5rem'
-          }}>
-            <button
-              type="button"
-              onClick={() => setRightTab('properties')}
+        {/* RIGHT PANEL: Collapsible 300px Studio Inspector */}
+        <aside
+          aria-label="Form Inspector"
+          aria-hidden={!inspectorOpen}
+          className={`process-studio-sidebar ${inspectorOpen ? 'process-studio-sidebar--right' : ''}`}
+          style={{
+            width: inspectorOpen ? '300px' : '0px',
+            opacity: inspectorOpen ? 1 : 0,
+            pointerEvents: inspectorOpen ? 'auto' : 'none'
+          }}
+        >
+          <div style={{ width: '300px', display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <div
               style={{
-                flex: 1,
-                padding: '0.45rem 0.25rem',
-                fontSize: '0.78rem',
-                fontWeight: rightTab === 'properties' ? 700 : 500,
-                color: rightTab === 'properties' ? 'var(--primary)' : 'var(--text-secondary)',
-                border: 'none',
-                background: 'none',
-                borderBottom: rightTab === 'properties' ? '2px solid var(--primary)' : '2px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                textAlign: 'center'
+                height: '40px',
+                minHeight: '40px',
+                padding: '0 0.85rem 0 1rem',
+                borderBottom: '1px solid var(--neutral-border)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexShrink: 0
               }}
             >
-              Properties
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightTab('versions')}
-              style={{
-                flex: 1,
-                padding: '0.45rem 0.25rem',
-                fontSize: '0.78rem',
-                fontWeight: rightTab === 'versions' ? 700 : 500,
-                color: rightTab === 'versions' ? 'var(--primary)' : 'var(--text-secondary)',
-                border: 'none',
-                background: 'none',
-                borderBottom: rightTab === 'versions' ? '2px solid var(--primary)' : '2px solid transparent',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                textAlign: 'center'
-              }}
-            >
-              Versions
-            </button>
-          </div>
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.06em',
+                  color: 'var(--text-muted)'
+                }}
+              >
+                {activeField ? 'Field Properties' : activeBlock ? 'Block Properties' : 'Form Settings'}
+              </span>
+              <button
+                type="button"
+                className="header-icon-btn"
+                style={{ width: '28px', height: '28px' }}
+                onClick={() => setInspectorOpen(false)}
+                title="Close"
+                aria-label="Close Inspector"
+              >
+                <X size={14} />
+              </button>
+            </div>
 
-          {rightTab === 'properties' ? (
-            activeField ? (
+            <div style={{ flex: 1, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+              {activeField ? (
             /* FIELD PROPERTIES */
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
@@ -11750,724 +12034,315 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
 
           ) : (
 
-            /* GENERAL FORM PROPERTIES */
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                <h3 style={{ fontSize: '0.8rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-primary)', margin: 0 }}>
-                  Form Properties
-                </h3>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.8rem' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                  <label style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Form Title</label>
-                  <input
-                    type="text"
-                    disabled={isLocked}
-                    value={formTitle}
-                    onChange={(e) => {
-                      setFormTitle(e.target.value);
-                      // Sync to TITLE block if one exists
-                      const titleBlock = layoutBlocks.find(b => b.type === 'TITLE');
-                      if (titleBlock) handleUpdateBlockTitle(titleBlock.id, e.target.value);
-                    }}
-                    style={{ padding: '0.35rem 0.5rem', borderRadius: '4px', border: '1px solid var(--neutral-border)' }}
-                  />
-                </div>
-
-                {/* 1-Line 2-Toggle Row: Focus mode & Mở hướng dẫn mặc định */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.25rem 0', marginTop: '0.25rem' }}>
-                  {/* Focus mode Toggle */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <label 
-                      onClick={() => !isLocked && setDefaultFocusMode(prev => !prev)}
-                      style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.75rem', margin: 0, cursor: isLocked ? 'not-allowed' : 'pointer', userSelect: 'none' }}
-                    >
-                      Focus mode
-                    </label>
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => setDefaultFocusMode(prev => !prev)}
-                      style={{
-                        width: '32px',
-                        height: '18px',
-                        borderRadius: '9px',
-                        background: defaultFocusMode ? 'var(--primary)' : '#cbd5e1',
-                        border: 'none',
-                        cursor: isLocked ? 'not-allowed' : 'pointer',
-                        position: 'relative',
-                        padding: '2px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        transition: 'background-color 0.2s ease',
-                        outline: 'none'
-                      }}
-                      title={defaultFocusMode ? 'Focus mode đang Bật (Click để Tắt)' : 'Focus mode đang Tắt (Click để Bật)'}
-                    >
-                      <span
-                        style={{
-                          width: '14px',
-                          height: '14px',
-                          borderRadius: '50%',
-                          background: '#ffffff',
-                          boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
-                          transform: defaultFocusMode ? 'translateX(14px)' : 'translateX(0px)',
-                          transition: 'transform 0.2s ease',
-                          display: 'block'
-                        }}
-                      />
-                    </button>
-                  </div>
-
-                  {/* Guidance Default Toggle */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <label 
-                      onClick={() => !isLocked && handleToggleAllGuidance()}
-                      style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.75rem', margin: 0, cursor: isLocked ? 'not-allowed' : 'pointer', userSelect: 'none' }}
-                    >
-                      Mở hướng dẫn
-                    </label>
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => handleToggleAllGuidance()}
-                      style={{
-                        width: '32px',
-                        height: '18px',
-                        borderRadius: '9px',
-                        background: isAllGuidanceExpanded ? 'var(--primary)' : '#cbd5e1',
-                        border: 'none',
-                        cursor: isLocked ? 'not-allowed' : 'pointer',
-                        position: 'relative',
-                        padding: '2px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        transition: 'background-color 0.2s ease',
-                        outline: 'none'
-                      }}
-                      title={isAllGuidanceExpanded ? 'Mặc định mở hướng dẫn đang Bật (Click để Tắt)' : 'Mặc định mở hướng dẫn đang Tắt (Click để Bật)'}
-                    >
-                      <span
-                        style={{
-                          width: '14px',
-                          height: '14px',
-                          borderRadius: '50%',
-                          background: '#ffffff',
-                          boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
-                          transform: isAllGuidanceExpanded ? 'translateX(14px)' : 'translateX(0px)',
-                          transition: 'transform 0.2s ease',
-                          display: 'block'
-                        }}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                {/* 3-Way Segmented Access Control & Invariant URL Box */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.35rem' }}>
-                  <label style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.5px', margin: 0 }}>
-                    Quyền truy cập liên kết
+            /* FORM SETTINGS */
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem', fontSize: '0.8rem' }}>
+              {/* Linked Process */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                    Linked Process
                   </label>
-
-                  <div style={{
-                    display: 'flex',
-                    background: '#f1f5f9',
-                    border: '1px solid var(--neutral-border)',
-                    borderRadius: '6px',
-                    padding: '2px',
-                    gap: '2px',
-                    width: '100%'
-                  }}>
+                  {linkedProcessId && formIdLinked && !isLocked && (
                     <button
                       type="button"
-                      disabled={isLocked}
-                      onClick={() => !isLocked && setIsPublic(false)}
-                      style={{
-                        flex: 1,
-                        border: 'none',
-                        background: !isPublic ? '#ffffff' : 'transparent',
-                        color: !isPublic ? '#475569' : 'var(--text-secondary)',
-                        fontWeight: !isPublic ? 700 : 500,
-                        fontSize: '0.72rem',
-                        padding: '0.35rem 0.2rem',
-                        borderRadius: '4px',
-                        cursor: isLocked ? 'not-allowed' : 'pointer',
-                        boxShadow: !isPublic ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '0.2rem',
-                        transition: 'all 0.15s ease'
-                      }}
+                      className="contract-ghost-btn"
+                      onClick={() => setShowUnlinkModal(true)}
+                      style={{ padding: '0.1rem 0.35rem', fontSize: '0.7rem', color: 'var(--text-muted)' }}
                     >
-                      🔒 Nội bộ
+                      Unlink
                     </button>
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => {
-                        if (!isLocked) {
-                          setIsPublic(true);
-                          setPublicPermission('view');
-                        }
-                      }}
-                      style={{
-                        flex: 1,
-                        border: 'none',
-                        background: (isPublic && publicPermission === 'view') ? '#ffffff' : 'transparent',
-                        color: (isPublic && publicPermission === 'view') ? '#0284c7' : 'var(--text-secondary)',
-                        fontWeight: (isPublic && publicPermission === 'view') ? 700 : 500,
-                        fontSize: '0.72rem',
-                        padding: '0.35rem 0.2rem',
-                        borderRadius: '4px',
-                        cursor: isLocked ? 'not-allowed' : 'pointer',
-                        boxShadow: (isPublic && publicPermission === 'view') ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '0.2rem',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      👁️ Chỉ xem
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isLocked}
-                      onClick={() => {
-                        if (!isLocked) {
-                          setIsPublic(true);
-                          setPublicPermission('fill');
-                        }
-                      }}
-                      style={{
-                        flex: 1,
-                        border: 'none',
-                        background: (isPublic && publicPermission === 'fill') ? '#ffffff' : 'transparent',
-                        color: (isPublic && publicPermission === 'fill') ? 'var(--primary)' : 'var(--text-secondary)',
-                        fontWeight: (isPublic && publicPermission === 'fill') ? 700 : 500,
-                        fontSize: '0.72rem',
-                        padding: '0.35rem 0.2rem',
-                        borderRadius: '4px',
-                        cursor: isLocked ? 'not-allowed' : 'pointer',
-                        boxShadow: (isPublic && publicPermission === 'fill') ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '0.2rem',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      📝 Cho điền
-                    </button>
-                  </div>
-
-                  {/* Direct Link & Copy Box — Invariant /f/:slug URL */}
-                  <div style={{
-                    display: 'flex',
-                    alignItems: 'stretch',
-                    borderRadius: '6px',
-                    border: '1px solid var(--neutral-border)',
-                    background: '#ffffff',
-                    overflow: 'hidden',
-                    marginTop: '0.2rem'
-                  }}>
-                    <input
-                      type="text"
-                      readOnly
-                      value={(() => {
-                        const baseUrl = window.location.origin;
-                        const slug = toFormSlug(formTitle) || formId;
-                        return `${baseUrl}/f/${slug}`;
-                      })()}
-                      style={{
-                        flex: 1,
-                        padding: '0.35rem 0.5rem',
-                        fontSize: '0.72rem',
-                        fontFamily: 'monospace',
-                        border: 'none',
-                        background: 'transparent',
-                        color: isPublic ? 'var(--text-primary)' : 'var(--text-muted)',
-                        outline: 'none'
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const baseUrl = window.location.origin;
-                        const slug = toFormSlug(formTitle) || formId;
-                        const link = `${baseUrl}/f/${slug}`;
-                        navigator.clipboard.writeText(link);
-                        setCopiedLink(true);
-                        setTimeout(() => setCopiedLink(false), 2000);
-                      }}
-                      style={{
-                        padding: '0.35rem 0.65rem',
-                        fontSize: '0.72rem',
-                        fontWeight: 600,
-                        border: 'none',
-                        borderLeft: '1px solid var(--neutral-border)',
-                        background: copiedLink ? '#dcfce7' : '#f8fafc',
-                        color: copiedLink ? '#15803d' : 'var(--text-primary)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.25rem',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <Copy size={12} />
-                      <span>{copiedLink ? 'Đã chép!' : 'Copy'}</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
-              </div>
-            </div>
-          )
-        ) : (
-          /* VERSIONS TAB CONTENT */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', fontSize: '0.8rem' }}>
-            
-            {/* Form ID Input */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-              {/* Label row với Link/Unlink icon */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <label style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Form ID</label>
-                {linkedProcessId ? (
-                  <button
-                    type="button"
-                    title={formIdLinked
-                      ? `Biểu mẫu đang liên kết với quy trình "${linkedProcessId}". Đổi mã sẽ tự động cập nhật trong quy trình. Click để tách độc lập.`
-                      : 'Form hoạt động độc lập.'}
-                    onClick={() => {
-                      if (!formIdLinked) return;
-                      setShowUnlinkModal(true);
-                    }}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      cursor: formIdLinked ? 'pointer' : 'default',
-                      padding: '2px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      color: formIdLinked ? 'var(--primary, #3b82f6)' : '#94a3b8',
-                      flexShrink: 0,
-                      borderRadius: '3px'
-                    }}
-                  >
-                    {formIdLinked ? <Link size={13} /> : <Link2Off size={13} />}
-                  </button>
-                ) : (
-                  <span title="Form chưa liên kết với quy trình nào. Bạn có thể đặt Form ID tự do." style={{ color: '#94a3b8', display: 'flex', alignItems: 'center' }}>
-                    <Link2Off size={13} />
-                  </span>
-                )}
-              </div>
 
-              {/* Input field */}
-              <input
-                type="text"
-                disabled={isLocked}
-                value={formId}
-                onChange={(e) => setFormId(e.target.value)}
-                placeholder="e.g. 3S-QC/F03"
-                style={{
-                  padding: '0.35rem 0.5rem',
-                  borderRadius: '4px',
-                  border: `1px solid ${formIdLinked ? 'var(--primary, #3b82f6)' : 'var(--neutral-border)'}`,
-                  backgroundColor: isLocked ? '#f1f5f9' : '#ffffff',
-                  cursor: isLocked ? 'not-allowed' : 'text'
-                }}
-              />
-
-              {/* Hint text: trạng thái linked / unlinked theo Biến thể 3B tối giản */}
-              {linkedProcessId && formIdLinked ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', paddingTop: '0.1rem' }}>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--primary, #0284c7)', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 500 }}>
-                    <Link size={11} />
-                    <span title={linkedProcessTitle || undefined}>Quy trình: <strong style={{ marginLeft: '0.15rem' }}>{linkedProcessId}</strong></span>
-                  </div>
-
-                  {linkedWorkSteps && linkedWorkSteps.length > 0 && (
-                    <div style={{
-                      marginLeft: '5px',
-                      paddingLeft: '8px',
-                      borderLeft: '1.5px solid var(--neutral-border, #cbd5e1)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.24rem',
-                      marginTop: '0.15rem'
-                    }}>
-                      {linkedWorkSteps.map((step) => (
-                        <div key={step.id || step.stepIndex} style={{ fontSize: '0.73rem', color: '#334155', display: 'flex', alignItems: 'baseline', gap: '0.25rem', lineHeight: 1.35 }}>
-                          <span>
-                            <strong style={{ color: '#0f172a' }}>Bước {step.stepIndex}:</strong> {step.action}
+                {linkedProcessId && formIdLinked ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 600 }}>
+                      <Link size={12} />
+                      <span title={linkedProcessTitle || undefined} style={{ fontFamily: 'monospace' }}>{linkedProcessId}</span>
+                    </div>
+                    {linkedWorkSteps && linkedWorkSteps.length > 0 && (
+                      <div style={{
+                        marginLeft: '5px',
+                        paddingLeft: '8px',
+                        borderLeft: '1.5px solid var(--neutral-border)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.24rem'
+                      }}>
+                        {linkedWorkSteps.map((step) => (
+                          <div key={step.id || step.stepIndex} style={{ fontSize: '0.73rem', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                            <strong style={{ color: 'var(--text-primary)' }}>Step {step.stepIndex}:</strong> {step.action}
                             {step.role && (
                               <span style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                fontSize: '0.65rem',
-                                fontWeight: 700,
+                                fontSize: '0.66rem',
+                                fontWeight: 600,
                                 padding: '0.05rem 0.35rem',
                                 borderRadius: '4px',
-                                background: '#e0f2fe',
-                                color: '#0369a1',
-                                border: '1px solid #bae6fd',
-                                marginLeft: '0.25rem',
-                                lineHeight: 1.2
+                                background: 'var(--neutral-bg)',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--neutral-border)',
+                                marginLeft: '0.3rem'
                               }}>
                                 {step.role}
                               </span>
                             )}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div style={{ fontSize: '0.73rem', color: '#64748b', display: 'flex', alignItems: 'center', gap: '0.35rem', paddingTop: '0.1rem' }}>
-                  <Link2Off size={11} />
-                  <span>Form chưa liên kết</span>
-                </div>
-              )}
-            </div>
-            
-            {/* Card 1: Current Version Info */}
-            <div style={{
-              backgroundColor: 'var(--neutral-card, #f8fafc)',
-              border: '1px solid var(--neutral-border, #cbd5e1)',
-              borderRadius: '6px',
-              padding: '0.85rem 1rem',
-              boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.65rem'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <GitBranch size={13} style={{ color: 'var(--primary)' }} />
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>
-                  Version Control
-                </span>
-              </div>
-
-
-              {isLocked ? (
-                <>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                      <span style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        v{major}.{minor}
-                      </span>
-                      <span className="badge badge-success" style={{ fontSize: '0.65rem', padding: '0.05rem 0.35rem', backgroundColor: '#d1fae5', color: '#065f46', border: '1px solid #6ee7b7', textTransform: 'uppercase', fontWeight: 700 }}>
-                        Active
-                      </span>
-                    </div>
-                    {status === 'ACTIVE' && effectiveDate && (
-                      <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-                        ({effectiveDate})
-                      </span>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
-
-                  <div style={{ marginTop: '0.15rem' }}>
-                    <button
-                      type="button"
-                      onClick={handleCreateNewVersion}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '0.35rem',
-                        width: '100%',
-                        padding: '0.45rem 0.75rem',
-                        background: '#0f172a',
-                        border: '1px solid #0f172a',
-                        color: '#ffffff',
-                        borderRadius: '6px',
-                        fontSize: '0.78rem',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        transition: 'background-color 0.15s ease'
-                      }}
-                      onMouseEnter={(e) => { e.currentTarget.style.background = '#1e293b'; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.background = '#0f172a'; }}
-                    >
-                      <Plus size={12} /> NEW DRAFT
-                    </button>
+                ) : (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <Link2Off size={12} />
+                    <span>Standalone form</span>
                   </div>
-                </>
-              ) : (
-                <>
-                  <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center', flexWrap: 'nowrap', width: '100%' }}>
-                    <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>v</span>
-                    <input
-                      type="number"
-                      min="0"
-                      value={major}
-                      onChange={(e) => handleMajorChange(parseInt(e.target.value, 10) || 0)}
-                      style={{ width: '38px', padding: '0.2rem 0.15rem', borderRadius: '4px', border: '1px solid var(--neutral-border)', textAlign: 'center', fontSize: '0.8rem' }}
-                    />
-                    <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>.</span>
-                    <input
-                      type="number"
-                      min="0"
-                      value={minor}
-                      onChange={(e) => handleMinorChange(parseInt(e.target.value, 10) || 0)}
-                      style={{ width: '38px', padding: '0.2rem 0.15rem', borderRadius: '4px', border: '1px solid var(--neutral-border)', textAlign: 'center', fontSize: '0.8rem' }}
-                    />
-
-                    <span className="badge badge-warning" style={{ fontSize: '0.65rem', padding: '0.05rem 0.35rem', backgroundColor: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d', textTransform: 'uppercase', fontWeight: 700, marginLeft: '0.15rem' }}>
-                      Draft
-                    </span>
-
-                    <button
-                      type="button"
-                      title="Xóa bản nháp này"
-                      onClick={handleDeleteActiveDraft}
-                      style={{
-                        marginLeft: 'auto',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        padding: '0.2rem 0.4rem',
-                        background: '#fee2e2',
-                        border: '1px solid #fca5a5',
-                        color: '#b91c1c',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                        height: '24px'
-                      }}
-                      onMouseEnter={(e) => { e.currentTarget.style.background = '#fca5a5'; }}
-                      onMouseLeave={(e) => { e.currentTarget.style.background = '#fee2e2'; }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-
-                  {!viewingRevisionVersion && (
-                    <>
-                      <div style={{ borderTop: '1px solid var(--neutral-border)', margin: '0.4rem 0' }} />
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Change Summary</label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const suggested = generateFormChangeSummary(initialData?.layoutBlocks, layoutBlocks, revisionHistory);
-                              setChangeSummary(suggested);
-                            }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#0d9488',
-                              fontSize: '0.7rem',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '2px',
-                              padding: 0
-                            }}
-                            title="Tự động phân tích thay đổi và tạo tóm tắt"
-                          >
-                            ✨ Gợi ý tự động
-                          </button>
-                        </div>
-                        <textarea 
-                          value={changeSummary}
-                          onChange={(e) => setChangeSummary(e.target.value)}
-                          placeholder=""
-                          rows={3}
-                          style={{
-                            padding: '0.35rem 0.5rem',
-                            fontSize: '0.8rem',
-                            border: '1px solid var(--neutral-border)',
-                            borderRadius: '4px',
-                            resize: 'none'
-                          }}
-                        />
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-                        <label style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Release Date & Action</label>
-                        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <DateInput
-                              value={effectiveDate}
-                              onChange={(iso) => setEffectiveDate(iso)}
-                              style={{
-                                padding: '0.35rem 0.5rem',
-                                fontSize: '0.78rem',
-                                border: '1px solid var(--neutral-border)',
-                                borderRadius: '4px',
-                                outline: 'none'
-                              }}
-                            />
-                          </div>
-                          <button 
-                            type="button"
-                            onClick={handlePublish} 
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              padding: '0.35rem 0.75rem',
-                              background: '#10b981',
-                              border: '1px solid #10b981',
-                              color: '#ffffff',
-                              borderRadius: '4px',
-                              fontSize: '0.78rem',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              whiteSpace: 'nowrap',
-                              transition: 'background-color 0.15s ease'
-                            }}
-                            onMouseEnter={(e) => { e.currentTarget.style.background = '#059669'; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.background = '#10b981'; }}
-                          >
-                            Publish
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Card 3: Revision History & Audit Log */}
-            <div style={{
-              backgroundColor: '#ffffff',
-              border: '1px solid var(--neutral-border, #cbd5e1)',
-              borderRadius: '6px',
-              padding: '0.85rem 1rem',
-              boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.65rem'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <Clock size={13} style={{ color: '#94a3b8' }} />
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>
-                  Revision History
-                </span>
+                )}
               </div>
 
-              {revisionHistory.length === 0 ? (
-                <div style={{ padding: '0.75rem 1rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.75rem', border: '1px dashed var(--neutral-border)', borderRadius: '5px' }}>
-                  No version history available.
+              {/* Page Size */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                  Page Size
+                </label>
+                <div className="process-segmented-tray" style={{ width: '100%', display: 'flex' }}>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => setPageSize('A4')}
+                    className={`process-segmented-btn ${pageSize === 'A4' ? 'process-segmented-btn--active' : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    A4 Portrait
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => setPageSize('A5_LANDSCAPE')}
+                    className={`process-segmented-btn ${pageSize === 'A5_LANDSCAPE' ? 'process-segmented-btn--active' : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    A5 Landscape
+                  </button>
                 </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '350px', overflowY: 'auto', paddingRight: '4px' }}>
-                  {revisionHistory.map((h, i) => {
-                    const hasLayout = !!(h.layoutBlocks && h.layoutBlocks.length > 0);
-                    const isCurrentActive = h.version === `v${major}.${minor}` && status === 'ACTIVE';
-                    const isCurrentDraft = h.version === `v${major}.${minor}` && status === 'DRAFT';
-                    const itemStatus = isCurrentActive
-                      ? 'ACTIVE'
-                      : (h.status === 'ACTIVE'
-                          ? 'ACTIVE'
-                          : (isCurrentDraft || h.status === 'DRAFT' ? 'DRAFT' : 'RETIRED'));
-                    
-                    // Status colors matching ProcessEditor
-                    const statusColor = 
-                      itemStatus === 'ACTIVE' ? { bg: '#d1fae5', text: '#065f46', border: '#6ee7b7', label: 'Active' } :
-                      itemStatus === 'DRAFT'  ? { bg: '#fef3c7', text: '#92400e', border: '#fcd34d', label: 'Draft' }  :
-                                                { bg: '#fee2e2', text: '#991b1b', border: '#fca5a5', label: 'Retired' };
+              </div>
 
-                    return (
-                      <div 
-                        key={i} 
-                        onClick={() => hasLayout && handleRestoreRevision(h)}
-                        style={{ 
-                          padding: '0.5rem 0.65rem', 
-                          background: viewingRevisionVersion === h.version ? '#f0fdfa' : '#f9fafb', 
-                          borderRadius: '6px', 
-                          border: viewingRevisionVersion === h.version ? '1px solid #99f6e4' : '1px solid var(--neutral-border)', 
-                          fontSize: '0.75rem',
-                          cursor: hasLayout ? 'pointer' : 'default',
-                          transition: 'all 0.15s ease',
-                        }}
-                        onMouseEnter={e => { if (hasLayout && viewingRevisionVersion !== h.version) { e.currentTarget.style.background = '#e0f2fe'; e.currentTarget.style.borderColor = '#7dd3fc'; } }}
-                        onMouseLeave={e => { if (hasLayout && viewingRevisionVersion !== h.version) { e.currentTarget.style.background = '#f9fafb'; e.currentTarget.style.borderColor = 'var(--neutral-border)'; } }}
-                        title={hasLayout ? "Click to view this version in read-only mode" : "Version log details"}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 700, marginBottom: h.change && !h.change.startsWith('Draft snapshot') ? '4px' : '0px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                            <span style={{ color: 'var(--text-primary)' }}>{h.version}</span>
-                            {viewingRevisionVersion === h.version && (
-                              <span style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--primary)', background: '#f0fdfa', border: '1px solid #99f6e4', padding: '0.01rem 0.2rem', borderRadius: '3px', textTransform: 'uppercase' }}>
-                                VIEWING
-                              </span>
-                            )}
-                            <span className="badge" style={{ backgroundColor: statusColor.bg, color: statusColor.text, border: `1px solid ${statusColor.border}`, fontSize: '0.62rem', padding: '0.02rem 0.25rem', borderRadius: '3px', textTransform: 'uppercase', fontWeight: 700 }}>
-                              {statusColor.label}
-                            </span>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                            <span style={{ color: 'var(--text-muted)', fontSize: '0.68rem', fontWeight: 500 }}>{h.date}</span>
-                            {!isCurrentActive && !isCurrentDraft && (
-                              <button
-                                type="button"
-                                title={`Xóa phiên bản ${h.version}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDeleteRevisionEntry(h.version);
-                                }}
-                                style={{
-                                  background: '#fee2e2',
-                                  border: '1px solid #fca5a5',
-                                  color: '#b91c1c',
-                                  borderRadius: '4px',
-                                  padding: '0.1rem 0.3rem',
-                                  fontSize: '0.65rem',
-                                  cursor: 'pointer',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  transition: 'all 0.15s ease'
-                                }}
-                                onMouseEnter={(e) => { e.currentTarget.style.background = '#fca5a5'; }}
-                                onMouseLeave={(e) => { e.currentTarget.style.background = '#fee2e2'; }}
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        
-                        {h.change && !h.change.startsWith('Draft snapshot') && (
-                          <div style={{ color: 'var(--text-secondary)', fontSize: '0.72rem', wordBreak: 'break-word', whiteSpace: 'pre-line', lineHeight: '1.25' }}>
-                            {h.change}
-                          </div>
-                        )}
-                        
-                        <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: '4px', textAlign: 'right' }}>
-                          By: {h.author}
-                        </div>
-                      </div>
-                    );
-                  })}
+              {/* Defaults */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                  Defaults
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label
+                    onClick={() => !isLocked && setDefaultFocusMode(prev => !prev)}
+                    style={{ fontWeight: 500, color: 'var(--text-secondary)', fontSize: '0.78rem', margin: 0, cursor: isLocked ? 'not-allowed' : 'pointer', userSelect: 'none' }}
+                  >
+                    Focus mode
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => setDefaultFocusMode(prev => !prev)}
+                    style={{
+                      width: '32px',
+                      height: '18px',
+                      borderRadius: '9px',
+                      background: defaultFocusMode ? 'var(--primary)' : '#cbd5e1',
+                      border: 'none',
+                      cursor: isLocked ? 'not-allowed' : 'pointer',
+                      position: 'relative',
+                      padding: '2px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      transition: 'background-color 0.2s ease',
+                      outline: 'none'
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '50%',
+                        background: '#ffffff',
+                        boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                        transform: defaultFocusMode ? 'translateX(14px)' : 'translateX(0px)',
+                        transition: 'transform 0.2s ease',
+                        display: 'block'
+                      }}
+                    />
+                  </button>
                 </div>
-              )}
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label
+                    onClick={() => !isLocked && handleToggleAllGuidance()}
+                    style={{ fontWeight: 500, color: 'var(--text-secondary)', fontSize: '0.78rem', margin: 0, cursor: isLocked ? 'not-allowed' : 'pointer', userSelect: 'none' }}
+                  >
+                    Expand guidance
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => handleToggleAllGuidance()}
+                    style={{
+                      width: '32px',
+                      height: '18px',
+                      borderRadius: '9px',
+                      background: isAllGuidanceExpanded ? 'var(--primary)' : '#cbd5e1',
+                      border: 'none',
+                      cursor: isLocked ? 'not-allowed' : 'pointer',
+                      position: 'relative',
+                      padding: '2px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      transition: 'background-color 0.2s ease',
+                      outline: 'none'
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '50%',
+                        background: '#ffffff',
+                        boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                        transform: isAllGuidanceExpanded ? 'translateX(14px)' : 'translateX(0px)',
+                        transition: 'transform 0.2s ease',
+                        display: 'block'
+                      }}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* 3-Way Segmented Access Control & Invariant URL Box */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', paddingTop: '0.85rem', borderTop: '1px solid var(--neutral-border)' }}>
+                <label style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', margin: 0 }}>
+                  Access
+                </label>
+
+                <div className="process-segmented-tray" style={{ display: 'flex', width: '100%' }}>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => !isLocked && setIsPublic(false)}
+                    className={`process-segmented-btn ${!isPublic ? 'process-segmented-btn--active' : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    Internal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => {
+                      if (!isLocked) {
+                        setIsPublic(true);
+                        setPublicPermission('view');
+                      }
+                    }}
+                    className={`process-segmented-btn ${isPublic && publicPermission === 'view' ? 'process-segmented-btn--active' : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => {
+                      if (!isLocked) {
+                        setIsPublic(true);
+                        setPublicPermission('fill');
+                      }
+                    }}
+                    className={`process-segmented-btn ${isPublic && publicPermission === 'fill' ? 'process-segmented-btn--active' : ''}`}
+                    style={{ flex: 1 }}
+                  >
+                    Fill
+                  </button>
+                </div>
+
+                {/* Direct Link & Copy Box — Invariant /f/:slug URL */}
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'stretch',
+                  borderRadius: '6px',
+                  border: '1px solid var(--neutral-border)',
+                  background: '#ffffff',
+                  overflow: 'hidden'
+                }}>
+                  <input
+                    type="text"
+                    readOnly
+                    value={(() => {
+                      const baseUrl = window.location.origin;
+                      const slug = toFormSlug(formTitle) || formId;
+                      return `${baseUrl}/f/${slug}`;
+                    })()}
+                    style={{
+                      flex: 1,
+                      padding: '0.35rem 0.5rem',
+                      fontSize: '0.72rem',
+                      fontFamily: 'monospace',
+                      border: 'none',
+                      background: 'transparent',
+                      color: isPublic ? 'var(--text-primary)' : 'var(--text-muted)',
+                      outline: 'none'
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const baseUrl = window.location.origin;
+                      const slug = toFormSlug(formTitle) || formId;
+                      const link = `${baseUrl}/f/${slug}`;
+                      navigator.clipboard.writeText(link);
+                      setCopiedLink(true);
+                      setTimeout(() => setCopiedLink(false), 2000);
+                    }}
+                    style={{
+                      padding: '0.35rem 0.65rem',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      border: 'none',
+                      borderLeft: '1px solid var(--neutral-border)',
+                      background: copiedLink ? '#dcfce7' : '#f8fafc',
+                      color: copiedLink ? '#15803d' : 'var(--text-primary)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.25rem',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <Copy size={12} />
+                    <span>{copiedLink ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
             </div>
           </div>
-        )}
+        </aside>
+      </div>
+
       {/* 5. COPY SECTION FROM FORM MODAL */}
-      <CopySectionModal
-        isOpen={showCopyModal}
-        onClose={() => setShowCopyModal(false)}
-        currentFormId={formId}
-        currentFormTitle={formTitle}
-        currentFormName={formName}
-        linkedProcessId={linkedProcessId || initialData?.formId}
-        allProcesses={allProcesses}
-        allFormsData={allFormsData}
-        onCopyBlock={handleExecuteCopy}
-      />
+      {showCopyModal && (
+        <React.Suspense fallback={null}>
+          <CopySectionModal
+            isOpen={showCopyModal}
+            onClose={() => setShowCopyModal(false)}
+            currentFormId={formId}
+            currentFormTitle={formTitle}
+            currentFormName={formName}
+            linkedProcessId={linkedProcessId || initialData?.formId}
+            allProcesses={allProcesses}
+            allFormsData={allFormsData}
+            onCopyBlock={handleExecuteCopy}
+          />
+        </React.Suspense>
+      )}
 
       {showLogoGallery && (
         <div style={{
@@ -12611,8 +12486,72 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
           </div>
         </div>
       )}
+
+      <FormVersionsPopover
+        isOpen={versionsPopoverOpen}
+        anchorRect={versionsAnchorRect}
+        major={major}
+        minor={minor}
+        canEditVersion={!isLocked && status === 'DRAFT'}
+        onChangeMajor={handleMajorChange}
+        onChangeMinor={handleMinorChange}
+        status={status}
+        revisionHistory={revisionHistory}
+        viewingRevisionVersion={viewingRevisionVersion}
+        dateFormat={dateFormat}
+        onSelectRevision={handleRestoreRevision}
+        onDeleteRevision={(ver) => { void handleDeleteRevisionEntry(ver); }}
+        onClose={() => setVersionsPopoverOpen(false)}
+      />
+
+      <FormPublishModal
+        isOpen={publishModalOpen}
+        versionLabel={`v${major}.${minor}`}
+        effectiveDate={effectiveDate}
+        onChangeEffectiveDate={setEffectiveDate}
+        changeSummary={changeSummary}
+        onChangeSummary={setChangeSummary}
+        onAutoSuggest={() => {
+          const suggested = generateFormChangeSummary(initialData?.layoutBlocks, layoutBlocks, revisionHistory);
+          setChangeSummary(suggested);
+        }}
+        saving={saving}
+        onConfirm={() => { void handlePublish(); }}
+        onClose={() => setPublishModalOpen(false)}
+      />
+
+      {moreMenuOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            top: `${Math.min(window.innerHeight - 90, (moreAnchorRect?.bottom ?? 52) + 6)}px`,
+            right: `${Math.max(12, window.innerWidth - (moreAnchorRect?.right ?? window.innerWidth - 16))}px`,
+            minWidth: '140px',
+            background: 'var(--neutral-card)',
+            border: '1px solid var(--neutral-border)',
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
+            padding: '0.3rem',
+            zIndex: 9990,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.15rem'
+          }}
+        >
+          <button
+            type="button"
+            className="contract-ghost-btn"
+            style={{ justifyContent: 'flex-start', padding: '0.4rem 0.65rem', color: 'var(--danger)' }}
+            onClick={() => {
+              setMoreMenuOpen(false);
+              handleDeleteActiveDraft();
+            }}
+          >
+            <Trash2 size={14} /> Delete
+          </button>
         </div>
-      </div>
+      )}
 
       <ConfirmModal
         isOpen={showUnlinkModal}
@@ -12717,24 +12656,54 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
         isOpen={Boolean(deleteConfirmModal)}
         title={deleteConfirmModal?.title || ''}
         message={deleteConfirmModal?.message || ''}
-        confirmText={deleteConfirmModal?.confirmText || 'Chuyển vào thùng rác'}
-        cancelText="Hủy"
-        variant="warning"
+        confirmText={deleteConfirmModal?.confirmText || 'Delete'}
+        cancelText={deleteConfirmModal?.cancelText || 'Cancel'}
+        variant={deleteConfirmModal?.variant || 'warning'}
         loading={loading}
         onConfirm={() => { deleteConfirmModal?.onConfirm(); }}
         onCancel={() => setDeleteConfirmModal(null)}
       />
 
-      <ImageGalleryModal
-        isOpen={showInspectorImageGallery}
-        onClose={() => setShowInspectorImageGallery(false)}
-        onSelectImage={(imageUrlOrKey) => {
-          if (activeBlockId && activeFieldId) {
-            handleUpdateField(activeBlockId, activeFieldId, { imageUrl: imageUrlOrKey });
+      {showInspectorImageGallery && (
+        <React.Suspense fallback={null}>
+          <ImageGalleryModal
+            isOpen={showInspectorImageGallery}
+            onClose={() => setShowInspectorImageGallery(false)}
+            onSelectImage={(imageUrlOrKey) => {
+              if (activeBlockId && activeFieldId) {
+                handleUpdateField(activeBlockId, activeFieldId, { imageUrl: imageUrlOrKey });
+              }
+              setShowInspectorImageGallery(false);
+            }}
+            currentValue={activeField?.imageUrl}
+          />
+        </React.Suspense>
+      )}
+
+      <ConfirmModal
+        isOpen={Boolean(unsavedConfirmModal) || navGuard.isBlocked}
+        title={unsavedConfirmModal?.title || 'Thoát không lưu?'}
+        message={
+          unsavedConfirmModal?.message ||
+          'Bạn có các thay đổi chưa được lưu trong biểu mẫu. Bạn có chắc muốn thoát mà không lưu?'
+        }
+        confirmText="Thoát không lưu"
+        cancelText="Ở lại"
+        variant="warning"
+        onConfirm={() => {
+          if (unsavedConfirmModal) {
+            unsavedConfirmModal.onConfirm();
+          } else {
+            navGuard.proceed();
           }
-          setShowInspectorImageGallery(false);
         }}
-        currentValue={activeField?.imageUrl}
+        onCancel={() => {
+          if (unsavedConfirmModal) {
+            setUnsavedConfirmModal(null);
+          } else {
+            navGuard.reset();
+          }
+        }}
       />
     </div>
   );

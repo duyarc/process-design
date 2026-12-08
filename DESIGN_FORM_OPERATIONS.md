@@ -8,13 +8,14 @@
 |---|---|
 | **Module Name** | Form Operations |
 | **Status** | Active Development |
-| **Verified At Commit** | (2026-12-06) — Unified `SubmissionViewer` (`isInternalMode` with Supervisor QMS Verification at `/submissions/:submissionId`), `SubmissionManager` URL navigation & lazy-loaded `PrintFilledForm`, and `/forms/:formId/fill` SPA routing verified against source |
+| **Verified At Commit** | (2026-12-08) — `FormFillerHeader` (`52px` sticky edge-to-edge header), `FormFiller` shell/actions/hover-reveal rows, `SubmissionViewer` `headerStatusSlot`/`footerSlot`, and `LocationInputFiller` neutral GPS controls verified against source |
 
 ### Quick File Index
 
 | File | Role |
 |---|---|
 | [`src/components/FormFiller.tsx`](src/components/FormFiller.tsx) | Digital form fill-out UI for operators |
+| [`src/components/form/FormFillerHeader.tsx`](src/components/form/FormFillerHeader.tsx) | Unified `52px` edge-to-edge sticky studio header for Fill, Guest & Submission Review modes |
 | [`src/components/form/MiniMapCanvas.tsx`](src/components/form/MiniMapCanvas.tsx) | **NEW** — Pure HTML5 Canvas map & satellite imagery thumbnail stitcher (OpenStreetMap & Esri World Imagery, zero dependency, no scroll trap, PDF-compatible) |
 | [`src/components/form/LocationInputFiller.tsx`](src/components/form/LocationInputFiller.tsx) | Location input bar, GPS trigger, coordinate card & Mini Map |
 | [`src/components/form/PhotoFieldFiller.tsx`](src/components/form/PhotoFieldFiller.tsx) | **NEW** — Sub-component: Photo evidence upload/view, R2 direct resolution, onError fallback, Lightbox modal |
@@ -456,3 +457,4 @@ UI/styling history lives in `git log`. Capped at ~15 entries; older rows are dro
 | 2026-11-27 | `CURRENT` | **Submissions 5-Gate Visual Refinement (`SubmissionManager`):** Simplified header (`Form / Operator`), `All Statuses` filter, Action-as-Status `Verify`, `2.65rem` indent, quiet `· N` counts, and `SubmissionRowMenuState` portal. |
 | 2026-12-05 | `CURRENT` | **URL-Based Submission Review & SPA Navigation (`SubmissionViewer`, `SubmissionManager`, `FormFiller`):** Promoted internal submission review & Supervisor QMS verification to `SubmissionViewer` (`isInternalMode`) at `/submissions/:submissionId`, replaced inline `FormFiller` state bypasses & `onViewingChange` in `SubmissionManager` with `useNavigate()`, and updated internal form copy links to `/forms/:formId/fill`. |
 | 2026-12-06 | `CURRENT` | **Lazy-Loaded `PrintFilledForm` in `SubmissionManager` (`SubmissionManager.tsx`):** Converted static `PrintFilledForm` import to `React.lazy()` + `<Suspense fallback={null}>`, matching `FormFiller.tsx` and eliminating the `[INEFFECTIVE_DYNAMIC_IMPORT]` bundling collision so PDF/print dependencies load strictly on demand. |
+| 2026-12-08 | `CURRENT` | **52px Sticky Studio Header & Calm In-Canvas Controls (`FormFillerHeader`, `FormFiller`, `SubmissionViewer`, `LocationInputFiller`, `router`, `PublicRoutes`):** Extracted `FormFillerHeader` using `.header-icon-btn` + `.lifecycle-stepper-tray` across Fill, Public Guest `/f/:slug`, and Submission View/Edit routes; integrated `SubmissionViewer` `headerStatusSlot` / `footerSlot`; neutralized `LocationInputFiller` `GPS` actions; applied `.process-hover-row`/`.process-hover-reveal` to dynamic table row delete buttons. |

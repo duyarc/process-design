@@ -9,7 +9,7 @@
 | **Module Name** | Form Designer |
 | **Status** | Active Development |
 | **Document Version** | 1.0 |
-| **Verified At Commit** | (2026-11-26) — FormBuilder soft-delete ConfirmModal adoption, deletedBy attribution & swr_forms cleanup verified against source |
+| **Verified At Commit** | (2026-12-08) — `FormBuilder` (Frame-0 `formCache` SWR hydration + non-blocking `/history?fields=meta` + on-demand `handleRestoreRevision` version fetch + `React.lazy` `PrintBlankForm`/`CopySectionModal`/`ImageGalleryModal` + lean `getFormSnapshot`, 52px Studio Header with `linkedProcessId /` breadcrumb, `.process-calm-input` auto-width inputs, top-to-bottom grouped `Insert` toolbar, collapsible Inspector) & shared `FormVersionsPopover` (`RevisionHistoryEntry` generic) / `FormPublishModal` verified against source |
 
 > **⚠️ Architectural note:** FormBuilder has no awareness of which process it belongs to. The `formName` prop is always identical to `formId`. See Section 6.1 and the Technical Debt table.
 
@@ -25,9 +25,12 @@
 | [`src/components/form/ImageGalleryModal.tsx`](src/components/form/ImageGalleryModal.tsx) | Sub-component: Cloudflare R2 media gallery modal |
 | [`src/components/form/CopySectionModal.tsx`](src/components/form/CopySectionModal.tsx) | Sub-component: Searchable 2-step drill-down modal for copying sections/blocks across forms (aligned with `StepFormPickerModal`) |
 | [`src/components/form/MiniMapCanvas.tsx`](src/components/form/MiniMapCanvas.tsx) | Sub-component: pure HTML5 Canvas tile stitcher for Location mini map preview |
+| [`src/components/form/FormVersionsPopover.tsx`](src/components/form/FormVersionsPopover.tsx) | Sub-component: Anchored `296px` generic popover (`RevisionHistoryEntry`) shared by `FormBuilder` & `ReportBuilder` for Draft `major`/`minor` editing and revision history inspect/delete |
+| [`src/components/form/FormPublishModal.tsx`](src/components/form/FormPublishModal.tsx) | Sub-component: `460px` modal shared by `FormBuilder` & `ReportBuilder` for `Release date` (`DateInput`), `Change summary` (`Auto-suggest`), and `Publish` confirmation |
 | [`src/components/print/PrintBlankForm.tsx`](src/components/print/PrintBlankForm.tsx) | A4 print layout renderer (React Portal) |
 | [`src/utils/pdfFormExporter.ts`](src/utils/pdfFormExporter.ts) | Facade API entry point for Fillable PDF export |
 | [`src/utils/pdf/types.ts`](src/utils/pdf/types.ts) | Types for PDF export module (`ScannedAcroField`, `PdfPageConfig`) |
+| [`src/utils/formCache.ts`](src/utils/formCache.ts) | LRU-capped SWR cache (`swr_form_detail:*`), deduplicated `prefetchFormTemplate`, and `prefetchFormBuilderChunk` |
 | [`src/utils/pdf/textAnchorInjector.ts`](src/utils/pdf/textAnchorInjector.ts) | Helper functions for text anchor tags `{{acro:id:type:w:h}}` |
 | [`src/utils/pdf/domScanner.ts`](src/utils/pdf/domScanner.ts) | Scans DOM field annotations at exact A4 width `697.7px` |
 | [`src/utils/pdf/backgroundGenerator.ts`](src/utils/pdf/backgroundGenerator.ts) | Generates 300 DPI A4 background PDF via `html2canvas` & `jsPDF` |
@@ -515,10 +518,7 @@ full diff of any entry below.
 
 | Date | Change |
 |---|---|
-| 2026-11-03 | **Table Summary In-Canvas Footer Fields Slot for Currency and Exchange Rate (`types`, `formUtils`, `FormBuilder`):** Added `footerFields` and dynamic multiplier evaluation for summary rows. |
-| 2026-11-04 | **TABLE Summary Footer De-monolith (`FormBuilder`, `TableSummaryFooter`, `FooterFieldsTray`):** Extracted canvas `tfoot` (~730 lines) into sub-components. |
-| 2026-11-04 | **Table Summary Row Deletion Recursion Guard & Reference Pruning (`formUtils`, `FormBuilder`):** Added O(1) cycle detection for dependent formula evaluation and cleaned references on row deletion. |
-| 2026-11-04 | **FormBuilder Lazy Logo Fetching (`FormBuilder.tsx`):** Guarded logo gallery with on-demand fetch. |
+| 2026-12-08 | **Shared `useAutoSave` & Top-Left `[←] [💾↻]` (`FormBuilder.tsx`, `useAutoSave.ts`, `common/AutoSaveButton.tsx`):** Replaced manual `Save`/`X` buttons with PA 1 top-left `[←] [💾↻]` (`1200ms` snapshot auto-save, `persistedFormIdentityRef` version uniqueness guard, `useUnsavedNavigationGuard` + `ConfirmModal`, toast error reporting instead of blocking `alert()`). |
 | 2026-11-05 | **CopySectionModal De-monolith & StepFormPickerModal Design Alignment (`FormBuilder`, `CopySectionModal`):** Extracted 2-step drill-down section copy modal with search and ID collision regeneration. |
 | 2026-11-05 | **Table Column Date Range Mode Parity (`types`, `FormBuilder`, `FormFiller`):** Expanded `SubtableColumn` with `dateMode` and integrated dual date range inputs. |
 | 2026-11-05 | **Footer Fields Primitive Label Streamlining (`FooterFieldsTray`, `FormBuilder`):** Streamlined creation menu labels to concise primitive types: `# Số`, `T Chữ`, `📅 Ngày`. |
@@ -529,3 +529,7 @@ full diff of any entry below.
 | 2026-11-06 | **INFO_GRID In-Grid Ghost Slot & Bottom Bar Eradication (`FormBuilder.tsx`):** Eradicated the 100% full-width dashed '+ Thêm trường vào khối' bottom bar. Replaced it with an In-Grid Ghost Slot occupying a single column cell in the natural grid flow; auto-reveals on hover (`hoveredBlockId`) or block selection (`isBlockSelected`), and collapses when idle for zero canvas overhead. |
 | 2026-11-06 | **SIGN Block Complete Overhaul (`types`, `formUtils`, `FormBuilder`):** (1) Added smart defaults initializing 2 signature fields (*Người lập biểu*, *Người phê duyệt*) with `columns: 2`. (2) Eradicated dead-end empty state with friendly trigger. (3) Added In-Grid Ghost Slot (+ Thêm chữ ký) with hover-reveal. (4) Enabled in-canvas inline editing for role title and action hint with AutoID on blur. (5) Added direct delete [✕] and reorder [←][→] controls. (6) Expanded column configuration to 4 columns (`columns: 1 | 2 | 3 | 4`). |
 | 2026-11-26 | **Form Version Soft-Delete & `ConfirmModal` Adoption (`FormBuilder.tsx`, `types.ts`):** Added optional `deletedAt`/`deletedBy` to `FormTemplateISO`; converted `handleDeleteActiveDraft`, `handleDeleteVersion`, and `handleDeleteRevisionEntry` from `window.confirm()` to `ConfirmModal` (`deleteConfirmModal`) sending `deletedBy` to soft-delete API and pruning `swr_forms` cache. |
+| 2026-12-08 | **Trash Collision Inline Feedback & Unsaved/Already-Trashed Draft Handling (`FormBuilder`, `StepFormPickerModal`, `formUtils`):** Extended `FormBuilderProps` with `isPersistedInDb` + `onFormDeleted` and `StepFormPickerModalProps` with `trashedFormIds`; handled HTTP `409 IN_TRASH` inline under `Form ID`, removed blocking `window.alert()` from save/delete flows in favor of `ToastContext`, added unsaved/already-trashed/404 draft delete handling with canonical `Cancel`/`Delete`/`Create` buttons, and extracted pure `filterTrashedFormsFromSteps()` in `src/utils/formUtils.ts`. |
+| 2026-12-08 | **Edge-to-Edge Studio Layout (`FormBuilder`, `FormVersionsPopover`, `FormPublishModal`):** Aligned `FormBuilder` with `ContractBuilder`/`ProcessEditor`: `52px` Studio Header (inline `Form ID`/`Form Title`, `v{major}.{minor}` popover trigger, `.lifecycle-stepper-tray`, `32×32` `.header-icon-btn` actions, Draft overflow `Delete`), Draft-only `38px` block insert sub-bar, collapsible `300px` `process-studio-sidebar--right` Inspector (`Form Settings` when unselected, removing `Properties \| Versions` tabs), and Toast/`ConfirmModal` migration for publish/restore/new-draft actions. |
+| 2026-12-08 | **Form Editor Load Pipeline (`FormBuilder`, `formCache.ts`):** Added `formCache` (LRU memory + `sessionStorage` SWR + `prefetchFormTemplate` deduplication), Frame-0 SWR hydration + background revalidation guarded by `autoSaveDirtyRef`, non-blocking `?fields=meta` history fetch, on-demand historical block hydration in `handleRestoreRevision`, lean `getFormSnapshot` omitting `revisionHistory`, and `React.lazy` on `PrintBlankForm`, `CopySectionModal`, and `ImageGalleryModal`. |
+| 2026-12-08 | **Shared `FormVersionsPopover` Generic Support (`FormVersionsPopover.tsx`):** Exported `RevisionHistoryEntry` and parameterized `FormVersionsPopover<T>` so `ReportBuilder` shares `FormVersionsPopover` and `FormPublishModal` directly with `FormBuilder`. |
