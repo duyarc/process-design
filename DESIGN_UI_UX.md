@@ -9,7 +9,7 @@ This document is the **single source of truth** for the visual design language o
 
 | Field | Value |
 |---|---|
-| **Verified At Commit** | (2026-12-06) — Global `@media print` exclusions (`:not(.print-doc *):not(.contract-print-canvas *)`, default `@page { size: A4 portrait; }`), `.lifecycle-stepper-tray` (`32px` segmented tray), `.header-icon-btn` & `.header-icon-btn--active` (`32×32px` fixed icon cluster), `.toolbar-create-btn`, `.toolbar-create-btn--accent`, `.dashboard-toolbar-search`, `.master-strip-tab`, `.empty-state-action-link`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against `src/index.css`, `src/print.css`, `LoginPage.tsx`, `ContractFiller.tsx`, `ContractBuilder.tsx`, `MasterDataHub.tsx`, `DashboardToolbar.tsx` & `Dashboard.tsx` |
+| **Verified At Commit** | (2026-12-08) — Base ghost-icon `.dashboard-more-trigger` (`28×28px`, borderless), Unified Top-Left Header `[←] [💾↻]` (`common/AutoSaveButton` + `useAutoSave`) across all 5 builders, Edge-to-Edge `52px` Sticky Studio Header (`FormFillerHeader` + `ProcessReader`), `.process-studio-body`, `.process-studio-sidebar--left/--right`, `.process-hover-row`/`.process-hover-reveal`, `.process-calm-input`, `.process-draft-ring`, `.process-form-title-btn`, `.process-segmented-tray/--btn`, `.process-reader-*` & `body.printing-active` A4 landscape resets in `print.css`, `.lifecycle-stepper-tray`, `.header-icon-btn`, `.toolbar-create-btn*`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against source |
 
 ## 1. Design Principles
 
@@ -103,6 +103,7 @@ All structural UI elements should be built using these standard classes defined 
 - `.app-header`: Glassmorphic sticky top navigation bar.
 - `.main-content`: Content wrapper (`max-width: 1600px`, centered, padded).
 - `.grid-2`: Responsive 2-column grid (`1fr 1fr` on desktop, `1fr` on mobile).
+- `.process-studio-body`, `.process-studio-sidebar` (`--left`, `--right`): Flex 3-pane studio workspace with collapsible white docked sidebars (`width`/`opacity` transitions on desktop, elevated overlay drawer below `1024px`).
 
 ### Cards & Panels
 - `.paper-card`: Elevated white card (`--neutral-card`), rounded corners (`--card-radius`), standard shadow (`--shadow-md`), and a subtle hover border effect.
@@ -117,14 +118,19 @@ All buttons must use the base `.btn` class.
 - `.btn-sm`: Smaller padding and font size for compact spaces.
 - `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon buttons scaling visual prominence proportionally to creation frequency (neutral outline for rare configuration views vs. soft tinted teal for primary record creation on `Documents` and `Master Data`).
 - `.dashboard-toolbar-search`: Toolbar search input placeholder reset enforcing upright normal-style text (`font-style: normal`) distinct from form field placeholders.
+- `.dashboard-more-trigger`: Standardized `28×28px` borderless ghost-icon trigger (`opacity: 0.3` at rest, `opacity: 1` on row hover/focus, `var(--neutral-bg)` on hover/open).
 - `.master-strip-tab`: Integrated Master Data top-strip tab selector pairing with `.dashboard-more-trigger` to reveal `⋯` cleanly on hover/focus.
 - `.empty-state-action-link`: Borderless text-level creation trigger for empty data states so no duplicate solid button competes with the top toolbar.
-- `.lifecycle-stepper-tray` & `.header-icon-btn` (`--danger`, `--primary`): `32px`-tall segmented stepper tray and fixed `32×32px` header utility icon slots (keeping `Print`, `Download`, and `Delete`/`⋯` coordinate-locked across authoring and issued views).
+- `.lifecycle-stepper-tray` & `.header-icon-btn` (`--danger`, `--primary`, `--active`): `32px`-tall segmented stepper tray and fixed `32×32px` header utility icon slots (keeping `Print`, `Download`, sidebar toggles, and `Delete`/`⋯` coordinate-locked across authoring and issued views).
+- `.process-hover-row` / `.process-hover-reveal`: Row hover/focus-within action reveal with `@media (hover: none) and (any-hover: none)` touch-only fallback.
+- `.process-segmented-tray` & `.process-segmented-btn` (`--active`): Neutral `#f1f5f9` segmented toggle tray with elevated white active pill (replaces competing teal button groups inside studio Hero Sheets).
+- `.process-draft-ring` & `.process-form-title-btn`: `7px` hollow `--warning` Draft ring and interactive hover-highlighted form title trigger.
 
 ### Forms & Inputs
 - `.form-group`: Standard vertical spacing for input blocks.
 - `.form-label`: Bold, small label text.
 - `input[type="text"]`, `input[type="number"]`, `textarea`, `select`: Standardized with white background, subtle inset shadow, and a teal glow on `:focus`.
+- `.process-calm-input`: Transparent borderless-at-rest override for `input[type="text"]` and `select` inside dense Workflow and Sign-off rows, revealing subtle border on `:hover` and `--primary` focus ring on `:focus`.
 - `input[readonly]`: Automatically styled with a light teal background (`rgba(16, 163, 163, 0.04)`) to denote auto-calculation.
 
 ### Tables & Data
@@ -208,10 +214,11 @@ Use a `:not()` exclusion, **not** `revert`. `revert` rolls back to a lower casca
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-08-17 | `237f540` | **`<colgroup>` & `<col>` Dynamic Table Width Standardization:** Standardized `<colgroup>` with dynamic `<col>` tags across all table renderers to guarantee 100% strict column width alignment across all browsers and printouts. |
-| 2026-08-25 | `a18181b` | **Table Border Styles Parity (`.print-table--horizontal` & `.print-table--borderless`):** Standardized horizontal-only table styles with top border on `<table>`, bottom border on `<th>` and `<td>`, and elimination of vertical borders across screen, print media, and PDF export modes. |
-| 2026-08-27 | `CURRENT` | **Executive Editorial Pair 1 H1-H2 Typography & Spacing Standardization:** (1) Standardized **H1** across Canvas, Screen Viewers, and Print/PDF to pure bold uppercase typography (`fontSize: 1.1rem`, `fontWeight: 700`, `letterSpacing: 0.6px`, `color: #0f172a`, `border: 'none'`, `background: 'transparent'`), eliminating divisive horizontal underlines that fragmented the form. (2) Standardized **H2** to use a sleek Left Accent Bar (`borderLeft: '3px solid var(--primary)'`, `padding: '2px 0 2px 8px'`) with transparent background (`background: 'transparent'`, `fontSize: 0.92rem`–`0.95rem`), eliminating gray banner boxes for smooth visual flow. |
-| 2026-08-28 | `CURRENT` | **Form Properties 1-Line 2-Toggle & Ultra-Clean Top Bar UI Pattern:** (1) FormBuilder Properties tab features a compact 1-line 2-toggle row for `Focus mode` and `Public link` with immediate URL box + 1-click Copy button. (2) FormFiller Top Bar features clean text `"Focus mode"` (without emoji) and single unified `[ 🔗 Sao chép link ]` button without admin toggles. |
+| 2026-12-08 | `CURRENT` | **3-Pane Process Studio & Calm Workflow Controls (`src/index.css`, `ProcessEditor`, `ProcessGeneralSidebar`, `ProcessFormsSidebar`):** Added `.process-studio-body`, `.process-studio-sidebar--left/--right` (responsive `<1024px` overlay), `.process-hover-row`/`.process-hover-reveal` (with CSS Level 4 touch-only fallback), `.process-calm-input`, `.process-draft-ring`, `.process-form-title-btn`, and neutral `.process-segmented-tray` classes. |
+| 2026-12-08 | `CURRENT` | **Unified Header `[←] [💾↻]` Pattern Across All 5 Builders (`common/AutoSaveButton`, `useAutoSave`, `FormBuilder`, `ReportBuilder`, `ProcessEditor`, `ContractBuilder`, `ContractFiller`):** Standardized `32×32px` `.header-icon-btn` Back + Save/Auto-Save icon cluster top-left (`PA 1`), removing redundant right-side text `Save` / `X` controls and suppressing toast/alert spam during background auto-save. |
+| 2026-12-08 | `CURRENT` | **Process Studio UI Harmonization (`ProcessEditor`, `ProcessVersionsPopover`, `router`):** Aligned `ProcessEditor` to the Contract studio grammar (`52px` Header + `.lifecycle-stepper-tray` single-CTA budget + anchored `ProcessVersionsPopover` + `[⋯]` overflow isolation + `36px` Underline Tabs + Single Hero `.paper-card` + neutral draggable Role chips). |
+| 2026-12-08 | `CURRENT` | **Process View 3-Pane Studio & `print.css` Landscape Reset (`ProcessReader`, `print.css`):** Extended edge-to-edge 3-pane studio framing to `ProcessReader` and added `.process-reader-*` / `.process-studio-sidebar` / `.process-flowchart-toolbar` visibility and static-overflow overrides under `@media print` and `body.printing-active`. |
+| 2026-12-08 | `CURRENT` | **FormFiller 52px Sticky Header & Calm Canvas Parity (`FormFillerHeader`, `FormFiller`, `SubmissionViewer`, `LocationInputFiller`):** Extended `.header-icon-btn` + `.lifecycle-stepper-tray` studio header grammar to `FormFiller` & `SubmissionViewer` (preserving centered single-paper canvas and print flow), paired with `.process-hover-row`/`.process-hover-reveal` row deletes and neutral `GPS` controls. |
 | 2026-09-17 | `CURRENT` | **Dashboard Forms Table Hover-to-Reveal Actions & Segmented Clusters:** Added `.dashboard-form-row:hover .dashboard-form-actions-reveal` and `.dashboard-btn-cluster` utility classes in `src/index.css`. Cột Actions ở trạng thái idle hiển thị dấu ba chấm mờ (`⋯`), ẩn toàn bộ cụm nút (zero layout shift); khi hover vào dòng sẽ hiện 3 cụm nút (Vận hành, In ấn, Thiết kế) mượt mà 0.18s cubic-bezier. |
 | 2026-09-22 | `CURRENT` | **ConfirmModal Success Variant & Single-Action Alert Mode:** Extended `ConfirmModal` with `variant="success"` (`CheckCircle` icon with emerald/teal circle) and `hideCancel?: boolean` to support streamlined single-button acknowledgment dialogs (`confirmText="OK"`), eliminating legacy browser `alert()` popups in compliance with Rule 3. |
 | 2026-10-26 | `CURRENT` | **Subtraction Design Mantra & ASCII Wireframing:** Added §1.1 codifying the 3 Crucial Audit Questions, 4 Minimalist Criteria, Zero UI Garbage Blacklist, and mandatory Before/After ASCII wireframe comparison with UI Element Audit Table in planning artifacts. |

@@ -23,11 +23,6 @@ export default defineConfig({
               priority: 25,
             },
             {
-              name: 'vendor-bpmn',
-              test: /node_modules[\\/](bpmn-js|diagram-js|moddle|ids|min-dash|tiny-svg)[\\/]/,
-              priority: 20,
-            },
-            {
               name: 'vendor-pdf',
               test: /node_modules[\\/](jspdf|pdf-lib|@pdf-lib|html2canvas|canvg|pako|fflate)[\\/]/,
               priority: 20,

@@ -232,6 +232,31 @@
     color: inherit !important;
     box-shadow: none !important;
   }
+
+  /* ProcessReader edge-to-edge 3-pane studio A4 print reset */
+  .process-reader-root,
+  .process-reader-body,
+  .process-reader-canvas,
+  .process-reader-inner {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .process-reader-header,
+  .process-studio-sidebar,
+  .process-flowchart-toolbar {
+    display: none !important;
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -300,12 +325,26 @@ body.printing-active .app-container,
 body.printing-active .main-content,
 body.printing-active .print-container,
 body.printing-active .reader-layout-grid,
-body.printing-active .reader-main-content {
+body.printing-active .reader-main-content,
+body.printing-active .process-reader-root,
+body.printing-active .process-reader-body,
+body.printing-active .process-reader-canvas,
+body.printing-active .process-reader-inner {
+  position: static !important;
+  inset: auto !important;
   display: block !important;
   width: 100% !important;
   max-width: 100% !important;
+  height: auto !important;
+  overflow: visible !important;
   margin: 0 !important;
   padding: 0 !important;
+}
+
+body.printing-active .process-reader-header,
+body.printing-active .process-studio-sidebar,
+body.printing-active .process-flowchart-toolbar {
+  display: none !important;
 }
 
 body.printing-active .bpmn-viewer-card {

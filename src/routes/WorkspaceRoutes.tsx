@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import type { Submission } from '../types';
 import { Dashboard } from '../components/Dashboard';
@@ -6,6 +6,10 @@ import FormFiller from '../components/FormFiller';
 import { useToast } from '../context/ToastContext';
 import { RequirePermission } from './ProtectedRoute';
 import { buildFormEditPath, buildFormFillPath } from '../utils/routeUtils';
+import { extractLinkedWorkSteps } from '../utils/formUtils';
+import { invalidateCachedForm, prefetchFormTemplate } from '../utils/formCache';
+
+const FormBuilder = lazy(() => import('../components/FormBuilder'));
 
 const ProcessEditor = lazy(() =>
   import('../components/ProcessEditor').then(m => ({ default: m.ProcessEditor }))
@@ -268,6 +272,148 @@ export const ProcessEditorRoute: React.FC<{
         initialTab={initialTab}
         initialFormToBuild={initialFormToBuild}
         exitOnCloseForm={isStandaloneForm}
+      />
+    </Suspense>
+  );
+};
+
+export const FormBuilderRoute: React.FC = () => {
+  const { formId: rawFormId } = useParams<{ formId: string }>();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const decodedFormId = rawFormId ? decodeURIComponent(rawFormId) : '';
+  const queryProcessId = searchParams.get('processId');
+  const rawLinkedProcessId = queryProcessId && queryProcessId !== 'unlinked' ? queryProcessId : undefined;
+
+  const [currentFormId, setCurrentFormId] = useState(decodedFormId);
+  const [unlinked, setUnlinked] = useState(false);
+  const [sessionKey, setSessionKey] = useState(0);
+  const renamedTargetRef = useRef<string | null>(null);
+  const [procContext, setProcContext] = useState<{
+    id: string;
+    title?: string;
+    steps?: any[];
+    workflowFormsData?: Record<string, any>;
+  } | null>(() => {
+    if (!rawLinkedProcessId) return null;
+    try {
+      const rawProcs = sessionStorage.getItem('swr_processes');
+      if (rawProcs) {
+        const parsed = JSON.parse(rawProcs);
+        if (Array.isArray(parsed)) {
+          const hit = parsed.find((p: any) => p.id === rawLinkedProcessId);
+          if (hit) return { id: hit.id, title: hit.title, steps: hit.steps, workflowFormsData: hit.workflowFormsData };
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (decodedFormId && decodedFormId !== currentFormId) {
+      if (renamedTargetRef.current === decodedFormId) {
+        renamedTargetRef.current = null;
+        setCurrentFormId(decodedFormId);
+      } else {
+        setCurrentFormId(decodedFormId);
+        setUnlinked(false);
+        setSessionKey(k => k + 1);
+      }
+    }
+  }, [decodedFormId, currentFormId]);
+
+  useEffect(() => {
+    if (!decodedFormId) return;
+    // Start fetching form detail immediately in parallel with FormBuilder chunk load
+    void prefetchFormTemplate(decodedFormId);
+  }, [decodedFormId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!rawLinkedProcessId || unlinked) {
+      if (!rawLinkedProcessId) setProcContext(null);
+      return;
+    }
+    fetch(`/api/processes/${encodeURIComponent(rawLinkedProcessId)}?fields=form-context`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (active && data) setProcContext(data);
+      })
+      .catch(err => console.warn('Could not load linked process context:', err));
+    return () => { active = false; };
+  }, [rawLinkedProcessId, unlinked]);
+
+  const activeLinkedProcessId = !unlinked ? rawLinkedProcessId : undefined;
+  const linkedSteps = activeLinkedProcessId && procContext?.steps
+    ? extractLinkedWorkSteps(procContext.steps, currentFormId)
+    : [];
+
+  return (
+    <Suspense fallback={<ModuleLoadingFallback />}>
+      <FormBuilder
+        key={sessionKey}
+        formName={currentFormId}
+        linkedProcessId={activeLinkedProcessId}
+        linkedProcessTitle={procContext?.title}
+        linkedWorkSteps={linkedSteps}
+        isPersistedInDb={true}
+        onSave={(savedFormData) => {
+          const nextFormId = savedFormData?.formId;
+          if (nextFormId && nextFormId !== currentFormId) {
+            invalidateCachedForm(currentFormId);
+            renamedTargetRef.current = nextFormId;
+            setCurrentFormId(nextFormId);
+            navigate(buildFormEditPath(nextFormId, activeLinkedProcessId || null), {
+              replace: true,
+              state: { bypassUnsavedGuard: true }
+            });
+          }
+        }}
+        onUnlinkFromProcess={activeLinkedProcessId ? async () => {
+          try {
+            const res = await fetch(`/api/processes/${encodeURIComponent(activeLinkedProcessId)}/unlink-form`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ formId: currentFormId })
+            });
+            if (!res.ok) return false;
+            setUnlinked(true);
+            navigate(buildFormEditPath(currentFormId, null), {
+              replace: true,
+              state: { bypassUnsavedGuard: true }
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        } : undefined}
+        onFormDeleted={async (deletedFormId, opts) => {
+          invalidateCachedForm(deletedFormId);
+          if (opts?.unsaved && activeLinkedProcessId) {
+            await fetch(`/api/processes/${encodeURIComponent(activeLinkedProcessId)}/unlink-form`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ formId: deletedFormId })
+            }).catch(() => {});
+          }
+        }}
+        onOpenLinkedProcess={activeLinkedProcessId ? () => {
+          navigate(`/processes/${encodeURIComponent(activeLinkedProcessId)}/edit`, {
+            replace: true,
+            state: { bypassUnsavedGuard: true }
+          });
+        } : undefined}
+        onClose={() => {
+          if (location.key !== 'default' && window.history.length > 1) {
+            navigate(-1);
+          } else {
+            navigate('/processes');
+          }
+        }}
       />
     </Suspense>
   );

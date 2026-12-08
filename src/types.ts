@@ -68,6 +68,11 @@ export interface SOPSignOffs {
   effectiveDate?: string;
 }
 
+export type ProcessVersionSummary = Pick<
+  Process,
+  'id' | 'title' | 'version' | 'status' | 'lastUpdated' | 'parentProcessId' | 'sopSignoffs'
+>;
+
 export interface Process {
   id: string;
   parentProcessId: string;
@@ -80,6 +85,7 @@ export interface Process {
   steps: ProcessStep[];
   formFields: FormField[];
   sopSignoffs?: SOPSignOffs;
+  versions?: ProcessVersionSummary[];
   is_public?: boolean;
   isPublic?: boolean;
   deletedAt?: string | null;
@@ -689,12 +695,13 @@ export interface MasterRecord {
 // ─────────────────────────────────────────────────────────────
 // CONTRACTS & AUTO-NUMBERING MODULE TYPES
 // ─────────────────────────────────────────────────────────────
-export type NumberingResetCycle = 'yearly' | 'monthly' | 'never';
+export type NumberingResetCycle = 'yearly' | 'monthly' | 'never' | 'per_parent';
 
 export interface NumberingRule {
   pattern: string;
   resetCycle: NumberingResetCycle;
   nextSeq?: number;
+  seriesKey?: string;
 }
 
 export type MergeFieldSource = 'master' | 'field' | 'auto_number' | 'auto_date' | 'formula' | 'currency_words';

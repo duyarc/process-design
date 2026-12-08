@@ -1029,6 +1029,123 @@ async function syncProcessForms(clientOrPool, processId, workflowFormsData) {
   }
 }
 
+async function cleanupDeletedFormReferences(pool, formIds) {
+  const uniqueIds = [...new Set((formIds || []).map(id => (id || '').trim()).filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+
+  await pool.query(
+    'DELETE FROM process_forms WHERE form_id = ANY($1::text[]) OR form_name = ANY($1::text[])',
+    [uniqueIds]
+  );
+
+  for (const fid of uniqueIds) {
+    const affectedProcs = await pool.query(
+      'SELECT id, steps, "workflowFormsData" FROM processes WHERE steps::text ILIKE $1 OR "workflowFormsData"::text ILIKE $1',
+      [`%${fid}%`]
+    );
+    for (const proc of affectedProcs.rows) {
+      let modified = false;
+      let procSteps = proc.steps || [];
+      if (Array.isArray(procSteps)) {
+        procSteps = procSteps.map(s => {
+          const hasFormNames = Array.isArray(s.formNames) && s.formNames.some(n => n && n.trim() === fid);
+          const hasFormName = typeof s.formName === 'string' && s.formName.trim() === fid;
+          const hasFormLayout = Boolean(s.formLayouts && s.formLayouts[fid]);
+          if (!hasFormNames && !hasFormName && !hasFormLayout) return s;
+
+          const currentNames = Array.isArray(s.formNames) && s.formNames.length > 0
+            ? s.formNames
+            : (s.formName ? [s.formName] : []);
+          const filteredNames = currentNames.filter(n => n && n.trim() !== fid);
+          const nextStep = {
+            ...s,
+            formName: filteredNames[0] || '',
+            formNames: filteredNames,
+            producesForm: filteredNames.length > 0
+          };
+          if (s.formLayouts && s.formLayouts[fid]) {
+            const nextLayouts = { ...s.formLayouts };
+            delete nextLayouts[fid];
+            nextStep.formLayouts = nextLayouts;
+          }
+          modified = true;
+          return nextStep;
+        });
+      }
+
+      const wfd = proc.workflowFormsData && typeof proc.workflowFormsData === 'object'
+        ? { ...proc.workflowFormsData }
+        : {};
+      if (Object.prototype.hasOwnProperty.call(wfd, fid)) {
+        delete wfd[fid];
+        modified = true;
+      }
+
+      if (modified) {
+        await pool.query(
+          'UPDATE processes SET steps = $1, "workflowFormsData" = $2 WHERE id = $3',
+          [JSON.stringify(procSteps), JSON.stringify(wfd), proc.id]
+        );
+      }
+    }
+  }
+}
+
+async function cleanupOrphanedFormIdsIfGone(pool, candidateFormIds) {
+  const ids = [...new Set((candidateFormIds || []).map(id => (id || '').trim()).filter(Boolean))];
+  if (ids.length === 0) return;
+  const remaining = await pool.query(
+    'SELECT DISTINCT form_id FROM forms WHERE form_id = ANY($1::text[])',
+    [ids]
+  );
+  const remainingSet = new Set(remaining.rows.map(r => r.form_id));
+  const goneIds = ids.filter(id => !remainingSet.has(id));
+  if (goneIds.length > 0) {
+    await cleanupDeletedFormReferences(pool, goneIds);
+  }
+}
+
+async function cleanupOrphanedFormIdsOffline(candidateFormIds) {
+  const ids = [...new Set((candidateFormIds || []).map(id => (id || '').trim()).filter(Boolean))];
+  if (ids.length === 0) return;
+  const remainingSet = new Set(readFormsOffline().map(f => f.form_id));
+  const goneIds = ids.filter(id => !remainingSet.has(id));
+  if (goneIds.length === 0) return;
+
+  const goneSet = new Set(goneIds);
+  const procs = await readProcessesFromCSV();
+  let changed = false;
+  for (const proc of procs) {
+    if (Array.isArray(proc.steps)) {
+      proc.steps = proc.steps.map(s => {
+        const currentNames = Array.isArray(s.formNames) && s.formNames.length > 0
+          ? s.formNames
+          : (s.formName ? [s.formName] : []);
+        const filteredNames = currentNames.filter(n => n && !goneSet.has(n.trim()));
+        if (filteredNames.length === currentNames.length) return s;
+        changed = true;
+        return {
+          ...s,
+          formName: filteredNames[0] || '',
+          formNames: filteredNames,
+          producesForm: filteredNames.length > 0
+        };
+      });
+    }
+    if (proc.workflowFormsData && typeof proc.workflowFormsData === 'object') {
+      for (const fid of goneSet) {
+        if (Object.prototype.hasOwnProperty.call(proc.workflowFormsData, fid)) {
+          delete proc.workflowFormsData[fid];
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {
+    await writeProcessesToCSV(procs);
+  }
+}
+
 
 // Helper function to escape CSV fields
 function escapeCSVField(val) {
@@ -1283,6 +1400,12 @@ app.get('/api/forms/*formId/history', async (req, res) => {
       if (va.major !== vb.major) return vb.major - va.major;
       return vb.minor - va.minor;
     });
+    if (req.query.fields === 'meta') {
+      return res.json(sortedHistory.map(({ layoutBlocks, ...meta }) => ({
+        ...meta,
+        hasLayoutBlocks: Boolean(Array.isArray(layoutBlocks) && layoutBlocks.length > 0)
+      })));
+    }
     res.json(sortedHistory);
   } catch (err) {
     console.error(err);
@@ -1454,22 +1577,68 @@ app.get('/api/forms/resolve/*identifier', async (req, res) => {
 app.get('/api/forms/*formId', async (req, res) => {
   try {
     const formId = Array.isArray(req.params.formId) ? req.params.formId[0] : req.params.formId;
-    const { version } = req.query;
+    const { version, excludeHistory } = req.query;
+    const omitHistory = excludeHistory === '1' || excludeHistory === 'true';
+    const selectCols = omitHistory
+      ? 'form_id, form_name, form_title, status, version, effective_date, layout_blocks, pdf_name, pdf_key, pdf_size, page_size, is_public, public_permission, default_focus_mode, default_guidance_expanded, created_at, updated_at, deleted_at, deleted_by'
+      : '*';
+    const normalizeVerStr = (v) => String(v || '').replace(/\s*\([^)]*\)/g, '').trim();
+
     if (dbPool) {
       await ensureTrashColumns();
       let result;
       if (version) {
-        // Fetch exact version snapshot
+        const cleanReqVer = normalizeVerStr(version);
+        // Fast path: composite PK (form_id, version)
         result = await dbPool.query(
-          'SELECT * FROM forms WHERE (form_id = $1 OR form_name = $1 OR LOWER(form_id) = LOWER($1) OR LOWER(form_name) = LOWER($1)) AND version = $2 AND deleted_at IS NULL',
-          [formId, version]
+          `SELECT ${selectCols} FROM forms WHERE form_id = $1 AND (version = $2 OR version = $3) AND deleted_at IS NULL LIMIT 1`,
+          [formId, version, cleanReqVer]
         );
+        if (result.rows.length === 0) {
+          result = await dbPool.query(
+            `SELECT ${selectCols} FROM forms WHERE (form_id = $1 OR form_name = $1 OR LOWER(form_id) = LOWER($1) OR LOWER(form_name) = LOWER($1)) AND version = $2 AND deleted_at IS NULL LIMIT 1`,
+            [formId, version]
+          );
+        }
+        // On-demand fallback: legacy published snapshot stored inside revision_history
+        if (result.rows.length === 0) {
+          const histLookup = await dbPool.query(
+            'SELECT form_id, form_name, form_title, page_size, revision_history FROM forms WHERE (form_id = $1 OR LOWER(form_id) = LOWER($1)) AND deleted_at IS NULL ORDER BY updated_at DESC',
+            [formId]
+          );
+          for (const row of histLookup.rows) {
+            let histArr = [];
+            try {
+              histArr = typeof row.revision_history === 'string' ? JSON.parse(row.revision_history) : (row.revision_history || []);
+            } catch (_) { histArr = []; }
+            if (Array.isArray(histArr)) {
+              const matched = histArr.find(h => h && normalizeVerStr(h.version) === cleanReqVer && Array.isArray(h.layoutBlocks) && h.layoutBlocks.length > 0);
+              if (matched) {
+                return res.json({
+                  form_id: row.form_id,
+                  form_name: row.form_name,
+                  form_title: row.form_title,
+                  version: matched.version,
+                  status: matched.status || 'RETIRED',
+                  page_size: row.page_size || 'A4',
+                  layout_blocks: matched.layoutBlocks
+                });
+              }
+            }
+          }
+        }
       } else {
-        // Fetch the most recently updated version (latest snapshot)
+        // Fast path: exact form_id index lookup first before multi-column OR LOWER(...) scan
         result = await dbPool.query(
-          'SELECT * FROM forms WHERE (form_id = $1 OR form_name = $1 OR form_title = $1 OR LOWER(form_id) = LOWER($1) OR LOWER(form_name) = LOWER($1) OR LOWER(form_title) = LOWER($1)) AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1',
+          `SELECT ${selectCols} FROM forms WHERE form_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
           [formId]
         );
+        if (result.rows.length === 0) {
+          result = await dbPool.query(
+            `SELECT ${selectCols} FROM forms WHERE (form_id = $1 OR form_name = $1 OR form_title = $1 OR LOWER(form_id) = LOWER($1) OR LOWER(form_name) = LOWER($1) OR LOWER(form_title) = LOWER($1)) AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`,
+            [formId]
+          );
+        }
       }
       if (result.rows.length === 0) {
         return res.status(404).json({ error: 'Form not found' });
@@ -1477,10 +1646,25 @@ app.get('/api/forms/*formId', async (req, res) => {
       res.json(result.rows[0]);
     } else {
       const forms = readFormsOffline().filter(f => !f.deleted_at);
-      const form = version
-        ? forms.find(f => (f.form_id === formId || f.form_name === formId || f.form_title === formId || (f.form_id && f.form_id.toLowerCase() === formId.toLowerCase()) || (f.form_name && f.form_name.toLowerCase() === formId.toLowerCase())) && f.version === version)
+      const cleanReqVer = normalizeVerStr(version);
+      let form = version
+        ? forms.find(f => (f.form_id === formId || f.form_name === formId || f.form_title === formId || (f.form_id && f.form_id.toLowerCase() === formId.toLowerCase()) || (f.form_name && f.form_name.toLowerCase() === formId.toLowerCase())) && (f.version === version || normalizeVerStr(f.version) === cleanReqVer))
         : forms.filter(f => f.form_id === formId || f.form_name === formId || f.form_title === formId || (f.form_id && f.form_id.toLowerCase() === formId.toLowerCase()) || (f.form_name && f.form_name.toLowerCase() === formId.toLowerCase())).sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))[0];
+      if (!form && version) {
+        for (const candidate of forms.filter(f => f.form_id === formId || (f.form_id && f.form_id.toLowerCase() === formId.toLowerCase()))) {
+          const histArr = Array.isArray(candidate.revision_history) ? candidate.revision_history : [];
+          const matched = histArr.find(h => h && normalizeVerStr(h.version) === cleanReqVer && Array.isArray(h.layoutBlocks) && h.layoutBlocks.length > 0);
+          if (matched) {
+            form = { form_id: candidate.form_id, form_name: candidate.form_name, form_title: candidate.form_title, version: matched.version, status: matched.status || 'RETIRED', page_size: candidate.page_size || 'A4', layout_blocks: matched.layoutBlocks };
+            break;
+          }
+        }
+      }
       if (!form) return res.status(404).json({ error: 'Form not found' });
+      if (omitHistory) {
+        const { revision_history, ...rest } = form;
+        return res.json(rest);
+      }
       res.json(form);
     }
   } catch (err) {
@@ -1513,8 +1697,26 @@ app.delete('/api/forms/*formId', async (req, res) => {
               [formId, version, cleanVer, actor]
             );
         if (result.rowCount === 0) {
+          if (!isPermanent) {
+            const trashedCheck = await dbPool.query(
+              'SELECT form_id FROM forms WHERE form_id = $1 AND (version = $2 OR REPLACE(REPLACE(version, \' (RETIRED)\', \'\'), \' (ACTIVE)\', \'\') = $3) AND deleted_at IS NOT NULL LIMIT 1',
+              [formId, version, cleanVer]
+            );
+            if (trashedCheck.rows.length > 0) {
+              return res.json({
+                success: true,
+                softDeleted: true,
+                alreadyTrashed: true,
+                formId,
+                version,
+                affectedCount: 0,
+                message: `"${formId}" is already in Trash.`
+              });
+            }
+          }
           return res.status(404).json({
-            error: `Không tìm thấy bản ghi. Form ID: "${formId}", Version: "${version}".`
+            code: 'NOT_FOUND',
+            error: `Form "${formId}" (${version}) not found.`
           });
         }
         affectedCount = result.rowCount;
@@ -1526,9 +1728,29 @@ app.delete('/api/forms/*formId', async (req, res) => {
               [formId, actor]
             );
         if (result.rowCount === 0) {
-          return res.status(404).json({ error: `Không tìm thấy biểu mẫu "${formId}".` });
+          if (!isPermanent) {
+            const trashedCheck = await dbPool.query(
+              'SELECT form_id FROM forms WHERE form_id = $1 AND deleted_at IS NOT NULL LIMIT 1',
+              [formId]
+            );
+            if (trashedCheck.rows.length > 0) {
+              return res.json({
+                success: true,
+                softDeleted: true,
+                alreadyTrashed: true,
+                formId,
+                version: null,
+                affectedCount: 0,
+                message: `"${formId}" is already in Trash.`
+              });
+            }
+          }
+          return res.status(404).json({ code: 'NOT_FOUND', error: `Form "${formId}" not found.` });
         }
         affectedCount = result.rowCount;
+      }
+      if (isPermanent && affectedCount > 0) {
+        await cleanupOrphanedFormIdsIfGone(dbPool, [formId]);
       }
     } else {
       const forms = readFormsOffline();
@@ -1543,17 +1765,36 @@ app.delete('/api/forms/*formId', async (req, res) => {
       if (isPermanent) {
         const filtered = forms.filter(f => !matchesTarget(f));
         affectedCount = forms.length - filtered.length;
-        if (affectedCount === 0) return res.status(404).json({ error: `Không tìm thấy biểu mẫu "${formId}".` });
+        if (affectedCount === 0) return res.status(404).json({ code: 'NOT_FOUND', error: `Form "${formId}" not found.` });
         writeFormsOffline(filtered);
+        await cleanupOrphanedFormIdsOffline([formId]);
       } else {
+        let alreadyInTrash = false;
         forms.forEach(f => {
-          if (matchesTarget(f) && !f.deleted_at) {
-            f.deleted_at = nowIso;
-            f.deleted_by = actor;
-            affectedCount++;
+          if (matchesTarget(f)) {
+            if (!f.deleted_at) {
+              f.deleted_at = nowIso;
+              f.deleted_by = actor;
+              affectedCount++;
+            } else {
+              alreadyInTrash = true;
+            }
           }
         });
-        if (affectedCount === 0) return res.status(404).json({ error: `Không tìm thấy biểu mẫu "${formId}".` });
+        if (affectedCount === 0) {
+          if (alreadyInTrash) {
+            return res.json({
+              success: true,
+              softDeleted: true,
+              alreadyTrashed: true,
+              formId,
+              version: version || null,
+              affectedCount: 0,
+              message: `"${formId}" is already in Trash.`
+            });
+          }
+          return res.status(404).json({ code: 'NOT_FOUND', error: `Form "${formId}" not found.` });
+        }
         writeFormsOffline(forms);
       }
     }
@@ -1586,7 +1827,34 @@ app.post('/api/forms', async (req, res) => {
     }
 
     const blocks = Array.isArray(layoutBlocks) ? JSON.stringify(layoutBlocks) : (layoutBlocks || '[]');
-    const history = Array.isArray(revisionHistory) ? JSON.stringify(revisionHistory) : (revisionHistory || '[]');
+    const parseHistoryArray = (raw) => {
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === 'string') {
+        try { const parsed = JSON.parse(raw); return Array.isArray(parsed) ? parsed : []; } catch (_) { return []; }
+      }
+      return [];
+    };
+    const mergeMetaHistoryWithExistingBlocks = (incomingArr, existingRows) => {
+      const normVer = (v) => String(v || '').replace(/\s*\([^)]*\)/g, '').trim();
+      const blocksMap = new Map();
+      (existingRows || []).forEach(r => {
+        if (r.deleted_at) return;
+        parseHistoryArray(r.revision_history).forEach(entry => {
+          if (entry && entry.version && Array.isArray(entry.layoutBlocks) && entry.layoutBlocks.length > 0) {
+            const key = normVer(entry.version);
+            if (!blocksMap.has(key)) blocksMap.set(key, entry.layoutBlocks);
+          }
+        });
+      });
+      return incomingArr.map(entry => {
+        if (!entry || !entry.version) return entry;
+        if (Array.isArray(entry.layoutBlocks) && entry.layoutBlocks.length > 0) return entry;
+        const preserved = blocksMap.get(normVer(entry.version));
+        return preserved ? { ...entry, layoutBlocks: preserved } : entry;
+      });
+    };
+    const rawHistoryArr = parseHistoryArray(revisionHistory);
+    let history = JSON.stringify(rawHistoryArr);
     const ver = version || 'v0.1';
     const pSize = pageSize || 'A4';
     const isPublic = req.body.isPublic ?? req.body.is_public ?? false;
@@ -1596,6 +1864,21 @@ app.post('/api/forms', async (req, res) => {
 
     if (dbPool) {
       await ensureTrashColumns();
+      const trashCheck = await dbPool.query(
+        'SELECT version, deleted_at, revision_history FROM forms WHERE form_id = $1',
+        [formId]
+      );
+      if (rawHistoryArr.length > 0) {
+        history = JSON.stringify(mergeMetaHistoryWithExistingBlocks(rawHistoryArr, trashCheck.rows));
+      }
+      const sameVerInTrash = trashCheck.rows.some(r => r.version === ver && r.deleted_at !== null);
+      const allRowsInTrash = trashCheck.rows.some(r => r.deleted_at !== null) && !trashCheck.rows.some(r => r.deleted_at === null);
+      if (sameVerInTrash || allRowsInTrash) {
+        return res.status(409).json({
+          code: 'IN_TRASH',
+          error: `ID "${formId}" is in Trash. Choose another ID or restore it.`
+        });
+      }
       // If Form ID changed and it was a draft, delete the old draft record and cascade rename
       if (oldFormId && oldFormId !== formId) {
         await dbPool.query(
@@ -1720,6 +2003,15 @@ app.post('/api/forms', async (req, res) => {
       res.status(200).json(result.rows[0]);
     } else {
       let forms = readFormsOffline();
+      const matchingOffline = forms.filter(f => f.form_id === formId);
+      const sameVerInTrashOff = matchingOffline.some(f => f.version === ver && Boolean(f.deleted_at));
+      const allInTrashOff = matchingOffline.some(f => Boolean(f.deleted_at)) && !matchingOffline.some(f => !f.deleted_at);
+      if (sameVerInTrashOff || allInTrashOff) {
+        return res.status(409).json({
+          code: 'IN_TRASH',
+          error: `ID "${formId}" is in Trash. Choose another ID or restore it.`
+        });
+      }
       if (oldFormId && oldFormId !== formId) {
         forms = forms.filter(f => !(f.form_id === oldFormId && f.version === ver && f.status === 'DRAFT'));
       }
@@ -1728,6 +2020,9 @@ app.post('/api/forms', async (req, res) => {
         forms = forms.filter(f => !(f.form_id === formId && (f.version === oldVersion || (f.version || '').replace(/\s*\([^)]*\)/g, '').trim() === cleanOld) && f.status === 'DRAFT'));
       }
       const existingIdx = forms.findIndex(f => f.form_id === formId && f.version === ver);
+      const mergedHistoryOffline = rawHistoryArr.length > 0
+        ? mergeMetaHistoryWithExistingBlocks(rawHistoryArr, matchingOffline)
+        : rawHistoryArr;
       const newForm = {
         form_id: formId,
         form_name: formName,
@@ -1735,7 +2030,7 @@ app.post('/api/forms', async (req, res) => {
         status: status || 'DRAFT',
         version: ver,
         layout_blocks: Array.isArray(layoutBlocks) ? layoutBlocks : JSON.parse(layoutBlocks || '[]'),
-        revision_history: Array.isArray(revisionHistory) ? revisionHistory : JSON.parse(revisionHistory || '[]'),
+        revision_history: mergedHistoryOffline,
         pdf_name: pdfName || null,
         pdf_key: pdfKey || null,
         pdf_size: pdfSize || 0,
@@ -1753,11 +2048,10 @@ app.post('/api/forms', async (req, res) => {
       }
 
       // Fanout updated revision_history offline
-      if (req.body.allowActiveUpdate || revisionHistory) {
-        const historyArr = Array.isArray(revisionHistory) ? revisionHistory : JSON.parse(revisionHistory || '[]');
+      if ((req.body.allowActiveUpdate || revisionHistory) && mergedHistoryOffline.length > 0) {
         forms.forEach(f => {
           if (f.form_id === formId) {
-            f.revision_history = historyArr;
+            f.revision_history = mergedHistoryOffline;
           }
         });
       }
@@ -2009,6 +2303,18 @@ app.post('/api/reports', async (req, res) => {
 
     if (dbPool) {
       await ensureTrashColumns();
+      const repTrashCheck = await dbPool.query(
+        'SELECT version, deleted_at FROM report_templates WHERE report_id = $1',
+        [reportId]
+      );
+      const sameRepVerInTrash = repTrashCheck.rows.some(r => r.version === ver && r.deleted_at !== null);
+      const allRepInTrash = repTrashCheck.rows.some(r => r.deleted_at !== null) && !repTrashCheck.rows.some(r => r.deleted_at === null);
+      if (sameRepVerInTrash || allRepInTrash) {
+        return res.status(409).json({
+          code: 'IN_TRASH',
+          error: `ID "${reportId}" is in Trash. Choose another ID or restore it.`
+        });
+      }
       // If reportId changed in draft mode, delete old draft
       if (oldReportId && oldReportId !== reportId) {
         await dbPool.query("DELETE FROM report_templates WHERE report_id = $1 AND status = 'DRAFT'", [oldReportId]);
@@ -2050,6 +2356,15 @@ app.post('/api/reports', async (req, res) => {
       res.json(formatReportRow(result.rows[0]));
     } else {
       let reports = readReportsOffline();
+      const matchingRepsOff = reports.filter(r => (r.report_id === reportId || r.reportId === reportId));
+      const sameRepVerInTrashOff = matchingRepsOff.some(r => r.version === ver && Boolean(r.deleted_at));
+      const allRepInTrashOff = matchingRepsOff.some(r => Boolean(r.deleted_at)) && !matchingRepsOff.some(r => !r.deleted_at);
+      if (sameRepVerInTrashOff || allRepInTrashOff) {
+        return res.status(409).json({
+          code: 'IN_TRASH',
+          error: `ID "${reportId}" is in Trash. Choose another ID or restore it.`
+        });
+      }
       // Remove old draft if renamed
       if (oldReportId && oldReportId !== reportId) {
         reports = reports.filter(r => !(r.report_id === oldReportId && r.status === 'DRAFT'));
@@ -2140,7 +2455,7 @@ app.delete('/api/reports/:reportId', async (req, res) => {
   }
 });
 
-// GET /api/processes/check-id - Check process ID uniqueness
+// GET /api/processes/check-id - Check process ID uniqueness across active and trashed rows
 app.get('/api/processes/check-id', async (req, res) => {
   try {
     const { id, exclude } = req.query;
@@ -2149,16 +2464,31 @@ app.get('/api/processes/check-id', async (req, res) => {
     }
     if (dbPool) {
       await ensureTrashColumns();
-      let queryStr = 'SELECT id FROM processes WHERE (id = $1 OR "parentProcessId" = $1) AND deleted_at IS NULL';
+      let queryStr = 'SELECT id, deleted_at FROM processes WHERE (id = $1 OR "parentProcessId" = $1)';
       const params = [id];
       if (exclude) {
         queryStr += ' AND ("parentProcessId" <> $2 AND id <> $2)';
         params.push(exclude);
       }
       const result = await dbPool.query(queryStr, params);
-      return res.json({ available: result.rows.length === 0 });
+      const hasActive = result.rows.some(r => r.deleted_at === null);
+      const hasTrashed = result.rows.some(r => r.deleted_at !== null);
+      return res.json({
+        available: result.rows.length === 0,
+        inTrash: !hasActive && hasTrashed
+      });
     }
-    return res.json({ available: true });
+    const procs = await readProcessesFromCSV();
+    const matches = procs.filter(p =>
+      (p.id === id || p.parentProcessId === id) &&
+      (!exclude || (p.parentProcessId !== exclude && p.id !== exclude))
+    );
+    const hasActiveOff = matches.some(p => !p.deleted_at);
+    const hasTrashedOff = matches.some(p => Boolean(p.deleted_at));
+    return res.json({
+      available: matches.length === 0,
+      inTrash: !hasActiveOff && hasTrashedOff
+    });
   } catch (err) {
     console.error(err);
     return res.status(500).json({ error: 'Server error check process ID' });
@@ -2260,9 +2590,10 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
         return res.status(403).json({ error: 'Quy trình này đang ở chế độ riêng tư nội bộ.', isPrivate: true, processId: matched.id });
       }
 
-      const [formsRelRes, formsTblRes] = await Promise.all([
+      const [formsRelRes, formsTblRes, trashedFormsRes] = await Promise.all([
         dbPool.query('SELECT * FROM process_forms WHERE process_id = $1', [matched.id]),
-        dbPool.query('SELECT form_id, form_name, form_title, status, version, effective_date, page_size, is_public, public_permission, updated_at FROM forms WHERE deleted_at IS NULL ORDER BY updated_at DESC')
+        dbPool.query('SELECT form_id, form_name, form_title, status, version, effective_date, page_size, is_public, public_permission, updated_at FROM forms WHERE deleted_at IS NULL ORDER BY updated_at DESC'),
+        dbPool.query('SELECT DISTINCT f.form_id FROM forms f WHERE f.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM forms a WHERE a.form_id = f.form_id AND a.deleted_at IS NULL)')
       ]);
 
       const dbFormsData = matched.workflowFormsData || {};
@@ -2282,7 +2613,8 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
           ...matched,
           workflowFormsData: mergedFormsData
         },
-        allForms: formsTblRes.rows
+        allForms: formsTblRes.rows,
+        trashedFormIds: trashedFormsRes.rows.map(r => r.form_id)
       });
     } else {
       const processes = (await readProcessesFromCSV()).filter(p => !p.deleted_at);
@@ -2369,11 +2701,35 @@ app.patch('/api/processes/:id/share', async (req, res) => {
 app.get('/api/processes/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    const isFormContext = req.query.fields === 'form-context';
     if (dbPool) {
       await ensureTrashColumns();
-      const [result, formsRes] = await Promise.all([
+      if (isFormContext) {
+        const ctxRes = await dbPool.query(
+          'SELECT id, title, steps, "workflowFormsData" FROM processes WHERE id = $1 AND deleted_at IS NULL',
+          [id]
+        );
+        if (ctxRes.rows.length === 0) {
+          return res.status(404).json({ error: `Process ${id} not found` });
+        }
+        return res.json(ctxRes.rows[0]);
+      }
+      const [result, formsRes, versionsRes] = await Promise.all([
         dbPool.query('SELECT * FROM processes WHERE id = $1 AND deleted_at IS NULL', [id]),
-        dbPool.query('SELECT * FROM process_forms WHERE process_id = $1', [id])
+        dbPool.query('SELECT * FROM process_forms WHERE process_id = $1', [id]),
+        dbPool.query(
+          `SELECT id, title, version, status, "lastUpdated", "parentProcessId", "sopSignoffs"
+           FROM processes
+           WHERE deleted_at IS NULL
+             AND COALESCE(NULLIF("parentProcessId", ''), id) = (
+               SELECT COALESCE(NULLIF("parentProcessId", ''), id)
+               FROM processes
+               WHERE id = $1 AND deleted_at IS NULL
+               LIMIT 1
+             )
+           ORDER BY "lastUpdated" DESC`,
+          [id]
+        )
       ]);
 
       if (result.rows.length === 0) {
@@ -2394,7 +2750,8 @@ app.get('/api/processes/:id', async (req, res) => {
 
       res.json({
         ...proc,
-        workflowFormsData: mergedFormsData
+        workflowFormsData: mergedFormsData,
+        versions: versionsRes.rows
       });
     } else {
       const processes = (await readProcessesFromCSV()).filter(p => !p.deleted_at);
@@ -2402,11 +2759,103 @@ app.get('/api/processes/:id', async (req, res) => {
       if (!proc) {
         return res.status(404).json({ error: `Process ${id} not found` });
       }
-      res.json(proc);
+      if (isFormContext) {
+        return res.json({
+          id: proc.id,
+          title: proc.title,
+          steps: proc.steps || [],
+          workflowFormsData: proc.workflowFormsData || {}
+        });
+      }
+      const pid = proc.parentProcessId || proc.id;
+      const versions = processes
+        .filter(p => (p.parentProcessId || p.id) === pid)
+        .map(p => ({
+          id: p.id,
+          title: p.title,
+          version: p.version,
+          status: p.status,
+          lastUpdated: p.lastUpdated,
+          parentProcessId: p.parentProcessId,
+          sopSignoffs: p.sopSignoffs
+        }))
+        .sort((a, b) => new Date(b.lastUpdated || 0).getTime() - new Date(a.lastUpdated || 0).getTime());
+      res.json({
+        ...proc,
+        versions
+      });
     }
   } catch (err) {
     console.error('Error fetching process by id:', err);
     res.status(500).json({ error: 'Failed to fetch process' });
+  }
+});
+
+// PATCH /api/processes/:id/unlink-form - Remove a form link from process steps, workflowFormsData, and process_forms
+app.patch('/api/processes/:id/unlink-form', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { formId } = req.body || {};
+    if (!formId || typeof formId !== 'string') {
+      return res.status(400).json({ error: 'formId is required' });
+    }
+    const now = new Date().toISOString();
+    const stripFormFromSteps = (rawSteps) => (Array.isArray(rawSteps) ? rawSteps : []).map(step => {
+      if (!step?.producesForm) return step;
+      const currentNames = (step.formNames && step.formNames.length > 0)
+        ? step.formNames
+        : (step.formName ? [step.formName] : []);
+      const filtered = currentNames.filter(n => n !== formId);
+      return {
+        ...step,
+        formName: filtered[0] || '',
+        formNames: filtered,
+        producesForm: filtered.length > 0
+      };
+    });
+
+    if (dbPool) {
+      await ensureTrashColumns();
+      const procRes = await dbPool.query(
+        'SELECT id, steps, "workflowFormsData" FROM processes WHERE id = $1 AND deleted_at IS NULL',
+        [id]
+      );
+      if (procRes.rows.length === 0) {
+        return res.status(404).json({ error: `Process ${id} not found` });
+      }
+      const proc = procRes.rows[0];
+      const nextSteps = stripFormFromSteps(proc.steps);
+      const nextFormsData = { ...(proc.workflowFormsData || {}) };
+      delete nextFormsData[formId];
+
+      await Promise.all([
+        dbPool.query(
+          'UPDATE processes SET steps = $1, "workflowFormsData" = $2, "lastUpdated" = $3 WHERE id = $4',
+          [JSON.stringify(nextSteps), JSON.stringify(nextFormsData), now, id]
+        ),
+        dbPool.query(
+          'DELETE FROM process_forms WHERE process_id = $1 AND (form_id = $2 OR form_name = $2)',
+          [id, formId]
+        )
+      ]);
+      return res.json({ success: true, processId: id, formId });
+    } else {
+      const processes = await readProcessesFromCSV();
+      const idx = processes.findIndex(p => p.id === id && !p.deleted_at);
+      if (idx < 0) {
+        return res.status(404).json({ error: `Process ${id} not found` });
+      }
+      const proc = processes[idx];
+      const nextSteps = stripFormFromSteps(proc.steps);
+      const nextFormsData = { ...(proc.workflowFormsData || {}) };
+      delete nextFormsData[formId];
+      processes[idx] = { ...proc, steps: nextSteps, workflowFormsData: nextFormsData, lastUpdated: now };
+      await writeProcessesToCSV(processes);
+      return res.json({ success: true, processId: id, formId });
+    }
+  } catch (err) {
+    console.error('Error unlinking form from process:', err);
+    res.status(500).json({ error: 'Failed to unlink form from process' });
   }
 });
 
@@ -2547,9 +2996,16 @@ app.post('/api/processes', async (req, res) => {
 
       // Create new
       const newId = processData.id || ('proc_' + Date.now());
-      // Check if newId already exists (just to be safe)
-      const conflictCheck = await dbPool.query('SELECT id FROM processes WHERE id = $1', [newId]);
+      // Check if newId already exists across active or trashed rows
+      await ensureTrashColumns();
+      const conflictCheck = await dbPool.query('SELECT id, deleted_at FROM processes WHERE id = $1', [newId]);
       if (conflictCheck.rows.length > 0) {
+        if (conflictCheck.rows[0].deleted_at !== null) {
+          return res.status(409).json({
+            code: 'IN_TRASH',
+            error: `ID "${newId}" is in Trash. Choose another ID or restore it.`
+          });
+        }
         return res.status(400).json({ error: 'Process ID already in use.' });
       }
       const newProcess = {
@@ -4847,6 +5303,52 @@ async function fetchGroupedTrashData(typeFilter = 'all') {
   return { items, counts };
 }
 
+// GET /api/trash/ids - Trashed entity IDs without any active version (for UI filtering & ID collision checks)
+app.get('/api/trash/ids', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (dbPool) {
+      await ensureTrashColumns();
+      const [formsRes, procsRes, repsRes] = await Promise.all([
+        dbPool.query(
+          'SELECT DISTINCT f.form_id FROM forms f WHERE f.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM forms a WHERE a.form_id = f.form_id AND a.deleted_at IS NULL)'
+        ),
+        dbPool.query(
+          'SELECT DISTINCT p.id FROM processes p WHERE p.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM processes a WHERE (a.id = p.id OR a."parentProcessId" = p.id) AND a.deleted_at IS NULL)'
+        ),
+        dbPool.query(
+          'SELECT DISTINCT r.report_id FROM report_templates r WHERE r.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM report_templates a WHERE a.report_id = r.report_id AND a.deleted_at IS NULL)'
+        )
+      ]);
+      return res.json({
+        forms: formsRes.rows.map(r => r.form_id),
+        processes: procsRes.rows.map(r => r.id),
+        reports: repsRes.rows.map(r => r.report_id)
+      });
+    }
+    const allForms = readFormsOffline();
+    const activeForms = new Set(allForms.filter(f => !f.deleted_at).map(f => f.form_id));
+    const trashedForms = [...new Set(allForms.filter(f => Boolean(f.deleted_at) && !activeForms.has(f.form_id)).map(f => f.form_id))];
+
+    const allProcs = await readProcessesFromCSV();
+    const activeProcs = new Set(allProcs.filter(p => !p.deleted_at).flatMap(p => [p.id, p.parentProcessId].filter(Boolean)));
+    const trashedProcs = [...new Set(allProcs.filter(p => Boolean(p.deleted_at) && !activeProcs.has(p.id)).map(p => p.id))];
+
+    const allReps = readReportsOffline();
+    const activeReps = new Set(allReps.filter(r => !r.deleted_at).map(r => r.report_id || r.reportId));
+    const trashedReps = [...new Set(allReps.filter(r => Boolean(r.deleted_at) && !activeReps.has(r.report_id || r.reportId)).map(r => r.report_id || r.reportId))];
+
+    return res.json({
+      forms: trashedForms,
+      processes: trashedProcs,
+      reports: trashedReps
+    });
+  } catch (err) {
+    console.error('Error fetching trashed entity IDs:', err);
+    res.status(500).json({ error: 'Failed to load trashed IDs' });
+  }
+});
+
 // GET /api/trash/count - Lightweight counts across all entity types
 app.get('/api/trash/count', async (req, res) => {
   try {
@@ -4972,6 +5474,9 @@ app.delete('/api/trash/permanent', async (req, res) => {
           ? await dbPool.query('DELETE FROM forms WHERE form_id = $1 AND version = $2 AND deleted_at IS NOT NULL', [id, version])
           : await dbPool.query('DELETE FROM forms WHERE form_id = $1 AND deleted_at IS NOT NULL', [id]);
         deletedCount = del.rowCount || 0;
+        if (deletedCount > 0) {
+          await cleanupOrphanedFormIdsIfGone(dbPool, [id]);
+        }
       } else if (entityType === 'submission') {
         const sel = await dbPool.query('SELECT media_urls, form_data FROM submissions WHERE id = $1 AND deleted_at IS NOT NULL', [id]);
         if (sel.rows.length > 0) {
@@ -5002,7 +5507,10 @@ app.delete('/api/trash/permanent', async (req, res) => {
         const forms = readFormsOffline();
         const next = forms.filter(f => !(f.form_id === id && (!version || f.version === version) && f.deleted_at));
         deletedCount = forms.length - next.length;
-        if (deletedCount > 0) writeFormsOffline(next);
+        if (deletedCount > 0) {
+          writeFormsOffline(next);
+          await cleanupOrphanedFormIdsOffline([id]);
+        }
       } else if (entityType === 'report') {
         const reps = readReportsOffline();
         const next = reps.filter(r => !((r.report_id === id || r.reportId === id) && (!version || r.version === version) && r.deleted_at));
@@ -5040,8 +5548,12 @@ app.delete('/api/trash/empty', async (req, res) => {
         }
       }
       if (typeFilter === 'all' || typeFilter === 'form') {
+        const trashedFormIdsRes = await dbPool.query('SELECT DISTINCT form_id FROM forms WHERE deleted_at IS NOT NULL');
         const delForms = await dbPool.query('DELETE FROM forms WHERE deleted_at IS NOT NULL');
         deletedCount += delForms.rowCount || 0;
+        if ((delForms.rowCount || 0) > 0) {
+          await cleanupOrphanedFormIdsIfGone(dbPool, trashedFormIdsRes.rows.map(r => r.form_id));
+        }
       }
       if (typeFilter === 'all' || typeFilter === 'report') {
         const delReps = await dbPool.query('DELETE FROM report_templates WHERE deleted_at IS NOT NULL');
@@ -5059,9 +5571,13 @@ app.delete('/api/trash/empty', async (req, res) => {
     } else {
       if (typeFilter === 'all' || typeFilter === 'form') {
         const forms = readFormsOffline();
+        const removedIds = forms.filter(f => Boolean(f.deleted_at)).map(f => f.form_id);
         const next = forms.filter(f => !f.deleted_at);
         deletedCount += forms.length - next.length;
         writeFormsOffline(next);
+        if (removedIds.length > 0) {
+          await cleanupOrphanedFormIdsOffline(removedIds);
+        }
       }
       if (typeFilter === 'all' || typeFilter === 'report') {
         const reps = readReportsOffline();

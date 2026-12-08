@@ -14,6 +14,7 @@ import {
   ContractBuilderRoute,
   ContractFillerRoute,
   DashboardRoute,
+  FormBuilderRoute,
   FormFillerRoute,
   FormReportRoute,
   InternalSubmissionViewerRoute,
@@ -44,9 +45,6 @@ export const router = createBrowserRouter([
         element: <AppLayout />,
         children: [
           { path: '/processes', element: <DashboardRoute viewMode="processes" /> },
-          { path: '/processes/new', element: <ProcessEditorRoute isNew /> },
-          { path: '/processes/:processId', element: <ProcessReaderRoute /> },
-          { path: '/processes/:processId/edit', element: <ProcessEditorRoute /> },
           { path: '/submissions', element: <DashboardRoute viewMode="submissions" /> },
           {
             path: '/contracts',
@@ -88,13 +86,16 @@ export const router = createBrowserRouter([
       {
         element: <FullscreenLayout />,
         children: [
-          { path: '/forms/:formId/edit', element: <ProcessEditorRoute isStandaloneForm /> },
-          { path: '/forms/:formId/fill', element: <FormFillerRoute /> },
-          { path: '/submissions/:submissionId', element: <InternalSubmissionViewerRoute /> },
           { path: '/submissions/:submissionId/report', element: <FormReportRoute /> }
         ]
       },
-      // Edge-to-edge fullscreen authoring shells (manage their own fixed inset-0 layout)
+      // Edge-to-edge fullscreen authoring & form operation shells
+      { path: '/forms/:formId/fill', element: <FormFillerRoute /> },
+      { path: '/submissions/:submissionId', element: <InternalSubmissionViewerRoute /> },
+      { path: '/forms/:formId/edit', element: <FormBuilderRoute /> },
+      { path: '/processes/new', element: <ProcessEditorRoute isNew /> },
+      { path: '/processes/:processId', element: <ProcessReaderRoute /> },
+      { path: '/processes/:processId/edit', element: <ProcessEditorRoute /> },
       {
         path: '/contracts/new',
         element: (

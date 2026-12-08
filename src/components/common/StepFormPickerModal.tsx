@@ -13,6 +13,7 @@ interface StepFormPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
   availableForms: FormOptionItem[];
+  trashedFormIds?: string[];
   linkedFormIds: string[];
   onSelectForm: (formId: string) => void;
   onCreateForm: (formId: string, formTitle: string) => void;
@@ -22,6 +23,7 @@ export default function StepFormPickerModal({
   isOpen,
   onClose,
   availableForms,
+  trashedFormIds = [],
   linkedFormIds,
   onSelectForm,
   onCreateForm
@@ -92,20 +94,25 @@ export default function StepFormPickerModal({
     const trimmedTitle = newFormTitle.trim();
 
     if (!trimmedId) {
-      setFormError('Vui lòng nhập mã Form ID.');
+      setFormError('Please enter a Form ID.');
       return;
     }
     if (!/^[a-zA-Z0-9_\-\/]+$/.test(trimmedId)) {
-      setFormError('Mã Form ID chỉ chứa chữ cái, số, dấu gạch nối (-), gạch dưới (_), hoặc gạch chéo (/).');
+      setFormError('Form ID may only contain letters, numbers, hyphens (-), underscores (_), and slashes (/).');
       return;
     }
     const isDuplicate = availableForms.some(f => f.form_id.toLowerCase() === trimmedId.toLowerCase());
     if (isDuplicate) {
-      setFormError(`Mã Form ID "${trimmedId}" đã tồn tại trong hệ thống.`);
+      setFormError(`ID "${trimmedId}" already exists.`);
+      return;
+    }
+    const isInTrash = trashedFormIds.some(id => id.toLowerCase() === trimmedId.toLowerCase());
+    if (isInTrash) {
+      setFormError(`ID "${trimmedId}" is in Trash. Choose another ID or restore it.`);
       return;
     }
     if (!trimmedTitle) {
-      setFormError('Vui lòng nhập tên biểu mẫu.');
+      setFormError('Please enter a form title.');
       return;
     }
 
@@ -454,7 +461,7 @@ export default function StepFormPickerModal({
                 <input
                   ref={idInputRef}
                   type="text"
-                  placeholder="Ví dụ: 3S-QC/F05"
+                  placeholder="e.g. 3S-QC/F05"
                   value={newFormId}
                   onChange={(e) => {
                     setNewFormId(e.target.value);
@@ -465,13 +472,19 @@ export default function StepFormPickerModal({
                     padding: '0.5rem 0.75rem',
                     fontSize: '0.85rem',
                     borderRadius: '6px',
-                    border: '1px solid var(--neutral-border, #cbd5e1)',
+                    border: `1px solid ${formError && formError !== 'Please enter a form title.' ? 'var(--danger, #dc2626)' : 'var(--neutral-border, #cbd5e1)'}`,
                     boxSizing: 'border-box'
                   }}
                 />
-                <span style={{ fontSize: '0.725rem', color: 'var(--text-muted, #94a3b8)', marginTop: '0.25rem', display: 'block' }}>
-                  Chỉ gồm chữ cái, số, gạch ngang (-), gạch dưới (_) và gạch chéo (/).
-                </span>
+                {formError && formError !== 'Please enter a form title.' ? (
+                  <div style={{ fontSize: '0.75rem', color: 'var(--danger, #dc2626)', marginTop: '0.3rem', lineHeight: 1.35 }}>
+                    {formError}
+                  </div>
+                ) : (
+                  <span style={{ fontSize: '0.725rem', color: 'var(--text-muted, #94a3b8)', marginTop: '0.25rem', display: 'block' }}>
+                    Letters, numbers, hyphens (-), underscores (_), and slashes (/) only.
+                  </span>
+                )}
               </div>
 
               <div>
@@ -491,17 +504,16 @@ export default function StepFormPickerModal({
                     padding: '0.5rem 0.75rem',
                     fontSize: '0.85rem',
                     borderRadius: '6px',
-                    border: '1px solid var(--neutral-border, #cbd5e1)',
+                    border: `1px solid ${formError === 'Please enter a form title.' ? 'var(--danger, #dc2626)' : 'var(--neutral-border, #cbd5e1)'}`,
                     boxSizing: 'border-box'
                   }}
                 />
+                {formError === 'Please enter a form title.' && (
+                  <div style={{ fontSize: '0.75rem', color: 'var(--danger, #dc2626)', marginTop: '0.3rem', lineHeight: 1.35 }}>
+                    {formError}
+                  </div>
+                )}
               </div>
-
-              {formError && (
-                <div style={{ color: '#ef4444', fontSize: '0.8rem', fontWeight: 500, backgroundColor: '#fef2f2', padding: '0.4rem 0.6rem', borderRadius: '4px', border: '1px solid #fecaca' }}>
-                  {formError}
-                </div>
-              )}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid #f1f5f9' }}>
@@ -514,14 +526,14 @@ export default function StepFormPickerModal({
                 className="btn btn-secondary"
                 style={{ padding: '0.45rem 1rem', fontSize: '0.85rem' }}
               >
-                Hủy
+                Cancel
               </button>
               <button
                 type="submit"
                 className="btn btn-primary"
                 style={{ padding: '0.45rem 1.15rem', fontSize: '0.85rem', backgroundColor: 'var(--primary, #0d9488)', border: 'none' }}
               >
-                Tạo & Liên kết
+                Create
               </button>
             </div>
           </form>

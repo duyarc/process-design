@@ -174,15 +174,18 @@ export default function SystemTrashView({
 
   const getPermanentWarning = (item: TrashItem) => {
     if (item.entityType === 'process') {
-      return 'Note: Permanently deleting a Process may cascade-delete directly linked submission records in the database.';
+      return 'Linked submissions will also be deleted. This cannot be undone.';
+    }
+    if (item.entityType === 'form') {
+      return 'Links in related processes will be removed. This cannot be undone.';
     }
     if (item.entityType === 'submission') {
-      return 'Note: All attached R2 photo evidence will also be permanently deleted.';
+      return 'Attached photos will also be deleted. This cannot be undone.';
     }
     if (item.entityType === 'master_list') {
-      return 'Note: Permanently deleting a Master Data list also removes all records inside it.';
+      return 'All records in this list will be deleted. This cannot be undone.';
     }
-    return 'This action permanently deletes the data and cannot be undone.';
+    return 'This cannot be undone.';
   };
 
   return (
@@ -401,18 +404,13 @@ export default function SystemTrashView({
       {/* Confirm Permanent Delete (Single Item - Admin Only) */}
       <ConfirmModal
         isOpen={Boolean(permanentTarget)}
-        title="Delete Permanently?"
-        message={
-          permanentTarget ? (
-            <div>
-              Are you sure you want to permanently delete <strong>{permanentTarget.title}</strong> (<code>{permanentTarget.id}</code>)?
-              <p style={{ margin: '0.5rem 0 0', color: 'var(--danger)', fontWeight: 500, fontSize: '0.8rem' }}>
-                {getPermanentWarning(permanentTarget)}
-              </p>
-            </div>
-          ) : ''
+        title={
+          permanentTarget
+            ? `Permanently delete "${['process', 'form', 'report'].includes(permanentTarget.entityType) ? permanentTarget.id : permanentTarget.title}"?`
+            : 'Permanently delete?'
         }
-        confirmText="Delete Permanently"
+        message={permanentTarget ? getPermanentWarning(permanentTarget) : ''}
+        confirmText="Delete"
         cancelText="Cancel"
         variant="danger"
         loading={processingDanger}
@@ -423,16 +421,9 @@ export default function SystemTrashView({
       {/* Confirm Empty Trash (Admin Only) */}
       <ConfirmModal
         isOpen={confirmEmptyOpen}
-        title="Empty Trash?"
-        message={
-          <div>
-            All <strong>{visibleItems.length}</strong> visible items in Trash will be permanently deleted from the database (including any attached R2 photo evidence).
-            <p style={{ margin: '0.5rem 0 0', color: 'var(--danger)', fontWeight: 500, fontSize: '0.8rem' }}>
-              * This action cannot be undone.
-            </p>
-          </div>
-        }
-        confirmText="Empty Trash"
+        title={`Empty Trash (${visibleItems.length})?`}
+        message="All listed items, linked process references, and attached photos will be removed. This cannot be undone."
+        confirmText="Delete"
         cancelText="Cancel"
         variant="danger"
         loading={processingDanger}

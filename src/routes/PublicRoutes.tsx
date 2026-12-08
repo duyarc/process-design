@@ -28,7 +28,7 @@ export const RootRedirectRoute: React.FC = () => {
   if (qPage === 'fill' && qProcessId && qFormName) {
     if (qMode === 'public' && !currentUser) {
       return (
-        <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)', padding: '2rem 1rem' }}>
+        <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)' }}>
           <FormFiller
             processId={qProcessId}
             formName={qFormName}
@@ -236,29 +236,27 @@ export const SharedProcessRoute: React.FC = () => {
   }
 
   return (
-    <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)' }}>
-      <Suspense fallback={<ModuleLoadingFallback />}>
-        <ProcessReader
-          processId={processId}
-          isSharedView={!currentUser}
-          onBack={() => navigate(currentUser ? '/processes' : '/login')}
-          onEdit={(id, tab, formName) => {
-            if (!currentUser) return;
-            if (tab === 'form' && formName) {
-              navigate(buildFormEditPath(formName, id));
-            } else {
-              const qs = tab ? `?tab=${encodeURIComponent(tab)}` : '';
-              navigate(`/processes/${encodeURIComponent(id)}/edit${qs}`);
-            }
-          }}
-          onOpenFormFiller={(procId, formName, preloadedTpl) => {
-            navigate(buildFormFillPath(formName, procId), {
-              state: preloadedTpl ? { preloadedFormTemplate: preloadedTpl } : undefined
-            });
-          }}
-        />
-      </Suspense>
-    </div>
+    <Suspense fallback={<ModuleLoadingFallback />}>
+      <ProcessReader
+        processId={processId}
+        isSharedView={!currentUser}
+        onBack={() => navigate(currentUser ? '/processes' : '/login')}
+        onEdit={(id, tab, formName) => {
+          if (!currentUser) return;
+          if (tab === 'form' && formName) {
+            navigate(buildFormEditPath(formName, id));
+          } else {
+            const qs = tab ? `?tab=${encodeURIComponent(tab)}` : '';
+            navigate(`/processes/${encodeURIComponent(id)}/edit${qs}`);
+          }
+        }}
+        onOpenFormFiller={(procId, formName, preloadedTpl) => {
+          navigate(buildFormFillPath(formName, procId), {
+            state: preloadedTpl ? { preloadedFormTemplate: preloadedTpl } : undefined
+          });
+        }}
+      />
+    </Suspense>
   );
 };
 
@@ -353,7 +351,7 @@ export const SharedFormRoute: React.FC = () => {
   }
 
   return (
-    <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)', padding: '2rem 1rem' }}>
+    <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)' }}>
       <FormFiller
         processId={resolved.processId}
         formName={resolved.formName}
@@ -394,7 +392,7 @@ export const PublicSubmissionViewerRoute: React.FC<{
   const mode = searchParams.get('mode');
 
   return (
-    <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)', padding: '2rem 1rem' }}>
+    <div className="app-container" style={{ minHeight: '100vh', background: 'var(--neutral-bg)' }}>
       <Suspense fallback={<ModuleLoadingFallback />}>
         <SubmissionViewer
           isInternalMode={false}

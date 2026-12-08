@@ -7,12 +7,13 @@ import { useSettings } from '../context/SettingsContext';
 import { formatDateBySetting, type SystemDateFormat } from '../utils/dateFormatUtils';
 import { Plus, FileText, Printer, Edit2, ChevronDown, ChevronRight, SlidersHorizontal, Copy, Check, Trash2, RotateCcw, ArrowLeft, MoreHorizontal } from 'lucide-react';
 import SubmissionManager from './SubmissionManager';
-import { BPMNGuide } from './BPMNGuide';
 import DashboardToolbar from './common/DashboardToolbar';
 import ConfirmModal from './common/ConfirmModal';
 import SystemTrashView from './common/SystemTrashView';
 import { generateNextFormId, duplicateFormTemplate, linkDuplicatedFormToSteps } from '../utils/formUtils';
+import { prefetchFormBuilderChunk, prefetchFormTemplate } from '../utils/formCache';
 
+const BPMNGuide = lazy(() => import('./BPMNGuide').then(m => ({ default: m.BPMNGuide })));
 const MasterDataHub = lazy(() => import('./master-data/MasterDataHub'));
 const ContractsTabView = lazy(() => import('./contracts/ContractsTabView'));
 const ContractRecordsTabView = lazy(() => import('./contracts/ContractRecordsTabView'));
@@ -166,6 +167,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   });
   const [trashCount, setTrashCount] = useState<number>(0);
+  const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
+  const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
   const [lastActiveTab, setLastActiveTab] = useState<'processes' | 'submissions' | 'contracts' | 'reports'>('processes');
   const requestedContractsSubView = contractsSubViewProp ?? 'documents';
   const [masterFilterMeta, setMasterFilterMeta] = useState<{ label: string; options: string[] } | null>(null);
@@ -296,11 +299,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [viewMode]);
 
   const fetchTrashCount = async () => {
-    if (!canAccessTrash) return;
     try {
-      const res = await fetch('/api/trash/count');
-      if (res.ok) {
-        const counts = await res.json();
+      const [idsRes, countRes] = await Promise.all([
+        fetch('/api/trash/ids').catch(() => null),
+        canAccessTrash ? fetch('/api/trash/count').catch(() => null) : Promise.resolve(null)
+      ]);
+      if (idsRes && idsRes.ok) {
+        const idsData = await idsRes.json();
+        setTrashedFormIds(Array.isArray(idsData.forms) ? idsData.forms : []);
+      }
+      if (countRes && countRes.ok) {
+        const counts = await countRes.json();
         const isAdminUser = currentUser?.role_id === 'admin';
         const visibleCount = isAdminUser
           ? (counts.total || 0)
@@ -704,8 +713,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
     try {
       setDuplicatingFormId(form.formId);
 
-      // 1. Auto-generate next Form ID
-      const existingFormIds = allForms.map((f: any) => f.form_id || f.formId);
+      // 1. Auto-generate next Form ID (skip active AND trashed IDs to avoid collisions)
+      const existingFormIds = [
+        ...allForms.map((f: any) => f.form_id || f.formId),
+        ...trashedFormIds
+      ];
       const newFormId = generateNextFormId(form.formId, existingFormIds);
       const newFormTitle = form.formTitle || form.formName;
 
@@ -1595,7 +1607,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
           onToast={(t) => setToast(t)}
         />
       ) : viewMode === 'guide' ? (
-        <BPMNGuide />
+        <Suspense
+          fallback={
+            <div className="paper-card" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-secondary)', marginBottom: 0 }}>
+              Loading BPMN guide...
+            </div>
+          }
+        >
+          <BPMNGuide />
+        </Suspense>
       ) : viewMode === 'contracts' ? (
         contractsSubView === 'master-data' ? (
           <Suspense
@@ -1778,9 +1798,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   )}
                                 </>
                               ) : (
-                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-                                  {rep.linkedFormId}
-                                </span>
+                                <>
+                                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
+                                    {rep.linkedFormId}
+                                  </span>
+                                  {rep.linkedFormId && trashedFormIdSet.has(rep.linkedFormId) && (
+                                    <span style={{ fontSize: '0.75rem', color: 'var(--warning, #d97706)', fontWeight: 500 }}>
+                                      · In Trash
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </div>
                           </td>
@@ -2058,7 +2085,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     textAlign: 'left',
                     cursor: 'pointer'
                   }}
-                  onMouseEnter={e => { e.currentTarget.style.background = '#f8fafc'; }}
+                  onMouseEnter={e => {
+                    e.currentTarget.style.background = '#f8fafc';
+                    prefetchFormBuilderChunk();
+                    void prefetchFormTemplate(rowActionMenu.form.formName);
+                  }}
                   onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
                 >
                   <Edit2 size={13} style={{ color: 'var(--text-secondary)' }} />
@@ -2323,10 +2354,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
               const pId = newContractModalState.parentRecordId;
               setNewContractModalState({ isOpen: false });
               onOpenContractFiller?.(undefined, { templateId: tplId, parentRecordId: pId });
-            }}
-            onOpenDraftTemplate={(tplId, ver) => {
-              setNewContractModalState({ isOpen: false });
-              onOpenContractBuilder?.(tplId, ver);
             }}
             onGoToTemplates={() => onNavigateContractsSubView?.('templates')}
           />

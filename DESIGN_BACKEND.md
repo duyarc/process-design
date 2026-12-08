@@ -9,7 +9,7 @@
 | **Module Name** | Backend & Persistence |
 | **Status** | Active Development |
 | **Document Version** | 1.3 |
-| **Verified At Commit** | (2026-12-07) — Workspace settings persistence (`workspace_settings` & `/api/settings` supporting `dateFormat` + `standardizeContractFooter` partial merge in `server.cjs`), persisted `role_permissions`, `requirePermission` RBAC middleware, `demo_access_settings` table & `/api/auth/demo-session` + `/api/admin/demo-links*` with `enforceDemoAccessFirewall`, `findOrphanedMedia` scanning `forms.pdf_key` / `contract_templates.source_docx_key` / `contract_records.snapshot`, `contracts.cjs` R2 proxy `/templates/upload-docx`, and `vite.config.ts` Rolldown `codeSplitting` verified against source |
+| **Verified At Commit** | (2026-12-08) — `GET /api/forms/*formId` (`?excludeHistory=1`, exact PK fast-path, `?version=` `revision_history` fallback), `GET /api/forms/*formId/history?fields=meta`, `POST /api/forms` historical `layoutBlocks` preservation merge, `GET /api/processes/:id?fields=form-context`, and `PATCH /api/processes/:id/unlink-form` verified against source |
 
 ### Quick File Index
 
@@ -19,7 +19,7 @@
 | [`server/routes/masterData.cjs`](server/routes/masterData.cjs) | Modular router (`createMasterDataModule`), `master_lists` & `master_records` lazy schema/seed, and Master Data trash helpers |
 | [`server/routes/contracts.cjs`](server/routes/contracts.cjs) | Modular router (`createContractsModule`), `contract_templates` & `document_sequences` lazy schema, R2 `.docx` presign + local binary fallback & proxy download, and Contracts trash helpers |
 | [`api/index.js`](api/index.js) | Vercel serverless entry point; re-exports the Express app from `server.cjs` |
-| [`vite.config.ts`](vite.config.ts) | Dev proxy (`/api` → `http://127.0.0.1:3001`) & Rolldown `codeSplitting` vendor groups (`vendor-react`, `vendor-tiptap`, `vendor-bpmn`, `vendor-pdf`) |
+| [`vite.config.ts`](vite.config.ts) | Dev proxy (`/api` → `http://127.0.0.1:3001`) & Rolldown `codeSplitting` vendor groups (`vendor-react`, `vendor-tiptap`, `vendor-pdf`; BPMN left ungrouped so `Modeler` splits lazily from `Viewer`) |
 
 > **Update rule:** Whenever `server.cjs` is modified, update the "Verified At Commit" field
 > and add an entry to the [Change Log](#8-change-log) at the bottom of this document.
@@ -226,6 +226,7 @@ the middleware would have to be written first.
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/api/processes` | List all processes (no filtering) |
+| `GET` | `/api/processes/:id` | Fetch single process with merged `workflowFormsData` and lightweight sibling `versions[]` |
 | `POST` | `/api/processes` | Upsert a process; calls `syncProcessForms()` |
 | `DELETE` | `/api/processes/:id` | Delete a process version |
 | `POST` | `/api/processes/:id/new-version` | Clone a version into a new Draft |
@@ -306,9 +307,6 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-10-27 | CURRENT | **R2 Storage 302 Redirect & Direct Image View (`server.cjs`):** Added direct redirect for private presigned R2 images. |
-| 2026-10-27 | CURRENT | **Submission Photo Deletion & Media GC (`server.cjs`):** Physical photo purging on submission delete and orphaned GC. |
-| 2026-10-29 | CURRENT | **Form ID Rename Cascade (`server.cjs`):** Renames form ID across process_forms, report_templates, submissions, processes. |
 | 2026-11-03 | CURRENT | **Lean List Query Mode & Edge Cache Headers (`server.cjs`):** Added `?fields=list` metadata queries reducing payloads by ~95%. |
 | 2026-11-04 | CURRENT | **Form Resolve Payload Attachment (`server.cjs`):** Added full formTemplate JSON payload to `GET /api/forms/resolve/*identifier`. |
 | 2026-11-04 | CURRENT | **Process List Roles Restoration (`server.cjs`):** Restored roles and formFields in `GET /api/processes?fields=list`. |
@@ -321,3 +319,6 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 | 2026-12-06 | CURRENT | **R2 Proxy Priority for Contract `.docx` & GC Protection (`server/routes/contracts.cjs`, `server.cjs`):** Upgraded `POST /api/contracts/templates/upload-docx` to upload directly to Cloudflare R2 (`uploads/contracts/...`) whenever `r2Client` is configured (falling back to `data/contract-docx/` only when offline/unconfigured, and returning HTTP 503 under `process.env.VERCEL`); fixed `findOrphanedMedia` to read `pdf_key` from `forms` (instead of deleted `process_forms.pdf_key`) and collect `contract_templates.source_docx_key` plus `contract_records.snapshot` R2 keys. |
 | 2026-12-06 | CURRENT | **Vite/Rolldown Vendor Chunk Splitting (`vite.config.ts`):** Added `build.rolldownOptions.output.codeSplitting` separating `vendor-react`, `vendor-tiptap`, `vendor-bpmn`, and `vendor-pdf` into dedicated cacheable chunks. |
 | 2026-12-07 | CURRENT | **Workspace Settings API & Standardized Footer Flag (`server.cjs`):** Added lazy `ensureWorkspaceSettingsSchema()` (`workspace_settings` JSONB table with RLS + `data/workspace_settings.json` offline fallback) and partial-merge `GET`/`PUT /api/settings` (`Admin`-guarded) persisting `dateFormat` and `standardizeContractFooter` (default `true`). |
+| 2026-12-08 | CURRENT | **Trash ID Collision Guards, Idempotent Delete & Permanent Cascade (`server.cjs`):** Added `GET /api/trash/ids`, `cleanupDeletedFormReferences()` / `cleanupOrphanedFormIdsIfGone()` / `cleanupOrphanedFormIdsOffline()` invoked on permanent form deletion and Trash empty, pre-rename `409 IN_TRASH` checks in `POST /api/forms` and `POST /api/reports`, `inTrash` alignment on `GET /api/processes/check-id` & `POST /api/processes`, `alreadyTrashed` 200 idempotency in `DELETE /api/forms/*formId`, and `trashedFormIds` in `GET /api/processes/resolve/:identifier`. |
+| 2026-12-08 | CURRENT | **Process Detail Sibling `versions[]` & Vite BPMN Split (`server.cjs`, `vite.config.ts`):** Added parallel `versions[]` family summary query (`id, title, version, status, lastUpdated, parentProcessId, sopSignoffs`) in `GET /api/processes/:id` (PostgreSQL `dbPool` + CSV fallback) to eliminate full-list waterfall in `ProcessEditor`; removed monolithic `vendor-bpmn` group in `vite.config.ts` so `Modeler` chunks split lazily from `Viewer`. |
+| 2026-12-08 | CURRENT | **Slim Form Editor Endpoints & Process Unlink API (`server.cjs`):** Added `?excludeHistory=1` + exact-PK fast-path + legacy `revision_history` `?version=` fallback to `GET /api/forms/*formId`, `?fields=meta` (omitting `layoutBlocks`) to `GET /api/forms/*formId/history`, automatic `layoutBlocks` preservation on `POST /api/forms` when incoming `revisionHistory` is meta-only, `?fields=form-context` single-query mode to `GET /api/processes/:id`, and `PATCH /api/processes/:id/unlink-form` (DB + CSV). |
