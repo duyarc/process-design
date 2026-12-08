@@ -21,7 +21,7 @@ import type {
   NumberingRule,
   TextTransformMode
 } from '../../types';
-import { formatDocumentNumber, validateNumberingPattern } from '../../utils/numberingUtils';
+import { formatDocumentNumber, sanitizeSeriesKey, validateNumberingPattern } from '../../utils/numberingUtils';
 import {
   evaluateSafeFormula,
   generateUniqueContractKey,
@@ -31,7 +31,7 @@ import {
 import { formatIsoNumber } from '../../utils/formUtils';
 import type { MergeChipAttrs, MergeChipMarks } from './tiptap/ContractEditorContext';
 
-const PATTERN_TOKENS = ['{SEQ:2}', '{SEQ:3}', '{YYYY}', '{MM}', '{DD}'];
+const PATTERN_TOKENS = ['{SEQ:3}', '{SEQ}', '{YYYY}', '{YY}', '{MM}', '{DD}'];
 const FORMULA_OPERATORS = ['+', '-', '*', '/', '(', ')'];
 
 const FIELD_TYPE_ITEMS: Array<{ value: ContractManualFieldType; label: string; icon: ReactNode }> = [
@@ -60,6 +60,8 @@ interface ChipInlinePopoverProps {
   autoFields: ContractAutoFieldDef[];
   numericVars: Record<string, number>;
   numberingRule: NumberingRule;
+  isChildTemplate?: boolean;
+  parentPreviewNumber?: string;
   onClose: () => void;
   onUpdateChipAttrs: (patch: Partial<MergeChipAttrs>) => void;
   onToggleMark: (mark: 'bold' | 'italic' | 'underline') => void;
@@ -85,6 +87,8 @@ export default function ChipInlinePopover({
   autoFields,
   numericVars,
   numberingRule,
+  isChildTemplate = false,
+  parentPreviewNumber,
   onClose,
   onUpdateChipAttrs,
   onToggleMark,
@@ -670,7 +674,11 @@ export default function ChipInlinePopover({
         {/* Inline Auto-Numbering Rule (PA 1) */}
         {chipAttrs.source === 'auto_number' && (() => {
           const patternError = validateNumberingPattern(numberingRule.pattern);
-          const previewNum = formatDocumentNumber(numberingRule);
+          const previewNum = formatDocumentNumber(numberingRule, undefined, new Date(), {
+            parentDocumentNumber: parentPreviewNumber || '001/2026/HD'
+          });
+          const tokens = isChildTemplate ? [...PATTERN_TOKENS, '{PARENT_NO}'] : PATTERN_TOKENS;
+          const activeSeries = sanitizeSeriesKey(numberingRule.seriesKey);
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
               <div>
@@ -686,12 +694,12 @@ export default function ChipInlinePopover({
                   onFocus={() => setPatternFocused(true)}
                   onBlur={() => setPatternFocused(false)}
                   onChange={(e) => onChangeNumbering({ ...numberingRule, pattern: e.target.value })}
-                  placeholder="{SEQ:3}/{YYYY}/HD"
+                  placeholder={isChildTemplate ? '{SEQ}' : '{SEQ:3}/{YYYY}/HD'}
                   style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem', fontFamily: 'monospace' }}
                 />
                 {patternFocused && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', marginTop: '0.3rem' }}>
-                    {PATTERN_TOKENS.map(tok => (
+                    {tokens.map(tok => (
                       <button
                         key={tok}
                         type="button"
@@ -722,6 +730,9 @@ export default function ChipInlinePopover({
                     onChange={(e) => onChangeNumbering({ ...numberingRule, resetCycle: e.target.value as NumberingResetCycle })}
                     style={{ fontSize: '0.78rem', padding: '0.32rem 0.45rem' }}
                   >
+                    {(isChildTemplate || numberingRule.resetCycle === 'per_parent') && (
+                      <option value="per_parent">Per parent</option>
+                    )}
                     <option value="yearly">Yearly</option>
                     <option value="monthly">Monthly</option>
                     <option value="never">Never</option>
@@ -738,6 +749,51 @@ export default function ChipInlinePopover({
                   />
                 </div>
               </div>
+
+              {numberingRule.resetCycle === 'per_parent' && (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem', gap: '0.5rem' }}>
+                    <label className="form-label" style={{ fontSize: '0.73rem', margin: 0 }}>Series</label>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
+                      {(['PL', 'BB'] as const).map(code => {
+                        const isActive = activeSeries === code;
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => onChangeNumbering({ ...numberingRule, seriesKey: code })}
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              fontFamily: 'monospace',
+                              fontSize: '0.72rem',
+                              fontWeight: isActive ? 600 : 500,
+                              color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                              cursor: 'pointer',
+                              padding: 0,
+                              margin: 0
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; }}
+                            onMouseLeave={e => {
+                              e.currentTarget.style.color = isActive ? 'var(--text-primary)' : 'var(--text-muted)';
+                            }}
+                          >
+                            {code}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={numberingRule.seriesKey || ''}
+                    onChange={(e) => onChangeNumbering({ ...numberingRule, seriesKey: sanitizeSeriesKey(e.target.value) })}
+                    placeholder="Own"
+                    maxLength={12}
+                    style={{ fontSize: '0.8rem', padding: '0.32rem 0.5rem', fontFamily: 'monospace' }}
+                  />
+                </div>
+              )}
             </div>
           );
         })()}

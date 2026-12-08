@@ -270,6 +270,7 @@ export default function ContractRecordsTabView({
   }, [fullTree, searchQuery, statusFilter, collapsedGroups]);
 
   const handleDownloadRowDocx = async (rec: ContractRecord) => {
+    if (downloadingId) return;
     try {
       setDownloadingId(rec.id);
       const recRes = await fetch(`/api/contracts/records/${encodeURIComponent(rec.id)}`);
@@ -467,58 +468,33 @@ export default function ContractRecordsTabView({
     );
   };
 
-  const renderRowActions = (rec: ContractRecord, hasChildren: boolean, isChild = false) => {
+  const renderRowActions = (rec: ContractRecord, hasChildren: boolean) => {
     const isMenuOpen = actionMenu?.record.id === rec.id;
-    const isDownloading = downloadingId === rec.id;
     return (
-      <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '2px' }}>
-        <button
-          type="button"
-          className="dashboard-more-trigger"
-          title="Download"
-          aria-label="Download"
-          disabled={isDownloading}
-          onClick={(e) => {
-            e.stopPropagation();
-            handleDownloadRowDocx(rec);
-          }}
-          style={{
-            width: isChild ? '26px' : '28px',
-            height: isChild ? '26px' : '28px',
-            padding: 0,
-            margin: 0,
-            cursor: isDownloading ? 'wait' : 'pointer',
-            opacity: isDownloading ? 0.85 : undefined
-          }}
-        >
-          <Download size={14} />
-        </button>
-
-        <button
-          type="button"
-          className={`dashboard-more-trigger${isMenuOpen ? ' is-open' : ''}`}
-          aria-label="Actions"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isMenuOpen) {
-              setActionMenu(null);
-              return;
-            }
-            const rect = e.currentTarget.getBoundingClientRect();
-            const openUpward = window.innerHeight - rect.bottom < 190;
-            setActionMenu({
-              record: rec,
-              hasChildren,
-              top: openUpward ? rect.top - 6 : rect.bottom + 6,
-              right: Math.max(8, window.innerWidth - rect.right),
-              openUpward
-            });
-          }}
-          style={{ width: isChild ? '26px' : '28px', height: isChild ? '26px' : '28px', padding: 0, margin: 0 }}
-        >
-          <MoreHorizontal size={isChild ? 15 : 16} />
-        </button>
-      </div>
+      <button
+        type="button"
+        title="More"
+        aria-label="Actions"
+        className={`dashboard-more-trigger${isMenuOpen ? ' is-open' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isMenuOpen) {
+            setActionMenu(null);
+            return;
+          }
+          const rect = e.currentTarget.getBoundingClientRect();
+          const openUpward = window.innerHeight - rect.bottom < 190;
+          setActionMenu({
+            record: rec,
+            hasChildren,
+            top: openUpward ? rect.top - 6 : rect.bottom + 6,
+            right: Math.max(8, window.innerWidth - rect.right),
+            openUpward
+          });
+        }}
+      >
+        <MoreHorizontal size={15} />
+      </button>
     );
   };
 
@@ -791,7 +767,7 @@ export default function ContractRecordsTabView({
                             style={{ padding: '0.35rem 1rem 0.35rem 0.75rem', textAlign: 'right', verticalAlign: 'middle' }}
                             onClick={e => e.stopPropagation()}
                           >
-                            {renderRowActions(child, false, true)}
+                            {renderRowActions(child, false)}
                           </td>
                         </tr>
                       );
@@ -858,6 +834,7 @@ export default function ContractRecordsTabView({
 
             <button
             type="button"
+            disabled={downloadingId === actionMenu.record.id}
             onClick={() => {
               const r = actionMenu.record;
               setActionMenu(null);
@@ -867,7 +844,10 @@ export default function ContractRecordsTabView({
               display: 'flex', alignItems: 'center', gap: '0.5rem', width: '100%',
               padding: '0.45rem 0.65rem', border: 'none', borderRadius: '6px',
               background: 'transparent', color: 'var(--text-primary)', fontSize: '0.8rem',
-              fontWeight: 500, textAlign: 'left', cursor: 'pointer', margin: 0
+              fontWeight: 500, textAlign: 'left',
+              cursor: downloadingId === actionMenu.record.id ? 'wait' : 'pointer',
+              opacity: downloadingId === actionMenu.record.id ? 0.5 : 1,
+              margin: 0
             }}
             onMouseEnter={e => { e.currentTarget.style.background = '#f8fafc'; }}
             onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}

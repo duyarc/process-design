@@ -117,21 +117,48 @@ function mapRecordRow(row, includeSnapshot = true) {
   };
 }
 
-function computePeriodKey(resetCycle, date = new Date()) {
+function sanitizeSeriesKey(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'D')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 12);
+}
+
+function resolveSequenceScopeKey(tpl, rule) {
+  const cycle = rule?.resetCycle || 'yearly';
+  if (cycle === 'per_parent' && tpl?.parentTemplateId) {
+    const series = sanitizeSeriesKey(rule?.seriesKey);
+    return series ? `${tpl.parentTemplateId}:${series}` : tpl.templateId;
+  }
+  return tpl.templateId;
+}
+
+function computePeriodKey(resetCycle, date = new Date(), opts = {}) {
   const yyyy = String(date.getFullYear());
   const mm = String(date.getMonth() + 1).padStart(2, '0');
+  if (resetCycle === 'per_parent') {
+    const pid = String(opts.parentRecordId || '').trim();
+    if (pid && pid !== '__external__') return `parent:${pid}`;
+    const extNo = String(opts.parentDocumentNumber || '').trim().toUpperCase();
+    if (extNo) return `ext:${extNo}`;
+    return yyyy;
+  }
   if (resetCycle === 'yearly') return yyyy;
   if (resetCycle === 'monthly') return `${yyyy}-${mm}`;
   return 'all';
 }
 
-function formatDocNumberFromRule(rule, seq, date = new Date()) {
+function formatDocNumberFromRule(rule, seq, date = new Date(), opts = {}) {
   const effective = rule && rule.pattern ? rule : DEFAULT_NUMBERING_RULE;
   const effectiveSeq = Number.isFinite(seq) && seq > 0 ? Number(seq) : Math.max(1, Number(effective.nextSeq) || 1);
   const yyyy = String(date.getFullYear());
   const yy = yyyy.slice(-2);
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
+  const parentNo = String(opts.parentDocumentNumber || '').trim() || '___';
   return String(effective.pattern)
     .replace(/\{SEQ:(\d+)\}/gi, (_, widthStr) => {
       const width = Math.max(1, Math.min(8, parseInt(widthStr, 10) || 3));
@@ -141,19 +168,24 @@ function formatDocNumberFromRule(rule, seq, date = new Date()) {
     .replace(/\{YYYY\}/gi, yyyy)
     .replace(/\{YY\}/gi, yy)
     .replace(/\{MM\}/gi, mm)
-    .replace(/\{DD\}/gi, dd);
+    .replace(/\{DD\}/gi, dd)
+    .replace(/\{PARENT_NO\}/gi, parentNo);
 }
 
-function applyIssuedNumberToChipMap(contentJson, resolvedMap, issuedDocNumber) {
+function applyIssuedNumberToChipMap(contentJson, resolvedMap, issuedDocNumber, parentDocNumber) {
   const nextMap = { ...(resolvedMap && typeof resolvedMap === 'object' ? resolvedMap : {}) };
   if (!contentJson || typeof contentJson !== 'object' || !issuedDocNumber) return nextMap;
+  const cleanParentNo = String(parentDocNumber || '').trim();
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'mergeField' && node.attrs) {
       const chipId = String(node.attrs.chipId || '');
       if (chipId && node.attrs.source === 'auto_number') {
         const mode = node.attrs.textTransform || 'normal';
-        nextMap[chipId] = mode === 'upper' ? issuedDocNumber.toUpperCase() : issuedDocNumber;
+        nextMap[chipId] = mode === 'uppercase' || mode === 'upper' ? issuedDocNumber.toUpperCase() : issuedDocNumber;
+      } else if (chipId && cleanParentNo && node.attrs.source === 'field' && node.attrs.fieldKey === 'parent_document_number') {
+        const mode = node.attrs.textTransform || 'normal';
+        nextMap[chipId] = mode === 'uppercase' || mode === 'upper' ? cleanParentNo.toUpperCase() : cleanParentNo;
       }
       return;
     }
@@ -393,6 +425,22 @@ function createContractsModule({
     await schemaPromise;
   }
 
+  async function peekNextSequenceSeq(scopeKey, periodKey, minStart = 1) {
+    const minSeq = Math.max(1, parseInt(minStart, 10) || 1);
+    if (dbPool) {
+      const result = await dbPool.query(
+        'SELECT last_seq FROM document_sequences WHERE scope_key = $1 AND period_key = $2 LIMIT 1',
+        [String(scopeKey), String(periodKey)]
+      );
+      const lastSeq = Number(result.rows[0]?.last_seq) || 0;
+      return Math.max(lastSeq + 1, minSeq);
+    }
+    const store = readOfflineStore();
+    const key = `${scopeKey}::${periodKey}`;
+    const cur = Number(store.sequences[key]) || 0;
+    return Math.max(cur + 1, minSeq);
+  }
+
   async function allocateSequenceSeq(scopeKey, periodKey, minStart = 1) {
     const startFrom = Math.max(0, (parseInt(minStart, 10) || 1) - 1);
     if (dbPool) {
@@ -491,6 +539,68 @@ function createContractsModule({
     } catch (err) {
       console.error('Error fetching .docx binary:', err);
       res.status(500).json({ error: 'Failed to read original .docx file' });
+    }
+  });
+
+  // GET /api/contracts/templates/:templateId/next-number
+  router.get('/templates/:templateId/next-number', async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      await ensureContractsSchema();
+      const { templateId } = req.params;
+      const requestedVersion = req.query.version ? String(req.query.version).trim() : null;
+      const dateParam = req.query.date ? String(req.query.date).slice(0, 10) : '';
+      const parentRecordId = req.query.parentRecordId ? String(req.query.parentRecordId).trim() : null;
+      const parentDocumentNumber = req.query.parentDocumentNumber ? String(req.query.parentDocumentNumber).trim() : '';
+
+      let tplRow = null;
+      if (dbPool) {
+        if (requestedVersion) {
+          const result = await dbPool.query(
+            `SELECT template_id, version, status, parent_template_id, numbering_rule, updated_at
+             FROM contract_templates
+             WHERE template_id = $1 AND version = $2 AND deleted_at IS NULL
+             LIMIT 1`,
+            [templateId, requestedVersion]
+          );
+          tplRow = result.rows[0] || null;
+        } else {
+          const result = await dbPool.query(
+            `SELECT template_id, version, status, parent_template_id, numbering_rule, updated_at
+             FROM contract_templates
+             WHERE template_id = $1 AND deleted_at IS NULL`,
+            [templateId]
+          );
+          tplRow = result.rows.length > 0 ? sortTemplateRows(result.rows)[0] : null;
+        }
+      } else {
+        const store = readOfflineStore();
+        const rows = store.templates.filter(t => t.template_id === templateId && !t.deleted_at);
+        tplRow = requestedVersion
+          ? (rows.find(t => t.version === requestedVersion) || null)
+          : (rows.length > 0 ? sortTemplateRows(rows)[0] : null);
+      }
+
+      if (!tplRow) return res.status(404).json({ error: 'Contract template not found' });
+
+      const tpl = {
+        templateId: tplRow.template_id || tplRow.templateId,
+        parentTemplateId: tplRow.parent_template_id ?? tplRow.parentTemplateId ?? null,
+        numberingRule: { ...DEFAULT_NUMBERING_RULE, ...parseJsonCol(tplRow.numbering_rule ?? tplRow.numberingRule, {}) }
+      };
+      const parsedDate = dateParam ? new Date(`${dateParam}T00:00:00`) : new Date();
+      const refDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+      const scopeKey = resolveSequenceScopeKey(tpl, tpl.numberingRule);
+      const periodKey = computePeriodKey(tpl.numberingRule.resetCycle || 'yearly', refDate, {
+        parentRecordId,
+        parentDocumentNumber
+      });
+      const nextSeq = await peekNextSequenceSeq(scopeKey, periodKey, tpl.numberingRule.nextSeq || 1);
+      const previewNumber = formatDocNumberFromRule(tpl.numberingRule, nextSeq, refDate, { parentDocumentNumber });
+      return res.json({ nextSeq, previewNumber, scopeKey, periodKey });
+    } catch (err) {
+      console.error('Error computing next contract number:', err);
+      res.status(500).json({ error: 'Failed to preview next contract number' });
     }
   });
 
@@ -798,6 +908,17 @@ function createContractsModule({
                )`,
             [templateId, newTemplateId]
           );
+          await client.query(
+            `UPDATE document_sequences
+             SET scope_key = $2 || SUBSTRING(scope_key FROM LENGTH($1) + 1)
+             WHERE scope_key LIKE $3
+               AND NOT EXISTS (
+                 SELECT 1 FROM document_sequences d2
+                 WHERE d2.scope_key = ($2 || SUBSTRING(document_sequences.scope_key FROM LENGTH($1) + 1))
+                   AND d2.period_key = document_sequences.period_key
+               )`,
+            [templateId, newTemplateId, `${templateId}:%`]
+          );
           for (const { oldChildId, newChildId } of renamedChildren) {
             await client.query(
               `UPDATE contract_templates SET template_id = $2, updated_at = CURRENT_TIMESTAMP
@@ -879,11 +1000,11 @@ function createContractsModule({
         else if (childRenameMap.has(r.template_id)) r.template_id = childRenameMap.get(r.template_id);
       });
       const migrateSeq = (oldScope, newScope) => {
-        const prefixKey = `${oldScope}::`;
+        const exactPrefix = `${oldScope}::`;
+        const seriesPrefix = `${oldScope}:`;
         for (const k of Object.keys(store.sequences || {})) {
-          if (!k.startsWith(prefixKey)) continue;
-          const periodKey = k.slice(prefixKey.length);
-          const nextKey = `${newScope}::${periodKey}`;
+          if (!k.startsWith(exactPrefix) && !k.startsWith(seriesPrefix)) continue;
+          const nextKey = `${newScope}${k.slice(oldScope.length)}`;
           if (store.sequences[nextKey] === undefined) {
             store.sequences[nextKey] = store.sequences[k];
             delete store.sequences[k];
@@ -914,7 +1035,15 @@ function createContractsModule({
 
       if (dbPool) {
         const result = version
-          ? await dbPool.query('SELECT * FROM contract_templates WHERE template_id = $1 AND version = $2 AND deleted_at IS NULL', [templateId, version])
+          ? statusFilter
+            ? await dbPool.query(
+                'SELECT * FROM contract_templates WHERE template_id = $1 AND version = $2 AND status = $3 AND deleted_at IS NULL LIMIT 1',
+                [templateId, version, statusFilter]
+              )
+            : await dbPool.query(
+                'SELECT * FROM contract_templates WHERE template_id = $1 AND version = $2 AND deleted_at IS NULL',
+                [templateId, version]
+              )
           : statusFilter
             ? await dbPool.query(
                 `SELECT * FROM contract_templates
@@ -937,7 +1066,7 @@ function createContractsModule({
       const store = readOfflineStore();
       const candidates = store.templates.filter(t => t.template_id === templateId && !t.deleted_at);
       const match = version
-        ? candidates.find(t => t.version === version)
+        ? candidates.find(t => t.version === version && (!statusFilter || String(t.status || '').toUpperCase() === statusFilter))
         : statusFilter
           ? candidates
               .filter(t => String(t.status || '').toUpperCase() === statusFilter)
@@ -2037,6 +2166,9 @@ function createContractsModule({
       if (!tplRow) {
         return res.status(404).json({ error: 'Source contract template version not found' });
       }
+      if (String(tplRow.status || '').toUpperCase() === 'DRAFT') {
+        return res.status(400).json({ error: 'Cannot issue a contract from a draft template.' });
+      }
 
       const tpl = mapTemplateRow(tplRow);
       const useManual = body.manualDocumentNumber !== undefined
@@ -2052,14 +2184,58 @@ function createContractsModule({
       const parsedDate = docDateStr ? new Date(`${docDateStr}T00:00:00`) : new Date();
       const refDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
+      const effectiveParentRecordId = body.parentRecordId !== undefined
+        ? (body.parentRecordId || null)
+        : (curRecord.parent_record_id || null);
+      let finalParentNo = body.parentDocumentNumber !== undefined
+        ? String(body.parentDocumentNumber).trim()
+        : (curRecord.parent_document_number || '');
+      let finalParentDate = body.parentDocumentDate !== undefined
+        ? String(body.parentDocumentDate).slice(0, 10)
+        : (curRecord.parent_document_date || '');
+
+      const rule = tpl.numberingRule || DEFAULT_NUMBERING_RULE;
+      const contentStr = JSON.stringify(tpl.contentJson || {});
+      const needsParentNumber =
+        /\{PARENT_NO\}/i.test(rule.pattern || '') ||
+        contentStr.includes('parent_document_number');
+
+      if (effectiveParentRecordId && effectiveParentRecordId !== '__external__') {
+        let parentRow = null;
+        if (dbPool) {
+          const pRes = await dbPool.query(
+            'SELECT status, document_number, document_date FROM contract_records WHERE id = $1 AND deleted_at IS NULL LIMIT 1',
+            [effectiveParentRecordId]
+          );
+          parentRow = pRes.rows[0] || null;
+        } else {
+          const store = readOfflineStore();
+          parentRow = store.records.find(r => r.id === effectiveParentRecordId && !r.deleted_at) || null;
+        }
+        if (parentRow && parentRow.status === 'DRAFT' && needsParentNumber) {
+          return res.status(400).json({ error: 'Issue parent contract first.' });
+        }
+        if (parentRow && parentRow.status === 'ISSUED') {
+          if (!finalParentNo && parentRow.document_number) {
+            finalParentNo = String(parentRow.document_number).trim();
+          }
+          if (!finalParentDate && parentRow.document_date) {
+            finalParentDate = String(parentRow.document_date).slice(0, 10);
+          }
+        }
+      }
+
       let finalDocNumber = '';
       if (useManual && candidateManualNo) {
         finalDocNumber = candidateManualNo;
       } else {
-        const rule = tpl.numberingRule || DEFAULT_NUMBERING_RULE;
-        const periodKey = computePeriodKey(rule.resetCycle || 'yearly', refDate);
-        const seq = await allocateSequenceSeq(tpl.templateId, periodKey, rule.nextSeq || 1);
-        finalDocNumber = formatDocNumberFromRule(rule, seq, refDate);
+        const scopeKey = resolveSequenceScopeKey(tpl, rule);
+        const periodKey = computePeriodKey(rule.resetCycle || 'yearly', refDate, {
+          parentRecordId: effectiveParentRecordId,
+          parentDocumentNumber: finalParentNo
+        });
+        const seq = await allocateSequenceSeq(scopeKey, periodKey, rule.nextSeq || 1);
+        finalDocNumber = formatDocNumberFromRule(rule, seq, refDate, { parentDocumentNumber: finalParentNo });
       }
 
       const finalFieldValues = body.fieldValues !== undefined
@@ -2074,17 +2250,12 @@ function createContractsModule({
       const finalCounterparty = body.counterpartyName !== undefined
         ? String(body.counterpartyName).trim()
         : (curRecord.counterparty_name || '');
-      const finalParentNo = body.parentDocumentNumber !== undefined
-        ? String(body.parentDocumentNumber).trim()
-        : (curRecord.parent_document_number || '');
-      const finalParentDate = body.parentDocumentDate !== undefined
-        ? String(body.parentDocumentDate).slice(0, 10)
-        : (curRecord.parent_document_date || '');
 
       const finalResolvedChips = applyIssuedNumberToChipMap(
         tpl.contentJson,
         body.resolvedChipValues,
-        finalDocNumber
+        finalDocNumber,
+        finalParentNo
       );
 
       const snapshot = {

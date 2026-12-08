@@ -35,7 +35,8 @@ import { useSettings } from '../../context/SettingsContext';
 import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard';
-import { formatDocumentNumber } from '../../utils/numberingUtils';
+import { AUTO_SAVE_SKIPPED, useAutoSave, type AutoSaveContext } from '../../hooks/useAutoSave';
+import { formatDocumentNumber, usesParentNumberToken } from '../../utils/numberingUtils';
 import {
   buildResolvedChipValuesMap,
   cascadeDependentSlotSelections,
@@ -49,7 +50,7 @@ import {
 } from '../../utils/contractUtils';
 import ConfirmModal from '../common/ConfirmModal';
 import MasterRecordDrawer from '../master-data/MasterRecordDrawer';
-import AutoSaveButton from './AutoSaveButton';
+import AutoSaveButton from '../common/AutoSaveButton';
 import ContractFillNavigator, { type FillNavItem } from './ContractFillNavigator';
 import CanvasFieldPopover, { type CanvasPopoverTarget } from './CanvasFieldPopover';
 import {
@@ -134,26 +135,16 @@ export default function ContractFiller({
 
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [downloadingDocx, setDownloadingDocx] = useState<boolean>(false);
-  const [isDirty, setIsDirty] = useState<boolean>(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   const recordIdRef = useRef<string | null>(recordId || null);
   const hasUserInteractedRef = useRef<boolean>(Boolean(recordId));
   const skipNextRecordLoadRef = useRef<string | null>(null);
-  const dirtyVersionRef = useRef<number>(0);
-  const savedVersionRef = useRef<number>(0);
-  const inFlightSaveRef = useRef<Promise<ContractRecord | null> | null>(null);
-  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const buildSavePayloadRef = useRef<() => Record<string, any>>(() => ({}));
-
-  const markDirty = useCallback(() => {
-    hasUserInteractedRef.current = true;
-    dirtyVersionRef.current += 1;
-    setIsDirty(true);
-    setSaveState(prev => (prev === 'error' ? 'idle' : prev));
-  }, []);
+  const persistRecordRef = useRef<(ctx: AutoSaveContext) => Promise<ContractRecord | typeof AUTO_SAVE_SKIPPED>>(
+    async () => AUTO_SAVE_SKIPPED
+  );
 
   // Record & Template state
   const [currentRecordId, setCurrentRecordId] = useState<string | null>(recordId || null);
@@ -191,6 +182,7 @@ export default function ContractFiller({
   } | null>(null);
   const [hardBreakLayouts, setHardBreakLayouts] = useState<Record<number, HardPageBreakLayout>>({});
   const [docTick, setDocTick] = useState<number>(0);
+  const [nextPreviewSeq, setNextPreviewSeq] = useState<number | undefined>(undefined);
 
   // Modals & Drawers
   const [issueConfirmOpen, setIssueConfirmOpen] = useState<boolean>(false);
@@ -206,9 +198,29 @@ export default function ContractFiller({
     initialValues?: Record<string, string>;
   } | null>(null);
 
-  const navGuard = useUnsavedNavigationGuard(
-    !loading && status === 'DRAFT' && (saveState === 'saving' || saveState === 'error')
-  );
+  const autoSave = useAutoSave<ContractRecord>({
+    enabled: !loading && status === 'DRAFT' && Boolean(template) && canCreate,
+    debounceMs: 800,
+    canAutoSave: () => Boolean(recordIdRef.current || hasUserInteractedRef.current),
+    onSave: (ctx) => persistRecordRef.current(ctx)
+  });
+  const {
+    saveState,
+    isDirty,
+    lastError: saveError,
+    isDirtyRef,
+    markDirty: rawMarkDirty,
+    resetSaved,
+    saveNow,
+    flushBeforeAction
+  } = autoSave;
+
+  const markDirty = useCallback(() => {
+    hasUserInteractedRef.current = true;
+    rawMarkDirty();
+  }, [rawMarkDirty]);
+
+  const navGuard = useUnsavedNavigationGuard(autoSave.shouldBlockNavigation);
 
   useEffect(() => {
     if (!toast) return;
@@ -357,9 +369,7 @@ export default function ContractFiller({
 
           recordIdRef.current = rec.id;
           hasUserInteractedRef.current = true;
-          dirtyVersionRef.current = 0;
-          savedVersionRef.current = 0;
-          setSaveState('saved');
+          resetSaved({ nextState: 'saved' });
           setCurrentRecordId(rec.id);
           setRecordTemplateId(rec.templateId || '');
           setRecordTemplateVersion(rec.templateVersion || rec.snapshot?.templateVersion || '');
@@ -385,7 +395,7 @@ export default function ContractFiller({
               ? (famList.find(m => !m.parentRecordId)?.templateId || null)
               : rec.templateId;
             setKitChildTemplates(getSortedChildTemplates(Array.isArray(allTpls) ? allTpls : [], rootTemplateId));
-            setIsDirty(false);
+            resetSaved({ nextState: 'saved' });
             if (editor) {
               const safeDoc = ensureDocSectionContent(rec.snapshot.contentJson, rec.snapshot.pageSetup);
               editor.commands.setContent(safeDoc);
@@ -444,7 +454,7 @@ export default function ContractFiller({
             setParentRecordId('');
           }
 
-          setIsDirty(false);
+          resetSaved({ nextState: 'saved' });
           if (editor) {
             const safeDoc = ensureDocSectionContent(tpl.contentJson, tpl.pageSetup);
             editor.commands.setContent(safeDoc);
@@ -465,6 +475,9 @@ export default function ContractFiller({
           ]);
           if (!tplRes.ok) throw new Error('No active published version found for this template.');
           const tpl: ContractTemplate = await tplRes.json();
+          if (tpl.status !== 'ACTIVE') {
+            throw new Error('Only published active templates can be used to create contracts.');
+          }
           const allTpls: ContractTemplate[] = tplsListRes && tplsListRes.ok ? await tplsListRes.json() : [];
 
           const listsData: MasterList[] = listsRes.ok ? await listsRes.json() : [];
@@ -474,9 +487,7 @@ export default function ContractFiller({
           const todayIso = new Date().toISOString().slice(0, 10);
           recordIdRef.current = null;
           hasUserInteractedRef.current = false;
-          dirtyVersionRef.current = 0;
-          savedVersionRef.current = 0;
-          setSaveState('idle');
+          resetSaved({ nextState: 'idle' });
           setCurrentRecordId(null);
           setRecordTemplateId(tpl.templateId || initialTemplateId || '');
           setRecordTemplateVersion(tpl.version || '');
@@ -589,7 +600,7 @@ export default function ContractFiller({
 
           setFieldValues(initFields);
           setSlotSelections(cascadedInitSlots);
-          setIsDirty(false);
+          resetSaved({ nextState: 'idle' });
 
           if (editor) {
             const safeDoc = ensureDocSectionContent(tpl.contentJson, tpl.pageSetup);
@@ -630,10 +641,56 @@ export default function ContractFiller({
     return Number.isNaN(d.getTime()) ? new Date() : d;
   }, [documentDate]);
 
-  const previewAutoNumber = useMemo(
-    () => formatDocumentNumber(template?.numberingRule, undefined, parsedDocDate),
-    [template?.numberingRule, parsedDocDate]
-  );
+  useEffect(() => {
+    if (status !== 'DRAFT' || !template?.templateId) {
+      setNextPreviewSeq(undefined);
+      return;
+    }
+    let active = true;
+    const effParentNo =
+      parentRecordId === '__external__'
+        ? (fieldValues.parent_document_number || '').trim()
+        : parentDocumentNumber.trim();
+    const params = new URLSearchParams();
+    if (template.version) params.set('version', template.version);
+    if (documentDate) params.set('date', documentDate);
+    if (parentRecordId && parentRecordId !== '__external__') {
+      params.set('parentRecordId', parentRecordId);
+    }
+    if (effParentNo) {
+      params.set('parentDocumentNumber', effParentNo);
+    }
+    fetch(`/api/contracts/templates/${encodeURIComponent(template.templateId)}/next-number?${params.toString()}`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!active) return;
+        setNextPreviewSeq(typeof data?.nextSeq === 'number' ? data.nextSeq : undefined);
+      })
+      .catch(() => {
+        if (active) setNextPreviewSeq(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    status,
+    template?.templateId,
+    template?.version,
+    documentDate,
+    parentRecordId,
+    parentDocumentNumber,
+    fieldValues.parent_document_number
+  ]);
+
+  const previewAutoNumber = useMemo(() => {
+    const effParentNo =
+      parentRecordId === '__external__'
+        ? (fieldValues.parent_document_number || '')
+        : parentDocumentNumber;
+    return formatDocumentNumber(template?.numberingRule, nextPreviewSeq, parsedDocDate, {
+      parentDocumentNumber: effParentNo
+    });
+  }, [template?.numberingRule, nextPreviewSeq, parsedDocDate, parentRecordId, parentDocumentNumber, fieldValues.parent_document_number]);
 
   const numericContext = useMemo(
     () =>
@@ -690,6 +747,7 @@ export default function ContractFiller({
       numericContext,
       parentDocumentNumber: effParentNo,
       parentDocumentDate: effParentDate,
+      previewSeq: nextPreviewSeq,
       allowSampleFallback: false
     });
   }, [
@@ -704,6 +762,7 @@ export default function ContractFiller({
     documentNumber,
     documentDate,
     parsedDocDate,
+    nextPreviewSeq,
     masterLists,
     recordsByListCode,
     slotSelections,
@@ -967,110 +1026,51 @@ export default function ContractFiller({
   };
   buildSavePayloadRef.current = buildSavePayload;
 
-  const persistDraftNow = useCallback(async (options?: { forceCreate?: boolean }): Promise<ContractRecord | null> => {
-    if (!template || status !== 'DRAFT' || !canCreate) return null;
-    if (!recordIdRef.current && !hasUserInteractedRef.current && !options?.forceCreate) {
-      return null;
+  persistRecordRef.current = async ({ force }) => {
+    if (!template || status !== 'DRAFT' || !canCreate) return AUTO_SAVE_SKIPPED;
+    if (!recordIdRef.current && !hasUserInteractedRef.current && !force) {
+      return AUTO_SAVE_SKIPPED;
     }
-    if (inFlightSaveRef.current) {
-      await inFlightSaveRef.current;
-      if (dirtyVersionRef.current === savedVersionRef.current && recordIdRef.current) {
-        return null;
-      }
-    }
-
-    const targetVer = dirtyVersionRef.current;
     const isNew = !recordIdRef.current;
-    if (isNew && !hasUserInteractedRef.current && !options?.forceCreate) {
-      return null;
-    }
     const url = isNew
       ? '/api/contracts/records'
       : `/api/contracts/records/${encodeURIComponent(recordIdRef.current!)}`;
+    const res = await fetch(url, {
+      method: isNew ? 'POST' : 'PUT',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(buildSavePayloadRef.current())
+    });
+    const saved: ContractRecord = await res.json().catch(() => ({} as any));
+    if (!res.ok) throw new Error((saved as any).error || 'Failed to save draft');
 
-    setSaveState('saving');
-    const promise = (async (): Promise<ContractRecord | null> => {
-      try {
-        const res = await fetch(url, {
-          method: isNew ? 'POST' : 'PUT',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(buildSavePayloadRef.current())
-        });
-        const saved: ContractRecord = await res.json().catch(() => ({} as any));
-        if (!res.ok) throw new Error((saved as any).error || 'Failed to save draft');
-
-        invalidateRecordsCache();
-        recordIdRef.current = saved.id;
-        setCurrentRecordId(saved.id);
-        savedVersionRef.current = Math.max(savedVersionRef.current, targetVer);
-        if (dirtyVersionRef.current === savedVersionRef.current) {
-          setIsDirty(false);
-          setSaveState('saved');
-        }
-        if (isNew) {
-          skipNextRecordLoadRef.current = saved.id;
-          onNavigateRecord(saved.id, true);
-        }
-        return saved;
-      } catch {
-        setSaveState('error');
-        return null;
-      }
-    })();
-
-    inFlightSaveRef.current = promise;
-    try {
-      return await promise;
-    } finally {
-      if (inFlightSaveRef.current === promise) {
-        inFlightSaveRef.current = null;
-      }
+    invalidateRecordsCache();
+    recordIdRef.current = saved.id;
+    setCurrentRecordId(saved.id);
+    if (isNew) {
+      skipNextRecordLoadRef.current = saved.id;
+      onNavigateRecord(saved.id, true);
     }
-  }, [template, status, canCreate, onNavigateRecord]);
+    return saved;
+  };
 
   const handleManualSave = useCallback(async () => {
     if (!recordIdRef.current && !hasUserInteractedRef.current) return;
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-    await persistDraftNow();
-  }, [persistDraftNow]);
-
-  // Debounced background auto-save for dirty DRAFT changes (800ms after last edit)
-  useEffect(() => {
-    if (loading || status !== 'DRAFT' || !template || !canCreate || !isDirty) return;
-    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-    autoSaveTimerRef.current = setTimeout(() => {
-      autoSaveTimerRef.current = null;
-      void persistDraftNow();
-    }, 800);
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-    };
-  }, [
-    loading,
-    status,
-    template,
-    canCreate,
-    isDirty,
-    title,
-    documentNumber,
-    manualDocumentNumber,
-    documentDate,
-    parentRecordId,
-    parentDocumentNumber,
-    parentDocumentDate,
-    slotSelections,
-    fieldValues,
-    persistDraftNow
-  ]);
+    await saveNow({ silent: false, force: true });
+  }, [saveNow]);
 
   const handleAttemptIssue = () => {
     if (!template) return;
+    if (parentRecordId && parentRecordId !== '__external__') {
+      const parentStatus =
+        familyMembers.find(m => m.id === parentRecordId)?.status ||
+        parentCandidateRecords.find(p => p.id === parentRecordId)?.status;
+      const needsParentNumber =
+        usesParentMetaFields || usesParentNumberToken(template.numberingRule?.pattern);
+      if (parentStatus === 'DRAFT' && needsParentNumber) {
+        setToast({ message: 'Issue parent contract first.', type: 'error' });
+        return;
+      }
+    }
     const requireParent = Boolean(template.parentTemplateId && parentCandidateRecords.length > 0);
     const hasParent = Boolean(parentRecordId);
     const validation = validateRequiredContractInputs(template, slotSelections, fieldValues, {
@@ -1098,21 +1098,12 @@ export default function ContractFiller({
     if (!template) return;
     try {
       setSaving(true);
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
-      if (!recordIdRef.current || isDirty) {
-        const saved = await persistDraftNow({ forceCreate: true });
-        if (!saved && !recordIdRef.current) {
-          throw new Error('Failed to save draft before issuing');
-        }
-      }
+      const savedOk = await flushBeforeAction({
+        silent: true,
+        force: !recordIdRef.current || isDirtyRef.current
+      });
       const targetId = recordIdRef.current;
-      if (!targetId) throw new Error('Failed to save draft before issuing');
+      if (!savedOk || !targetId) throw new Error('Failed to save draft before issuing');
 
       // Build frozen Master Data slot snapshots + resolved chip values map
       const masterSlotRecords: Record<string, ContractRecordSnapshotSlot> = {};
@@ -1150,8 +1141,7 @@ export default function ContractFiller({
       setStatus('ISSUED');
       setDocumentNumber(issued.documentNumber);
       setSnapshot(issued.snapshot || null);
-      setIsDirty(false);
-      setSaveState('saved');
+      resetSaved({ nextState: 'saved' });
       setIssueConfirmOpen(false);
       setToast({ message: `Issued ${issued.documentNumber}.`, type: 'success' });
       if (!recordId || recordId !== issued.id) {
@@ -1209,13 +1199,8 @@ export default function ContractFiller({
         throw new Error(data.error || 'Delete failed');
       }
       invalidateRecordsCache();
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
       setDeleteConfirmOpen(false);
-      setIsDirty(false);
-      setSaveState('saved');
+      resetSaved({ nextState: 'saved' });
       onClose();
     } catch (err) {
       setToast({ message: err instanceof Error ? err.message : 'Unable to delete contract', type: 'error' });
@@ -1308,20 +1293,11 @@ export default function ContractFiller({
   };
 
   const handleAttemptClose = async () => {
-    if (status === 'DRAFT' && (isDirty || saveState === 'saving') && canCreate) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
-      if (dirtyVersionRef.current > savedVersionRef.current || (!recordIdRef.current && isDirty)) {
-        const saved = await persistDraftNow();
-        if (!saved) {
-          setDiscardConfirmAction(() => () => onClose());
-          return;
-        }
+    if (status === 'DRAFT' && (isDirty || saveState === 'saving' || saveState === 'error') && canCreate) {
+      const ok = await flushBeforeAction({ silent: true });
+      if (!ok) {
+        setDiscardConfirmAction(() => () => onClose());
+        return;
       }
     }
     onClose();
@@ -1329,20 +1305,11 @@ export default function ContractFiller({
 
   const handleNavigateMember = async (memberId: string) => {
     if (memberId === currentRecordId) return;
-    if (status === 'DRAFT' && (isDirty || saveState === 'saving') && canCreate) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
-      if (dirtyVersionRef.current > savedVersionRef.current || (!recordIdRef.current && isDirty)) {
-        const saved = await persistDraftNow();
-        if (!saved) {
-          setDiscardConfirmAction(() => () => onNavigateRecord(memberId));
-          return;
-        }
+    if (status === 'DRAFT' && (isDirty || saveState === 'saving' || saveState === 'error') && canCreate) {
+      const ok = await flushBeforeAction({ silent: true });
+      if (!ok) {
+        setDiscardConfirmAction(() => () => onNavigateRecord(memberId));
+        return;
       }
     }
     onNavigateRecord(memberId);
@@ -1354,24 +1321,20 @@ export default function ContractFiller({
     const isCurrentRoot = (template ? !template.parentTemplateId : true) && !currentMember?.parentRecordId;
 
     if (status === 'DRAFT' && canCreate) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
       const needsFlush =
         (isCurrentRoot && !recordIdRef.current) ||
-        dirtyVersionRef.current > savedVersionRef.current ||
-        (!recordIdRef.current && isDirty);
+        isDirtyRef.current ||
+        saveState === 'error';
       if (needsFlush) {
-        const saved = await persistDraftNow({ forceCreate: isCurrentRoot && !recordIdRef.current });
-        if (!saved && isCurrentRoot && !recordIdRef.current) {
+        const ok = await flushBeforeAction({
+          silent: true,
+          force: isCurrentRoot && !recordIdRef.current
+        });
+        if (!ok && isCurrentRoot && !recordIdRef.current) {
           setToast({ message: 'Unable to save parent draft before adding document.', type: 'error' });
           return;
         }
-        if (!isCurrentRoot && dirtyVersionRef.current > savedVersionRef.current) {
+        if (!ok && !isCurrentRoot) {
           const fallbackParentId =
             familyMembers.find(m => !m.parentRecordId)?.id ||
             (parentRecordId && parentRecordId !== '__external__' ? parentRecordId : null);
@@ -1548,6 +1511,7 @@ export default function ContractFiller({
               <AutoSaveButton
                 saveState={saveState}
                 isDirty={isDirty}
+                errorMessage={saveError}
                 disabled={loading || saving || !template || (!currentRecordId && !isDirty)}
                 onSave={() => { void handleManualSave(); }}
               />

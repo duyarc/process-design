@@ -65,8 +65,13 @@ import ContractSettingsDrawer from './ContractSettingsDrawer';
 import PublishTemplateModal from './PublishTemplateModal';
 import NewVersionModal from './NewVersionModal';
 import ConfirmModal from '../common/ConfirmModal';
-import AutoSaveButton from './AutoSaveButton';
-import { DEFAULT_NUMBERING_RULE } from '../../utils/numberingUtils';
+import AutoSaveButton from '../common/AutoSaveButton';
+import {
+  createDefaultChildNumberingRule,
+  DEFAULT_NUMBERING_RULE,
+  formatDocumentNumber,
+  inferChildSeriesKey
+} from '../../utils/numberingUtils';
 import {
   buildContractTemplateTree,
   compareTemplateVersions,
@@ -93,6 +98,7 @@ import {
 } from '../../utils/contractDiffRemap';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard';
+import { AUTO_SAVE_SKIPPED, useAutoSave, type AutoSaveContext } from '../../hooks/useAutoSave';
 
 interface ContractBuilderProps {
   initialTemplateId?: string;
@@ -239,8 +245,6 @@ export default function ContractBuilder({
   const [saving, setSaving] = useState<boolean>(false);
   const [importingDocx, setImportingDocx] = useState<boolean>(false);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
-  const [isDirty, setIsDirty] = useState<boolean>(false);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [previewMode, setPreviewMode] = useState<boolean>(false);
   const [editingPrefix, setEditingPrefix] = useState<boolean>(false);
   const [prefixDraft, setPrefixDraft] = useState<string>('');
@@ -248,21 +252,33 @@ export default function ContractBuilder({
   const prefixInputRef = useRef<HTMLInputElement>(null);
   const skipPrefixBlurCommitRef = useRef<boolean>(false);
   const isPersistedRef = useRef<boolean>(Boolean(initialTemplateId));
-  const dirtyVersionRef = useRef<number>(0);
-  const savedVersionRef = useRef<number>(0);
-  const inFlightSaveRef = useRef<Promise<ContractTemplate | null> | null>(null);
-  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const buildTemplatePayloadRef = useRef<() => Record<string, unknown>>(() => ({}));
-  const markDirty = useCallback(() => {
-    dirtyVersionRef.current += 1;
-    setIsDirty(true);
-  }, []);
-  const cancelAutoSave = useCallback(() => {
-    if (autoSaveTimerRef.current) {
-      clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
+  const persistTemplateRef = useRef<(ctx: AutoSaveContext) => Promise<ContractTemplate | typeof AUTO_SAVE_SKIPPED>>(
+    async () => AUTO_SAVE_SKIPPED
+  );
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const autoSave = useAutoSave<ContractTemplate>({
+    enabled: !loading && !importingDocx && status === 'DRAFT' && hasContent,
+    debounceMs: 1200,
+    canAutoSave: () => Boolean(templateId.trim() && name.trim()),
+    onSave: (ctx) => persistTemplateRef.current(ctx),
+    onError: (err, ctx) => {
+      if (!ctx.silent) {
+        setToast({ message: err instanceof Error ? err.message : 'Save failed', type: 'error' });
+      }
     }
-  }, []);
+  });
+  const {
+    saveState,
+    isDirty,
+    lastError: saveError,
+    isDirtyRef,
+    markDirty,
+    cancelPending: cancelAutoSave,
+    resetSaved,
+    saveNow,
+    flushBeforeAction
+  } = autoSave;
   const [highlightedChipKey, setHighlightedChipKey] = useState<string | null>(null);
 
   // Drawers & Popovers
@@ -288,7 +304,6 @@ export default function ContractBuilder({
   } | null>(null);
   const [hardBreakLayouts, setHardBreakLayouts] = useState<Record<number, HardPageBreakLayout>>({});
   const lastAppliedPaginationRef = useRef<string>('');
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // Selection Bubble & Smart Picker
   const [selectionBubble, setSelectionBubble] = useState<{
@@ -331,7 +346,7 @@ export default function ContractBuilder({
   const [radarIdx, setRadarIdx] = useState<number>(0);
 
   const isReadOnly = status !== 'DRAFT' || previewMode;
-  const navGuard = useUnsavedNavigationGuard(!loading && status === 'DRAFT' && (saveState === 'saving' || saveState === 'error'));
+  const navGuard = useUnsavedNavigationGuard(autoSave.shouldBlockNavigation);
 
   useEffect(() => {
     if (!toast) return;
@@ -478,13 +493,10 @@ export default function ContractBuilder({
     setSelectionBubble(null);
     setChipPopoverState(prev => ({ ...prev, isOpen: false }));
     isPersistedRef.current = true;
-    dirtyVersionRef.current = 0;
-    savedVersionRef.current = 0;
     setIsPersisted(true);
-    setIsDirty(false);
-    setSaveState('idle');
+    resetSaved({ nextState: 'idle' });
     setDocTick(t => t + 1);
-  }, [editor, cancelAutoSave]);
+  }, [editor, cancelAutoSave, resetSaved]);
 
   const fetchFamily = useCallback(async (tid: string): Promise<ContractFamilyMember[]> => {
     const cleanId = tid.trim();
@@ -646,11 +658,8 @@ export default function ContractBuilder({
           setPickerState(prev => ({ ...prev, isOpen: false }));
           setEditingPrefix(false);
           isPersistedRef.current = false;
-          dirtyVersionRef.current = 0;
-          savedVersionRef.current = 0;
           setIsPersisted(false);
-          setIsDirty(false);
-          setSaveState('idle');
+          resetSaved({ nextState: 'idle' });
           setVersionsList([]);
           editorRef.current?.commands.clearContent();
           setDocTick(t => t + 1);
@@ -659,6 +668,7 @@ export default function ContractBuilder({
             const nextId = generateNextChildTemplateId(initialParentTemplateId, idsList);
             setTemplateId(nextId);
             setParentTemplateId(initialParentTemplateId);
+            setNumberingRule(createDefaultChildNumberingRule());
             const [parentTpl, fam] = await Promise.all([
               fetchParentMeta(initialParentTemplateId),
               fetchFamily(initialParentTemplateId)
@@ -877,6 +887,9 @@ export default function ContractBuilder({
       setSourceDocxName(file.name);
       if (name === 'Untitled Template' || !name.trim()) {
         setName(file.name.replace(/\.docx$/i, ''));
+        if (parentTemplateId && numberingRule.resetCycle === 'per_parent') {
+          setNumberingRule(prev => ({ ...prev, seriesKey: inferChildSeriesKey(file.name) }));
+        }
       }
 
       const storedKey = await uploadDocxBinary(file, arrayBuffer, templateId || 'draft');
@@ -1116,125 +1129,52 @@ export default function ContractBuilder({
     createdBy: currentUser?.full_name || currentUser?.username || null
   });
 
-  const persistDraftNow = useCallback(async (opts?: { silent?: boolean; force?: boolean }): Promise<ContractTemplate | null> => {
-    if (status !== 'DRAFT' || !hasContent) return null;
+  persistTemplateRef.current = async ({ silent }) => {
+    if (status !== 'DRAFT' || !hasContent) return AUTO_SAVE_SKIPPED;
     const payload = buildTemplatePayloadRef.current();
     if (!String(payload.templateId || '').trim() || !String(payload.name || '').trim()) {
-      if (!opts?.silent) {
+      if (!silent) {
         setToast({ message: 'Template ID and Name are required.', type: 'error' });
       }
-      return null;
+      return AUTO_SAVE_SKIPPED;
     }
 
-    if (inFlightSaveRef.current) {
-      await inFlightSaveRef.current;
-      if (!opts?.force && isPersistedRef.current && dirtyVersionRef.current === savedVersionRef.current) {
-        return null;
-      }
-    }
-
-    const targetVer = dirtyVersionRef.current;
     const wasPersisted = isPersistedRef.current;
-    setSaveState('saving');
-    if (!opts?.silent) setSaving(true);
-
-    const promise = (async (): Promise<ContractTemplate | null> => {
-      try {
-        const res = await fetch('/api/contracts/templates', {
-          method: 'POST',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify(payload)
-        });
-        const saved: ContractTemplate = await res.json().catch(() => ({} as any));
-        if (!res.ok) throw new Error((saved as any).error || 'Failed to save template');
-
-        invalidateTemplatesCache();
-        appliedKeyRef.current = `${saved.templateId}::${saved.version || 'v0.1'}`;
-        isPersistedRef.current = true;
-        setIsPersisted(true);
-        setAllExistingIds(prev => (prev.includes(saved.templateId) ? prev : [...prev, saved.templateId]));
-        savedVersionRef.current = Math.max(savedVersionRef.current, targetVer);
-        if (dirtyVersionRef.current === savedVersionRef.current) {
-          setIsDirty(false);
-          setSaveState('saved');
-        }
-        if (!wasPersisted) {
-          onLocationSync?.(saved.templateId, saved.version);
-          void Promise.all([fetchVersionsList(saved.templateId), fetchFamily(saved.templateId)]);
-        }
-        return saved;
-      } catch (err) {
-        setSaveState('error');
-        if (!opts?.silent) {
-          setToast({ message: err instanceof Error ? err.message : 'Save failed', type: 'error' });
-        }
-        return null;
-      } finally {
-        if (!opts?.silent) setSaving(false);
-      }
-    })();
-
-    inFlightSaveRef.current = promise;
+    if (!silent) setSaving(true);
     try {
-      return await promise;
-    } finally {
-      if (inFlightSaveRef.current === promise) {
-        inFlightSaveRef.current = null;
+      const res = await fetch('/api/contracts/templates', {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+      });
+      const saved: ContractTemplate = await res.json().catch(() => ({} as any));
+      if (!res.ok) throw new Error((saved as any).error || 'Failed to save template');
+
+      invalidateTemplatesCache();
+      appliedKeyRef.current = `${saved.templateId}::${saved.version || 'v0.1'}`;
+      isPersistedRef.current = true;
+      setIsPersisted(true);
+      setAllExistingIds(prev => (prev.includes(saved.templateId) ? prev : [...prev, saved.templateId]));
+      if (!wasPersisted) {
+        onLocationSync?.(saved.templateId, saved.version);
+        void Promise.all([fetchVersionsList(saved.templateId), fetchFamily(saved.templateId)]);
       }
+      return saved;
+    } finally {
+      if (!silent) setSaving(false);
     }
-  }, [status, hasContent, onLocationSync, fetchVersionsList, fetchFamily]);
+  };
 
   const handleManualSave = useCallback(async () => {
-    cancelAutoSave();
-    await persistDraftNow({ silent: false, force: true });
-  }, [cancelAutoSave, persistDraftNow]);
-
-  // Debounced background auto-save for dirty DRAFT templates (1200ms after last edit)
-  useEffect(() => {
-    if (loading || importingDocx || status !== 'DRAFT' || !hasContent || !isDirty || !templateId.trim() || !name.trim()) return;
-    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-    autoSaveTimerRef.current = setTimeout(() => {
-      autoSaveTimerRef.current = null;
-      void persistDraftNow({ silent: true });
-    }, 1200);
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-    };
-  }, [
-    loading,
-    importingDocx,
-    status,
-    hasContent,
-    isDirty,
-    templateId,
-    name,
-    description,
-    parentTemplateId,
-    sortOrder,
-    sourceDocxKey,
-    sourceDocxName,
-    docTick,
-    pageSetup,
-    numberingRule,
-    masterSlots,
-    fields,
-    autoFields,
-    persistDraftNow
-  ]);
+    await saveNow({ silent: false, force: true });
+  }, [saveNow]);
 
   const handlePublish = async (opts: { bumpType: 'minor' | 'major'; effectiveDate: string; changeNote: string }) => {
-    cancelAutoSave();
-    const needsFlush = !isPersistedRef.current || dirtyVersionRef.current !== savedVersionRef.current || saveState === 'error' || Boolean(inFlightSaveRef.current);
-    if (needsFlush) {
-      await persistDraftNow({
-        silent: false,
-        force: !isPersistedRef.current || dirtyVersionRef.current !== savedVersionRef.current || saveState === 'error'
-      });
-    }
-    if (!isPersistedRef.current || dirtyVersionRef.current !== savedVersionRef.current) return;
+    const ok = await flushBeforeAction({
+      silent: false,
+      force: !isPersistedRef.current || isDirtyRef.current || saveState === 'error'
+    });
+    if (!ok || !isPersistedRef.current) return;
     const targetTemplateId = templateId.trim();
     try {
       setSaving(true);
@@ -1287,11 +1227,7 @@ export default function ContractBuilder({
 
   const flushDirtyDraftBeforeLeave = async (): Promise<boolean> => {
     if (status !== 'DRAFT' || !hasContent) return true;
-    const needsSave = isDirty || saveState === 'error' || Boolean(inFlightSaveRef.current);
-    if (!needsSave) return true;
-    cancelAutoSave();
-    await persistDraftNow({ silent: true, force: isDirty || saveState === 'error' });
-    return dirtyVersionRef.current === savedVersionRef.current;
+    return flushBeforeAction({ silent: true });
   };
 
   const handleSelectVersion = async (targetVersion: string) => {
@@ -1379,6 +1315,13 @@ export default function ContractBuilder({
           : generateNextTemplateId(allExistingIds)
       );
       if (nextParentId) {
+        if (
+          numberingRule.pattern === DEFAULT_NUMBERING_RULE.pattern &&
+          numberingRule.resetCycle === 'yearly' &&
+          !numberingRule.seriesKey
+        ) {
+          setNumberingRule(createDefaultChildNumberingRule(name === 'Untitled Template' ? undefined : name));
+        }
         const [parentTpl, fam] = await Promise.all([
           fetchParentMeta(nextParentId),
           fetchFamily(nextParentId)
@@ -1388,6 +1331,9 @@ export default function ContractBuilder({
           setMasterSlots(parentTpl.masterSlots);
         }
       } else {
+        if (numberingRule.resetCycle === 'per_parent') {
+          setNumberingRule(DEFAULT_NUMBERING_RULE);
+        }
         setParentContractMeta(null);
         setSortOrder(0);
         setFamilyMembers([]);
@@ -1452,9 +1398,8 @@ export default function ContractBuilder({
       setTemplateId(generateNextTemplateId(allExistingIds, clean));
       return;
     }
-    cancelAutoSave();
-    if (dirtyVersionRef.current > savedVersionRef.current && hasContent) {
-      await persistDraftNow({ silent: true, force: true });
+    if (isDirtyRef.current && hasContent) {
+      await flushBeforeAction({ silent: true, force: true });
     }
     try {
       setRenamingCode(true);
@@ -1605,9 +1550,7 @@ export default function ContractBuilder({
         invalidateTemplatesCache();
         appliedKeyRef.current = `${savedDraft.templateId}::${savedDraft.version || 'v0.1'}`;
         isPersistedRef.current = true;
-        savedVersionRef.current = dirtyVersionRef.current;
-        setIsDirty(false);
-        setSaveState('saved');
+        resetSaved({ nextState: 'saved' });
         onSave?.(savedDraft);
       } else {
         markDirty();
@@ -1719,9 +1662,7 @@ export default function ContractBuilder({
           invalidateTemplatesCache();
           appliedKeyRef.current = `${saved.templateId}::${saved.version || 'v0.1'}`;
           isPersistedRef.current = true;
-          savedVersionRef.current = dirtyVersionRef.current;
-          setIsDirty(false);
-          setSaveState('saved');
+          resetSaved({ nextState: 'saved' });
           onSave?.(saved);
           await fetchVersionsList(saved.templateId);
         } else {
@@ -1984,6 +1925,7 @@ export default function ContractBuilder({
               <AutoSaveButton
                 saveState={saveState}
                 isDirty={isDirty}
+                errorMessage={saveError}
                 disabled={loading || saving || importingDocx}
                 onSave={() => { void handleManualSave(); }}
               />
@@ -3115,6 +3057,8 @@ export default function ContractBuilder({
         autoFields={autoFields}
         numericVars={previewComputedContext.numericVars}
         numberingRule={numberingRule}
+        isChildTemplate={Boolean(parentTemplateId)}
+        parentPreviewNumber={parentContractMeta ? formatDocumentNumber(parentContractMeta.numberingRule) : undefined}
         onClose={() =>
           setChipPopoverState({
             isOpen: false,

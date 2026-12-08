@@ -11,7 +11,7 @@ import type {
   NumberingRule,
   TextTransformMode
 } from '../types';
-import { formatDocumentNumber } from './numberingUtils';
+import { formatDocumentNumber, usesParentNumberToken } from './numberingUtils';
 import { formatIsoNumber } from './formUtils';
 import { formatDateBySetting } from './dateFormatUtils';
 
@@ -829,6 +829,50 @@ export function buildContractTemplateTree<
   return result;
 }
 
+export type ContractTemplateSortKey = 'id' | 'title';
+export type ContractTemplateSortDir = 'asc' | 'desc';
+export interface ContractTemplateSortState {
+  key: ContractTemplateSortKey;
+  dir: ContractTemplateSortDir;
+}
+
+const compareNaturalVi = (a: string, b: string) =>
+  a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
+
+/**
+ * Sorts 2-level contract template kit branches either by latest group activity
+ * (bubbling parents to the top when a child is updated) or by clicking ID / Title headers,
+ * preserving each branch's internal child sort order.
+ */
+export function sortContractTemplateBranches<
+  T extends { templateId: string; title: string; latestUpdatedMs: number }
+>(
+  branches: Array<{ parent: T; children: T[] }>,
+  sort: ContractTemplateSortState | null
+): Array<{ parent: T; children: T[] }> {
+  const getBranchLatestMs = (b: { parent: T; children: T[] }) =>
+    b.children.reduce((max, c) => (c.latestUpdatedMs > max ? c.latestUpdatedMs : max), b.parent.latestUpdatedMs);
+
+  return branches.slice().sort((a, b) => {
+    if (!sort) {
+      const latestDiff = getBranchLatestMs(b) - getBranchLatestMs(a);
+      if (latestDiff !== 0) return latestDiff;
+      const parentDiff = b.parent.latestUpdatedMs - a.parent.latestUpdatedMs;
+      if (parentDiff !== 0) return parentDiff;
+      return compareNaturalVi(a.parent.templateId, b.parent.templateId);
+    }
+
+    const dirSign = sort.dir === 'asc' ? 1 : -1;
+    if (sort.key === 'id') {
+      return compareNaturalVi(a.parent.templateId, b.parent.templateId) * dirSign;
+    }
+
+    const titleDiff = compareNaturalVi(a.parent.title || '', b.parent.title || '');
+    if (titleDiff !== 0) return titleDiff * dirSign;
+    return compareNaturalVi(a.parent.templateId, b.parent.templateId);
+  });
+}
+
 /**
  * Generates the next sequential Contract Template ID for the given 2-3 letter prefix (e.g. HD-01, NDA-02).
  */
@@ -1216,6 +1260,7 @@ export interface ResolveContractChipContext {
   parentDocumentNumber?: string;
   parentDocumentDate?: string;
   parentNumberingRule?: NumberingRule;
+  previewSeq?: number;
   allowSampleFallback?: boolean;
 }
 
@@ -1239,7 +1284,26 @@ export function resolveContractChipValue(
   if (attrs.source === 'auto_number') {
     const explicit = (ctx.documentNumber || '').trim();
     if (explicit) return { text: applyTextTransform(explicit, attrs.textTransform) };
-    return { text: formatDocumentNumber(ctx.numberingRule, undefined, refNow) };
+    const explicitParentNo = (
+      ctx.parentDocumentNumber ||
+      ctx.numericContext.manualValues['parent_document_number'] ||
+      ''
+    ).trim();
+    const effectiveParentNo =
+      explicitParentNo ||
+      (ctx.allowSampleFallback
+        ? (ctx.parentNumberingRule
+            ? formatDocumentNumber(ctx.parentNumberingRule, undefined, refNow)
+            : '001/2026/HD')
+        : '');
+    const formatted = formatDocumentNumber(ctx.numberingRule, ctx.previewSeq, refNow, {
+      parentDocumentNumber: effectiveParentNo
+    });
+    const text = applyTextTransform(formatted, attrs.textTransform);
+    if (usesParentNumberToken(ctx.numberingRule?.pattern) && !effectiveParentNo) {
+      return { text, isMissing: true };
+    }
+    return { text };
   }
 
   if (attrs.source === 'auto_date') {

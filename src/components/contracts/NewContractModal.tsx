@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import ReactDOM from 'react-dom';
-import { ArrowUpRight, ChevronRight, Search, X } from 'lucide-react';
+import { ChevronRight, Search, X } from 'lucide-react';
 import type { ContractTemplate } from '../../types';
 import { buildContractTemplateTree, normalizeSearchText } from '../../utils/contractUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
@@ -14,34 +14,18 @@ interface NewContractModalProps {
   parentRecordLabel?: string | null;
   onClose: () => void;
   onSelectTemplate: (templateId: string) => void;
-  onOpenDraftTemplate?: (templateId: string, version?: string) => void;
   onGoToTemplates?: () => void;
 }
 
 interface FlatItem {
   tpl: ContractTemplate;
   isChild: boolean;
-  isDraftOnly: boolean;
   parentName?: string;
   parentSlotSummary?: string;
 }
 
 function getSlotLabelsText(tpl: ContractTemplate): string {
   return (tpl.masterSlots || []).map(s => s.label).filter(Boolean).join(', ');
-}
-
-function splitTemplatesForModal(data: ContractTemplate[]) {
-  const actives = data.filter(t => t.status === 'ACTIVE');
-  const activeIds = new Set(actives.map(t => t.templateId));
-  const seenDraftIds = new Set<string>();
-  const draftsOnly: ContractTemplate[] = [];
-  for (const t of data) {
-    if (t.status === 'DRAFT' && !activeIds.has(t.templateId) && !seenDraftIds.has(t.templateId)) {
-      seenDraftIds.add(t.templateId);
-      draftsOnly.push(t);
-    }
-  }
-  return { actives, draftsOnly };
 }
 
 /**
@@ -54,12 +38,10 @@ export default function NewContractModal({
   parentRecordLabel = null,
   onClose,
   onSelectTemplate,
-  onOpenDraftTemplate,
   onGoToTemplates
 }: NewContractModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [activeTemplates, setActiveTemplates] = useState<ContractTemplate[]>([]);
-  const [draftOnlyTemplates, setDraftOnlyTemplates] = useState<ContractTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -75,9 +57,7 @@ export default function NewContractModal({
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) {
-          const { actives, draftsOnly } = splitTemplatesForModal(parsed);
-          setActiveTemplates(actives);
-          setDraftOnlyTemplates(draftsOnly);
+          setActiveTemplates(parsed.filter((t: ContractTemplate) => t.status === 'ACTIVE'));
           hasCachedList = true;
         }
       }
@@ -89,18 +69,11 @@ export default function NewContractModal({
     const loadActiveTemplates = async () => {
       try {
         if (!hasCachedList) setLoading(true);
-        const res = await fetch('/api/contracts/templates?fields=list', { headers: getAuthHeaders() });
+        const res = await fetch('/api/contracts/templates?fields=list&status=ACTIVE', { headers: getAuthHeaders() });
         if (!res.ok) return;
         const data: ContractTemplate[] = await res.json();
         if (!active || !Array.isArray(data)) return;
-        const { actives, draftsOnly } = splitTemplatesForModal(data);
-        setActiveTemplates(actives);
-        setDraftOnlyTemplates(draftsOnly);
-        try {
-          sessionStorage.setItem(SWR_TEMPLATES_LIST_KEY, JSON.stringify(data));
-        } catch {
-          // ignore storage quota
-        }
+        setActiveTemplates(data.filter(t => t.status === 'ACTIVE'));
       } catch {
         // silent fallback to empty list
       } finally {
@@ -121,8 +94,8 @@ export default function NewContractModal({
         .filter(t => t.parentTemplateId === parentTemplateIdFilter)
         .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.templateId.localeCompare(b.templateId));
     }
-    return canDesignTemplates ? [...activeTemplates, ...draftOnlyTemplates] : activeTemplates;
-  }, [activeTemplates, draftOnlyTemplates, canDesignTemplates, parentTemplateIdFilter]);
+    return activeTemplates;
+  }, [activeTemplates, parentTemplateIdFilter]);
 
   const tree = useMemo(() => buildContractTemplateTree(sourceTemplates), [sourceTemplates]);
 
@@ -136,19 +109,18 @@ export default function NewContractModal({
           normalizeSearchText(tpl.templateId).includes(q) ||
           normalizeSearchText(getSlotLabelsText(tpl)).includes(q)
         )
-        .map(tpl => ({ tpl, isChild: false, isDraftOnly: false }));
+        .map(tpl => ({ tpl, isChild: false }));
     }
 
     if (!q) {
       const list: FlatItem[] = [];
       for (const branch of tree) {
         const pSlots = getSlotLabelsText(branch.parent);
-        list.push({ tpl: branch.parent, isChild: false, isDraftOnly: branch.parent.status !== 'ACTIVE' });
+        list.push({ tpl: branch.parent, isChild: false });
         for (const child of branch.children) {
           list.push({
             tpl: child,
             isChild: true,
-            isDraftOnly: child.status !== 'ACTIVE',
             parentName: branch.parent.name,
             parentSlotSummary: pSlots
           });
@@ -165,7 +137,7 @@ export default function NewContractModal({
         normalizeSearchText(branch.parent.templateId).includes(q) ||
         normalizeSearchText(pSlots).includes(q);
       if (pMatch) {
-        matches.push({ tpl: branch.parent, isChild: false, isDraftOnly: branch.parent.status !== 'ACTIVE' });
+        matches.push({ tpl: branch.parent, isChild: false });
       }
       for (const child of branch.children) {
         const cMatch =
@@ -177,7 +149,6 @@ export default function NewContractModal({
           matches.push({
             tpl: child,
             isChild: true,
-            isDraftOnly: child.status !== 'ACTIVE',
             parentName: branch.parent.name,
             parentSlotSummary: pSlots
           });
@@ -207,17 +178,12 @@ export default function NewContractModal({
         setActiveIdx(idx => (idx - 1 + flatRows.length) % flatRows.length);
       } else if (e.key === 'Enter' && flatRows[activeIdx]) {
         e.preventDefault();
-        const item = flatRows[activeIdx];
-        if (item.isDraftOnly) {
-          onOpenDraftTemplate?.(item.tpl.templateId, item.tpl.version);
-        } else {
-          onSelectTemplate(item.tpl.templateId);
-        }
+        onSelectTemplate(flatRows[activeIdx].tpl.templateId);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, flatRows, activeIdx, onClose, onSelectTemplate, onOpenDraftTemplate]);
+  }, [isOpen, flatRows, activeIdx, onClose, onSelectTemplate]);
 
   if (!isOpen) return null;
 
@@ -394,7 +360,7 @@ export default function NewContractModal({
             </div>
           ) : (
             flatRows.map((item, idx) => {
-              const { tpl, isChild, isDraftOnly, parentName, parentSlotSummary } = item;
+              const { tpl, isChild, parentName, parentSlotSummary } = item;
               const isActive = idx === activeIdx;
               const isIndentedChild = !isFiltered && isChild;
               const nextIsSiblingChild = !isFiltered && idx + 1 < flatRows.length && flatRows[idx + 1].isChild;
@@ -415,7 +381,7 @@ export default function NewContractModal({
                   className="new-contract-row"
                   aria-selected={isActive}
                   onMouseEnter={() => setActiveIdx(idx)}
-                  onClick={() => (isDraftOnly ? onOpenDraftTemplate?.(tpl.templateId, tpl.version) : onSelectTemplate(tpl.templateId))}
+                  onClick={() => onSelectTemplate(tpl.templateId)}
                   style={{
                     width: '100%',
                     minHeight: '58px',
@@ -473,12 +439,10 @@ export default function NewContractModal({
                       style={{
                         fontSize: isIndentedChild ? '0.84rem' : '0.88rem',
                         lineHeight: '20px',
-                        fontWeight: isDraftOnly || isIndentedChild ? 400 : 600,
-                        color: isDraftOnly
-                          ? 'var(--text-muted)'
-                          : isIndentedChild
-                            ? (isActive ? 'var(--text-primary)' : 'var(--text-secondary)')
-                            : 'var(--text-primary)',
+                        fontWeight: isIndentedChild ? 400 : 600,
+                        color: isIndentedChild
+                          ? (isActive ? 'var(--text-primary)' : 'var(--text-secondary)')
+                          : 'var(--text-primary)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap'
@@ -503,72 +467,36 @@ export default function NewContractModal({
                     )}
                   </div>
 
-                  {isDraftOnly ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      flexShrink: 0,
+                      padding: isIndentedChild ? '10px 0' : 0
+                    }}
+                  >
                     <span
                       style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.32rem',
-                        fontSize: '0.73rem',
+                        fontSize: '0.74rem',
                         color: 'var(--text-muted)',
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                        padding: isIndentedChild ? '10px 0' : 0
+                        fontVariantNumeric: 'tabular-nums',
+                        whiteSpace: 'nowrap'
                       }}
                     >
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: '6px',
-                          height: '6px',
-                          borderRadius: '50%',
-                          border: '1.5px solid var(--warning)',
-                          background: 'transparent',
-                          display: 'inline-block',
-                          flexShrink: 0
-                        }}
-                      />
-                      <span>Draft · Publish</span>
-                      <ArrowUpRight
-                        size={13}
-                        style={{
-                          color: isActive ? 'var(--primary)' : 'var(--text-muted)',
-                          flexShrink: 0
-                        }}
-                      />
+                      {tpl.version}
                     </span>
-                  ) : (
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.4rem',
-                        flexShrink: 0,
-                        padding: isIndentedChild ? '10px 0' : 0
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: '0.74rem',
-                          color: 'var(--text-muted)',
-                          fontVariantNumeric: 'tabular-nums',
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        {tpl.version}
-                      </span>
 
-                      <ChevronRight
-                        size={15}
-                        style={{
-                          color: 'var(--primary)',
-                          flexShrink: 0,
-                          opacity: isActive ? 1 : 0,
-                          transition: 'opacity 0.1s ease'
-                        }}
-                      />
-                    </span>
-                  )}
+                    <ChevronRight
+                      size={15}
+                      style={{
+                        color: 'var(--primary)',
+                        flexShrink: 0,
+                        opacity: isActive ? 1 : 0,
+                        transition: 'opacity 0.1s ease'
+                      }}
+                    />
+                  </span>
                 </button>
               );
             })

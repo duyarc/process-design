@@ -7,10 +7,18 @@ import {
   Copy,
   Trash2,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import type { ContractTemplate, TrashEntityType } from '../../types';
-import { compareTemplateVersions, buildContractTemplateTree } from '../../utils/contractUtils';
+import {
+  compareTemplateVersions,
+  buildContractTemplateTree,
+  sortContractTemplateBranches,
+  type ContractTemplateSortKey,
+  type ContractTemplateSortState
+} from '../../utils/contractUtils';
 import { useAuth } from '../../context/AuthContext';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import ConfirmModal from '../common/ConfirmModal';
@@ -34,6 +42,8 @@ interface GroupedTemplateNode {
   templateId: string;
   parentTemplateId: string | null;
   sortOrder: number;
+  title: string;
+  latestUpdatedMs: number;
   versions: ContractTemplate[];
   activeRow: ContractTemplate;
 }
@@ -91,6 +101,15 @@ export default function ContractsTabView({
   const [actionMenu, setActionMenu] = useState<MenuState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ tpl: ContractTemplate; hasChildren: boolean } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [sortState, setSortState] = useState<ContractTemplateSortState | null>(null);
+
+  const handleToggleSort = (key: ContractTemplateSortKey) => {
+    setSortState(prev => {
+      if (!prev || prev.key !== key) return { key, dir: 'asc' };
+      if (prev.dir === 'asc') return { key, dir: 'desc' };
+      return null;
+    });
+  };
 
   const onToastRef = useRef(onToast);
   useEffect(() => {
@@ -197,10 +216,16 @@ export default function ContractsTabView({
       });
       const chosenVersion = selectedVersions[templateId];
       const activeRow = (chosenVersion && sorted.find(r => r.version === chosenVersion)) || sorted[0];
+      const latestUpdatedMs = rows.reduce((max, r) => {
+        const ts = new Date(r.updatedAt || r.createdAt || 0).getTime();
+        return Number.isFinite(ts) && ts > max ? ts : max;
+      }, 0);
       groups.push({
         templateId,
         parentTemplateId: activeRow.parentTemplateId || null,
         sortOrder: activeRow.sortOrder ?? 0,
+        title: activeRow.name || '',
+        latestUpdatedMs,
         versions: sorted,
         activeRow
       });
@@ -208,7 +233,10 @@ export default function ContractsTabView({
     return groups;
   }, [templates, selectedVersions]);
 
-  const fullTree = useMemo(() => buildContractTemplateTree(groupedTemplates), [groupedTemplates]);
+  const fullTree = useMemo(
+    () => sortContractTemplateBranches(buildContractTemplateTree(groupedTemplates), sortState),
+    [groupedTemplates, sortState]
+  );
 
   const visibleBranches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -442,7 +470,10 @@ export default function ContractsTabView({
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
             <thead>
               <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
-                <th style={{ padding: `0.6rem 0.5rem 0.6rem ${hasAnyExpandable ? '0.75rem' : '1rem'}`, textAlign: 'left', fontWeight: 600, width: '15%' }}>
+                <th
+                  aria-sort={sortState?.key === 'id' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  style={{ padding: `0.6rem 0.5rem 0.6rem ${hasAnyExpandable ? '0.75rem' : '1rem'}`, textAlign: 'left', fontWeight: 600, width: '15%' }}
+                >
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
                     {hasAnyExpandable && (
                       expandableKeys.length > 0 ? (
@@ -465,10 +496,73 @@ export default function ContractsTabView({
                         <span style={{ width: '18px', display: 'inline-block', flexShrink: 0 }} />
                       )
                     )}
-                    <span>ID</span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('id')}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.25rem',
+                        padding: 0,
+                        margin: 0,
+                        border: 'none',
+                        background: 'transparent',
+                        font: 'inherit',
+                        fontWeight: 600,
+                        color: sortState?.key === 'id' ? 'var(--text-primary)' : 'inherit',
+                        cursor: 'pointer'
+                      }}
+                      onMouseEnter={e => {
+                        if (sortState?.key !== 'id') e.currentTarget.style.color = 'var(--text-primary)';
+                      }}
+                      onMouseLeave={e => {
+                        if (sortState?.key !== 'id') e.currentTarget.style.color = 'inherit';
+                      }}
+                    >
+                      <span>ID</span>
+                      {sortState?.key === 'id' && (
+                        sortState.dir === 'asc'
+                          ? <ArrowUp size={12} style={{ color: 'var(--primary)' }} />
+                          : <ArrowDown size={12} style={{ color: 'var(--primary)' }} />
+                      )}
+                    </button>
                   </div>
                 </th>
-                <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '43%' }}>Title</th>
+                <th
+                  aria-sort={sortState?.key === 'title' ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '43%' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('title')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.25rem',
+                      padding: 0,
+                      margin: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      font: 'inherit',
+                      fontWeight: 600,
+                      color: sortState?.key === 'title' ? 'var(--text-primary)' : 'inherit',
+                      cursor: 'pointer'
+                    }}
+                    onMouseEnter={e => {
+                      if (sortState?.key !== 'title') e.currentTarget.style.color = 'var(--text-primary)';
+                    }}
+                    onMouseLeave={e => {
+                      if (sortState?.key !== 'title') e.currentTarget.style.color = 'inherit';
+                    }}
+                  >
+                    <span>Title</span>
+                    {sortState?.key === 'title' && (
+                      sortState.dir === 'asc'
+                        ? <ArrowUp size={12} style={{ color: 'var(--primary)' }} />
+                        : <ArrowDown size={12} style={{ color: 'var(--primary)' }} />
+                    )}
+                  </button>
+                </th>
                 <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '19%' }}>Master Data</th>
                 <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '11%' }}>Version</th>
                 <th style={{ padding: '0.6rem 1rem 0.6rem 0.75rem', textAlign: 'right', fontWeight: 600, width: '12%' }} aria-label="Actions" />
