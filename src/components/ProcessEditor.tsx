@@ -1,20 +1,32 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import type { Process, ProcessStep, FormField, FormDesignerField, SOPSignOff, SOPSignOffs } from '../types';
-import { Save, Plus, Trash2, Edit2, Eye, Printer, GitBranch, XCircle, Shield, Calendar, RotateCcw, ArrowLeft, FileText, X, GripVertical } from 'lucide-react';
-import FormBuilder from './FormBuilder';
-import PrintBlankForm from './print/PrintBlankForm';
+import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
+import type { Process, ProcessStep, ProcessVersionSummary, FormField, FormDesignerField, SOPSignOff, SOPSignOffs } from '../types';
+import { Check, ChevronDown, ChevronRight, Copy, Download, Eye, GripVertical, MoreHorizontal, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
+import AutoSaveButton from './common/AutoSaveButton';
 import ConfirmModal from './common/ConfirmModal';
-import DateInput from './common/DateInput';
 import StepFormPickerModal from './common/StepFormPickerModal';
 import type { FormOptionItem } from './common/StepFormPickerModal';
+import ProcessVersionsPopover from './process/ProcessVersionsPopover';
+import ProcessGeneralSidebar from './process/ProcessGeneralSidebar';
+import ProcessFormsSidebar from './process/ProcessFormsSidebar';
 import { generateBPMNXML } from '../utils/bpmnXmlGenerator';
-import { extractLinkedWorkSteps, renameFormInSteps } from '../utils/formUtils';
+import { extractLinkedWorkSteps, renameFormInSteps, filterTrashedFormsFromSteps } from '../utils/formUtils';
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
-import { formatDateBySetting } from '../utils/dateFormatUtils';
-import { BpmnViewerComponent } from './BpmnViewerComponent';
-import { BpmnModelerComponent } from './BpmnModelerComponent';
+import { useToast } from '../context/ToastContext';
+import { useAutoSave } from '../hooks/useAutoSave';
+import { useUnsavedNavigationGuard } from '../hooks/useUnsavedNavigationGuard';
+import type { BpmnViewerRef } from './BpmnViewerComponent';
 import type { BpmnModelerRef } from './BpmnModelerComponent';
+
+const FormBuilder = React.lazy(() => import('./FormBuilder'));
+const PrintBlankForm = React.lazy(() => import('./print/PrintBlankForm'));
+const BpmnViewerComponent = React.lazy(() =>
+  import('./BpmnViewerComponent').then(m => ({ default: m.BpmnViewerComponent }))
+);
+const BpmnModelerComponent = React.lazy(() =>
+  import('./BpmnModelerComponent').then(m => ({ default: m.BpmnModelerComponent }))
+);
 
 const TASK_COLOR_PALETTE = [
   { id: 'white',  bg: '#ffffff', border: '#cbd5e1', left: '#0d9488' },
@@ -158,10 +170,27 @@ const updateSequentialConnections = (oldSteps: ProcessStep[], newSteps: ProcessS
   });
 };
 
+function getProcessSnapshot(data: {
+  processCode: string;
+  title: string;
+  description: string;
+  version: string;
+  status: string;
+  roles: string[];
+  steps: ProcessStep[];
+  formFields: FormField[];
+  sopEffectiveDate?: string;
+  signoffRows: Array<{ role: string; name: string; title: string }>;
+  workflowFormsData: Record<string, any>;
+}): string {
+  return JSON.stringify(data);
+}
+
 interface ProcessEditorProps {
   processId: string | null; // null means create new
   onCancel: () => void;
-  onSaveSuccess: (id: string) => void;
+  onPreview?: (id: string) => void;
+  onSaveSuccess: (id: string, opts?: { silent?: boolean }) => void;
   onOpenDraft?: (id: string) => void;
   initialTab?: 'general' | 'description' | 'workflow' | 'form' | 'versions';
   initialFormToBuild?: string | null;
@@ -172,6 +201,7 @@ interface ProcessEditorProps {
 export const ProcessEditor: React.FC<ProcessEditorProps> = ({ 
   processId, 
   onCancel, 
+  onPreview,
   onSaveSuccess,
   onOpenDraft,
   initialTab,
@@ -181,98 +211,28 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
 }) => {
   const { hasPermission, currentUser } = useAuth();
   const { dateFormat } = useSettings();
+  const { showToast } = useToast();
   const [showDeleteProcessModal, setShowDeleteProcessModal] = useState(false);
-  const formatDMY = (dateInput: any) => {
-    if (!dateInput) return '';
-    const d = new Date(dateInput);
-    if (isNaN(d.getTime())) return '';
-    return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
-  };
+  const [versionsPopoverOpen, setVersionsPopoverOpen] = useState(false);
+  const [versionsAnchorRect, setVersionsAnchorRect] = useState<DOMRect | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreAnchorRect, setMoreAnchorRect] = useState<DOMRect | null>(null);
+  const [lifecycleConfirmModal, setLifecycleConfirmModal] = useState<{
+    title: string;
+    message: string;
+    confirmText: string;
+    variant?: 'info' | 'warning' | 'danger';
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const versionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const modelerRef = useRef<BpmnModelerRef | null>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'workflow' | 'form'>('general');
+  const viewerRef = useRef<BpmnViewerRef | null>(null);
+  const [activeSidebar, setActiveSidebar] = useState<'left' | 'right' | null>('left');
 
-  const handleTabChange = (newTab: 'general' | 'workflow' | 'form') => {
-    if (activeTab === 'workflow' && bpmnViewMode === 'custom' && modelerRef.current) {
-      try {
-        const { positions, waypoints } = modelerRef.current.getPositions();
-        if (positions.length > 0) {
-          const updatedSteps = steps.map(step => {
-            const match = positions.find(pos => pos.id === step.id);
-            const stepWaypoints = waypoints.filter(wp => wp.sourceId === step.id);
-            const layoutWaypointsMap: { [targetId: string]: { x: number; y: number }[] } = {};
-            stepWaypoints.forEach(wp => {
-              layoutWaypointsMap[wp.targetId] = wp.waypoints;
-            });
-            const incomingCatchFlow = waypoints.find(wp => wp.targetId === step.id && wp.sourceId.startsWith('LinkCatch_'));
-
-            const updatedStep = { ...step };
-            if (match) {
-              updatedStep.layoutX = Math.round(match.x);
-              updatedStep.layoutY = Math.round(match.y);
-              if (match.labelX !== undefined && match.labelY !== undefined) {
-                updatedStep.labelX = match.labelX;
-                updatedStep.labelY = match.labelY;
-                updatedStep.labelW = match.labelW;
-                updatedStep.labelH = match.labelH;
-              } else {
-                delete updatedStep.labelX;
-                delete updatedStep.labelY;
-                delete updatedStep.labelW;
-                delete updatedStep.labelH;
-              }
-            }
-            if (Object.keys(layoutWaypointsMap).length > 0) {
-              updatedStep.layoutWaypointsMap = layoutWaypointsMap;
-            } else {
-              delete updatedStep.layoutWaypointsMap;
-            }
-            if (incomingCatchFlow) {
-              updatedStep.layoutCatchWaypoints = incomingCatchFlow.waypoints;
-            } else {
-              delete updatedStep.layoutCatchWaypoints;
-            }
-
-            const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {};
-            const forms = updatedStep.formNames && updatedStep.formNames.length > 0 
-              ? updatedStep.formNames 
-              : (updatedStep.formName ? [updatedStep.formName] : []);
-            
-            forms.forEach((formName, idx) => {
-              const doRefId = `DataObjectRef_${updatedStep.id}_${idx}`;
-              const doMatch = positions.find(pos => pos.id === doRefId);
-              if (doMatch) {
-                const assocId = `DataOutputAssoc_${updatedStep.id}_${idx}`;
-                const assocFlow = waypoints.find(wp => wp.id === assocId);
-                const layoutItem: any = { 
-                  x: Math.round(doMatch.x), 
-                  y: Math.round(doMatch.y),
-                  waypoints: assocFlow ? assocFlow.waypoints : undefined
-                };
-                if (doMatch.labelX !== undefined && doMatch.labelY !== undefined) {
-                  layoutItem.labelX = doMatch.labelX;
-                  layoutItem.labelY = doMatch.labelY;
-                  layoutItem.labelW = doMatch.labelW;
-                  layoutItem.labelH = doMatch.labelH;
-                }
-                formLayouts[formName] = layoutItem;
-              }
-            });
-            if (Object.keys(formLayouts).length > 0) {
-              updatedStep.formLayouts = formLayouts;
-            } else {
-              delete updatedStep.formLayouts;
-            }
-
-            return updatedStep;
-          });
-          setSteps(updatedSteps);
-        }
-      } catch (err) {
-        console.error('Error auto-syncing BPMN positions on tab switch:', err);
-      }
-    }
-    setActiveTab(newTab);
-  };
+  const toggleLeftSidebar = () => setActiveSidebar(prev => (prev === 'left' ? null : 'left'));
+  const toggleRightSidebar = () => setActiveSidebar(prev => (prev === 'right' ? null : 'right'));
+  const closeSidebars = () => setActiveSidebar(null);
   const [activeFormToBuild, setActiveFormToBuild] = useState<string | null>(null);
   const [formBuilderSessionId, setFormBuilderSessionId] = useState<number>(0);
 
@@ -337,7 +297,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   const [version, setVersion] = useState('1');
   const [status, setStatus] = useState<'Draft' | 'Pending Review' | 'Active' | 'Superseded' | 'Retired'>('Draft');
   const [parentProcessId, setParentProcessId] = useState<string>('');
-  const [allVersions, setAllVersions] = useState<Process[]>([]);
+  const [allVersions, setAllVersions] = useState<ProcessVersionSummary[]>([]);
   const [versionActionLoading, setVersionActionLoading] = useState(false);
   const [roles, setRoles] = useState<string[]>(['Operator']);
   const [newRoleInput, setNewRoleInput] = useState('');
@@ -386,33 +346,53 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   }>({});
 
   const [saving, setSaving] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(processId));
+  const persistedCodeRef = useRef<string>('');
+  const persistProcessRef = useRef<(opts?: { customFormsData?: Record<string, any>; silent?: boolean }) => Promise<void>>(
+    async () => {}
+  );
+  const autoSaveResetRef = useRef<(opts?: { baseline?: string; nextState?: 'idle' | 'saving' | 'saved' | 'error' }) => void>(
+    () => {}
+  );
+  const autoSaveIsDirtyRef = useRef(false);
+  const [unsavedConfirmModal, setUnsavedConfirmModal] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null);
   const [bpmnViewMode, setBpmnViewMode] = useState<'auto' | 'custom'>('auto');
   const [savingBpmn, setSavingBpmn] = useState(false);
   const [quota, setQuota] = useState<{ totalSize: number; quotaLimit: number; percentage: string; isConfigured: boolean } | null>(null);
-  const [isUploading, setIsUploading] = useState<{ [formName: string]: boolean }>({});
   const [debouncedXml, setDebouncedXml] = useState('');
+  const hasHydratedDiagramRef = useRef(false);
   const [allForms, setAllForms] = useState<any[]>([]);
+  const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
+  const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
 
-  const fetchFormsList = async () => {
+  const refreshFormsAndTrash = async () => {
     try {
-      const res = await fetch('/api/forms?fields=list');
-      if (res.ok) {
-        const data = await res.json();
+      const [formsRes, trashRes] = await Promise.all([
+        fetch('/api/forms?fields=list'),
+        fetch('/api/trash/ids').catch(() => null)
+      ]);
+      if (formsRes.ok) {
+        const data = await formsRes.json();
         setAllForms(data);
       }
+      if (trashRes && trashRes.ok) {
+        const trashData = await trashRes.json();
+        setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
+      }
     } catch (err) {
-      console.error('Error fetching forms list:', err);
+      console.error('Error refreshing forms and trash IDs:', err);
     }
   };
 
-  // Handle initial tab / form builder redirection
+  // Handle initial sidebar / form builder redirection
   useEffect(() => {
     if (initialTab) {
-      if (initialTab === 'description' || initialTab === 'versions' || initialTab === 'general') {
-        setActiveTab('general');
+      if (initialTab === 'form') {
+        setActiveSidebar('right');
+      } else if (initialTab === 'workflow') {
+        setActiveSidebar(null);
       } else {
-        setActiveTab(initialTab as 'workflow' | 'form');
+        setActiveSidebar('left');
       }
     }
     if (initialFormToBuild) {
@@ -437,8 +417,24 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const closeMenu = () => setMoreMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('click', closeMenu);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', closeMenu);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
+
   // Debounce diagram updates to prevent flickering when typing step action commands
   useEffect(() => {
+    if (loading) return;
+
     // Build combined lookup map from allForms and workflowFormsData for human-readable BPMN labels
     const formsLookup: Record<string, { formTitle?: string; formName?: string }> = {};
     allForms.forEach((f: any) => {
@@ -455,24 +451,58 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       };
     });
 
-    const xml = generateBPMNXML(steps, title || 'Untitled Process', roles || [], undefined, formsLookup);
-    
-    // If it's the first time generating XML, apply it immediately to avoid mount delay
-    setDebouncedXml(prev => {
-      if (!prev) {
-        return xml;
-      }
-      return prev;
-    });
+    const visibleStepsForBpmn = filterTrashedFormsFromSteps(steps, trashedFormIdSet);
+    const xml = generateBPMNXML(visibleStepsForBpmn, title || 'Untitled Process', roles || [], undefined, formsLookup);
+
+    // Render immediately on first hydrated dataset to eliminate initial 500ms mount lag
+    if (!hasHydratedDiagramRef.current) {
+      hasHydratedDiagramRef.current = true;
+      setDebouncedXml(xml);
+      return;
+    }
 
     const timer = setTimeout(() => {
       setDebouncedXml(xml);
-    }, 500);
-    
+    }, 250);
+
     return () => clearTimeout(timer);
-  }, [steps, title, roles, workflowFormsData, allForms]);
+  }, [steps, title, roles, workflowFormsData, allForms, trashedFormIdSet, loading]);
 
   const isReadOnly = status !== 'Draft';
+  const currentProcessSnapshot = useMemo(() => getProcessSnapshot({
+    processCode,
+    title,
+    description,
+    version,
+    status,
+    roles,
+    steps,
+    formFields,
+    sopEffectiveDate: sopSignoffs.effectiveDate,
+    signoffRows,
+    workflowFormsData
+  }), [processCode, title, description, version, status, roles, steps, formFields, sopSignoffs.effectiveDate, signoffRows, workflowFormsData]);
+
+  const isProcessEditable = !loading && !isReadOnly && !activeFormToBuild;
+  const autoSave = useAutoSave<void>({
+    enabled: isProcessEditable,
+    debounceMs: 1200,
+    snapshot: currentProcessSnapshot,
+    canAutoSave: () => Boolean(
+      title.trim() &&
+      /^[a-zA-Z0-9_-]+$/.test(processCode.trim()) &&
+      steps.some(s => s.action.trim() !== '')
+    ),
+    onSave: ({ silent }) => persistProcessRef.current({ silent }),
+    onError: (err, { silent }) => {
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : 'Failed to save process. Please try again.', 'error');
+      }
+    }
+  });
+  autoSaveResetRef.current = autoSave.resetSaved;
+  autoSaveIsDirtyRef.current = autoSave.isDirtyRef.current || autoSave.isDirty;
+  const navGuard = useUnsavedNavigationGuard(autoSave.shouldBlockNavigation && !activeFormToBuild);
 
   const handleDeleteProcess = () => {
     if (!processId) return;
@@ -525,91 +555,6 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
-
-  const handlePdfUpload = async (formName: string, file: File) => {
-    if (!processId) {
-      alert('Please save the process document as a draft first before uploading files.');
-      return;
-    }
-
-    setIsUploading(prev => ({ ...prev, [formName]: true }));
-
-    try {
-      // 1. Get presigned upload URL
-      const presignRes = await fetch('/api/storage/presign-upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          processId,
-          formName,
-          fileName: file.name,
-          fileSize: file.size,
-          fileType: file.type
-        })
-      });
-
-      if (!presignRes.ok) {
-        const errData = await presignRes.json();
-        throw new Error(errData.error || 'Failed to get secure upload URL.');
-      }
-
-      const { uploadUrl, pdfKey } = await presignRes.json();
-
-      // 2. Perform direct upload to R2
-      const uploadRes = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': file.type || 'application/pdf'
-        },
-        body: file
-      });
-
-      if (!uploadRes.ok) {
-        throw new Error('Failed to upload file to Cloudflare storage.');
-      }
-
-      // 3. Confirm upload with backend
-      const confirmRes = await fetch('/api/storage/confirm-upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          processId,
-          formName,
-          pdfName: file.name,
-          pdfKey,
-          pdfSize: file.size
-        })
-      });
-
-      if (!confirmRes.ok) {
-        throw new Error('Failed to save file references to the database.');
-      }
-
-      // 4. Update local state
-      setWorkflowFormsData(prev => ({
-        ...prev,
-        [formName]: {
-          ...prev[formName] || {},
-          pdfName: file.name,
-          pdfKey,
-          pdfSize: file.size
-        }
-      }));
-
-      // 5. Refresh quota usage
-      fetchQuotaStatus();
-
-      alert(`Successfully uploaded PDF for "${formName}".`);
-    } catch (err) {
-      console.error(err);
-      alert(err instanceof Error ? err.message : 'An error occurred during file upload.');
-    } finally {
-      setIsUploading(prev => ({ ...prev, [formName]: false }));
-    }
-  };
-
-
-
 
   const handleAddRole = () => {
     const trimmed = newRoleInput.trim();
@@ -806,107 +751,137 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     return { formsData, steps };
   };
 
+  const applyProcessState = (proc: Process, formsList: any[], versionsList?: ProcessVersionSummary[]) => {
+    setTitle(proc.title);
+    setDescription(proc.description);
+    setVersion(proc.version);
+    setStatus(proc.status || 'Active');
+    setParentProcessId(proc.parentProcessId || proc.id);
+    setProcessCode(proc.parentProcessId || proc.id);
+
+    const stepRoles = Array.from(new Set(proc.steps?.map((s: any) => s.role).filter(Boolean) || []));
+    const rawRoles = Array.isArray(proc.roles) ? proc.roles.filter((r: string) => r !== 'Operator' || stepRoles.includes('Operator')) : [];
+    const loadedRoles = rawRoles.length === 0 ? (stepRoles.length > 0 ? stepRoles : ['Operator']) : [...rawRoles, ...stepRoles.filter((sr: string) => !rawRoles.includes(sr))];
+    setRoles(loadedRoles);
+
+    const { formsData: normalizedFormsData, steps: normalizedStepsList } = normalizeProcessFormsData(proc, formsList);
+    const loadedSteps = enforceStepShapes(normalizedStepsList);
+    setSteps(loadedSteps);
+    setBpmnViewMode(loadedSteps.some(s => s.layoutX !== undefined) ? 'custom' : 'auto');
+
+    const loadedSop = (proc.sopSignoffs || {}) as SOPSignOffs & { reviewer?: SOPSignOff; authoriser?: SOPSignOff };
+    const loadedEffectiveDate = loadedSop.effectiveDate || new Date().toISOString().split('T')[0];
+    const loadedFormFields = proc.formFields || [];
+    setFormFields(loadedFormFields);
+    const rawReviewers = loadedSop.reviewers || (loadedSop.reviewer ? [loadedSop.reviewer] : []);
+    const rawAuthorisers = loadedSop.authorisers || (loadedSop.authoriser ? [loadedSop.authoriser] : []);
+    setSopSignoffs({
+      author: loadedSop.author || { name: '', title: '' },
+      reviewers: rawReviewers.length > 0 ? rawReviewers : [{ name: '', title: '' }],
+      authorisers: rawAuthorisers.length > 0 ? rawAuthorisers : [{ name: '', title: '' }],
+      effectiveDate: loadedEffectiveDate
+    });
+    setWorkflowFormsData(normalizedFormsData);
+
+    const flatRows: Array<{role: string; name: string; title: string}> = [];
+    if (loadedSop.author?.name || loadedSop.author?.title) flatRows.push({ role: 'Author', name: loadedSop.author.name || '', title: loadedSop.author.title || '' });
+    rawReviewers.forEach(r => flatRows.push({ role: 'Reviewer', name: r.name || '', title: r.title || '' }));
+    rawAuthorisers.forEach(a => flatRows.push({ role: 'Authoriser', name: a.name || '', title: a.title || '' }));
+    if (flatRows.length === 0) flatRows.push({ role: 'Author', name: '', title: '' }, { role: 'Reviewer', name: '', title: '' }, { role: 'Authoriser', name: '', title: '' });
+    setSignoffRows(flatRows);
+
+    const loadedCode = proc.parentProcessId || proc.id;
+    persistedCodeRef.current = loadedCode;
+    autoSaveResetRef.current({ baseline: getProcessSnapshot({ processCode: loadedCode, title: proc.title, description: proc.description, version: proc.version, status: proc.status || 'Active', roles: loadedRoles, steps: loadedSteps, formFields: loadedFormFields, sopEffectiveDate: loadedEffectiveDate, signoffRows: flatRows, workflowFormsData: normalizedFormsData }), nextState: 'saved' });
+
+    const rawSiblings = versionsList ?? proc.versions ?? [{ id: proc.id, title: proc.title, version: proc.version, status: proc.status, lastUpdated: proc.lastUpdated, parentProcessId: proc.parentProcessId }];
+    setAllVersions([...rawSiblings].sort((a, b) => (b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0) - (a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0)));
+  };
+
   const fetchProcess = async (id: string) => {
+    let hydratedFromCache = false;
+    let cachedList: Process[] = [];
+    let cachedForms: any[] = [];
     try {
-      setLoading(true);
-      // Fetch latest forms list, authoritative single process, and lean processes list in parallel
-      const [formsRes, procRes, listRes] = await Promise.all([
+      try {
+        const rawForms = sessionStorage.getItem('swr_forms');
+        if (rawForms) {
+          const parsedForms = JSON.parse(rawForms);
+          if (Array.isArray(parsedForms)) {
+            cachedForms = parsedForms;
+            setAllForms(parsedForms);
+          }
+        }
+        const rawProcs = sessionStorage.getItem('swr_processes');
+        if (rawProcs) {
+          const parsedProcs = JSON.parse(rawProcs);
+          if (Array.isArray(parsedProcs)) {
+            cachedList = parsedProcs;
+            const cachedProc = cachedList.find(p => p.id === id);
+            if (cachedProc) {
+              const pid = cachedProc.parentProcessId || cachedProc.id;
+              const cachedSiblings = cachedList.filter(p => p.parentProcessId === pid || p.id === pid);
+              applyProcessState(cachedProc, cachedForms, cachedSiblings);
+              hydratedFromCache = true;
+              setLoading(false);
+            }
+          }
+        }
+      } catch (cacheErr) {
+        console.warn('Could not read SWR cache for process editor:', cacheErr);
+      }
+
+      if (!hydratedFromCache) setLoading(true);
+      const [formsRes, trashRes, procRes] = await Promise.all([
         fetch('/api/forms?fields=list'),
-        fetch(`/api/processes/${encodeURIComponent(id)}`),
-        fetch('/api/processes?fields=list')
+        fetch('/api/trash/ids').catch(() => null),
+        fetch(`/api/processes/${encodeURIComponent(id)}`)
       ]);
 
-      let formsList: any[] = [];
+      let formsList: any[] = cachedForms;
       if (formsRes.ok) {
         formsList = await formsRes.json();
         setAllForms(formsList);
+        try { sessionStorage.setItem('swr_forms', JSON.stringify(formsList)); } catch (_) {}
+      }
+      if (trashRes && trashRes.ok) {
+        const trashData = await trashRes.json();
+        setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
       }
 
-      const list: Process[] = listRes.ok ? await listRes.json() : [];
-      let proc: Process | null = null;
-      if (procRes.ok) {
-        proc = await procRes.json();
-      } else {
-        proc = list.find(p => p.id === id) || null;
-      }
+      const proc: Process | null = procRes.ok
+        ? await procRes.json()
+        : (cachedList.find(p => p.id === id) || null);
 
       if (proc) {
-        setTitle(proc.title);
-        setDescription(proc.description);
-        setVersion(proc.version);
-        setStatus(proc.status || 'Active');
-        setParentProcessId(proc.parentProcessId || proc.id);
-        setProcessCode(proc.parentProcessId || proc.id);
-
-        // Derive active roles: prune unused fallback 'Operator' and merge any step roles missing from proc.roles
-        const stepRoles = Array.from(new Set(proc.steps?.map((s: any) => s.role).filter(Boolean) || []));
-        let loadedRoles: string[] = [];
-        if (proc.roles && Array.isArray(proc.roles) && proc.roles.length > 0) {
-          loadedRoles = proc.roles.filter((r: string) => r !== 'Operator' || stepRoles.includes('Operator'));
+        if (!hydratedFromCache || !autoSaveIsDirtyRef.current) {
+          applyProcessState(proc, formsList);
+        } else if (Array.isArray(proc.versions)) {
+          setAllVersions([...proc.versions].sort((a, b) => (b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0) - (a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0)));
         }
-        if (loadedRoles.length === 0) {
-          loadedRoles = stepRoles.length > 0 ? stepRoles : ['Operator'];
-        } else {
-          stepRoles.forEach((sr: string) => {
-            if (!loadedRoles.includes(sr)) {
-              loadedRoles.push(sr);
+        try {
+          const rawProcs = sessionStorage.getItem('swr_processes');
+          if (rawProcs) {
+            const parsed = JSON.parse(rawProcs);
+            if (Array.isArray(parsed)) {
+              const procEntry = { ...proc };
+              delete procEntry.versions;
+              const idx = parsed.findIndex((p: any) => p.id === proc.id);
+              const next = idx >= 0 ? parsed.map((p: any, i: number) => (i === idx ? { ...p, ...procEntry } : p)) : [...parsed, procEntry];
+              sessionStorage.setItem('swr_processes', JSON.stringify(next));
             }
-          });
-        }
-        setRoles(loadedRoles);
+          }
+        } catch (_) {}
 
-        // Normalize legacy form names to formId linkage
-        const { formsData: normalizedFormsData, steps: normalizedStepsList } = normalizeProcessFormsData(proc, formsList);
 
-        const loadedSteps = enforceStepShapes(normalizedStepsList);
-        setSteps(loadedSteps);
-        const hasCustomLayout = loadedSteps.some(s => s.layoutX !== undefined);
-        setBpmnViewMode(hasCustomLayout ? 'custom' : 'auto');
-
-        setFormFields(proc.formFields || []);
-        const loadedSop = (proc.sopSignoffs || {}) as SOPSignOffs & { reviewer?: SOPSignOff; authoriser?: SOPSignOff };
-        setSopSignoffs({
-          author: loadedSop.author || { name: '', title: '' },
-          reviewers: loadedSop.reviewers || (loadedSop.reviewer ? [loadedSop.reviewer] : [{ name: '', title: '' }]),
-          authorisers: loadedSop.authorisers || (loadedSop.authoriser ? [loadedSop.authoriser] : [{ name: '', title: '' }]),
-          effectiveDate: loadedSop.effectiveDate || new Date().toISOString().split('T')[0]
-        });
-        setWorkflowFormsData(normalizedFormsData);
-
-        // Convert sopSignoffs to flat rows for UI
-        const loadedSop2 = (proc.sopSignoffs || {}) as SOPSignOffs & { reviewer?: SOPSignOff; authoriser?: SOPSignOff };
-        const flatRows: Array<{role: string; name: string; title: string}> = [];
-        if (loadedSop2.author?.name || loadedSop2.author?.title) {
-          flatRows.push({ role: 'Author', name: loadedSop2.author.name || '', title: loadedSop2.author.title || '' });
-        }
-        (loadedSop2.reviewers || (loadedSop2.reviewer ? [loadedSop2.reviewer] : [])).forEach(r => {
-          flatRows.push({ role: 'Reviewer', name: r.name || '', title: r.title || '' });
-        });
-        (loadedSop2.authorisers || (loadedSop2.authoriser ? [loadedSop2.authoriser] : [])).forEach(a => {
-          flatRows.push({ role: 'Authoriser', name: a.name || '', title: a.title || '' });
-        });
-        if (flatRows.length === 0) {
-          flatRows.push({ role: 'Author', name: '', title: '' }, { role: 'Reviewer', name: '', title: '' }, { role: 'Authoriser', name: '', title: '' });
-        }
-        setSignoffRows(flatRows);
-
-        // Load sibling versions for the Versions tab
-        const pid = proc.parentProcessId || proc.id;
-        const siblings = list.filter(p => p.parentProcessId === pid || p.id === pid);
-        siblings.sort((a, b) => {
-          const timeA = a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0;
-          const timeB = b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0;
-          return timeB - timeA;
-        });
-        setAllVersions(siblings);
       } else {
-        console.error(`Process with ID ${id} not found in the loaded list.`, list);
+        console.error(`Process with ID ${id} not found.`);
         alert(`Không tìm thấy quy trình với ID: ${id}. Bạn sẽ được chuyển hướng về Dashboard.`);
         onCancel();
       }
     } catch (err) {
       console.error(err);
-      alert('Failed to load process data.');
+      if (!hydratedFromCache) alert('Failed to load process data.');
     } finally {
       setLoading(false);
     }
@@ -925,44 +900,75 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     return { major: 0, minor: 1 };
   };
 
-  const handleSubmitForReview = async () => {
+  const transitionProcessStatus = async (
+    nextStatus: 'Pending Review' | 'Active' | 'Retired',
+    successMessage: string
+  ) => {
     if (!processId) return;
-    if (!window.confirm('Submit this Draft for review? Status will change to Pending Review.')) return;
     try {
       setVersionActionLoading(true);
-      const payload = { id: processId, title, description, version, roles, steps, formFields: formFields.filter(f => f.checkItem.trim() !== ''), sopSignoffs, workflowFormsData, status: 'Pending Review', parentProcessId: parentProcessId || undefined };
-      const res = await fetch('/api/processes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Failed to submit for review');
-      setStatus('Pending Review');
+      await autoSave.flushBeforeAction({ silent: true });
+      const payload = {
+        id: processId,
+        title,
+        description,
+        version,
+        roles,
+        steps,
+        formFields: formFields.filter(f => f.checkItem.trim() !== ''),
+        sopSignoffs,
+        workflowFormsData,
+        status: nextStatus,
+        parentProcessId: parentProcessId || undefined
+      };
+      const res = await fetch('/api/processes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error(`Failed to update status to ${nextStatus}`);
+      setStatus(nextStatus);
       await fetchProcess(processId);
+      showToast(successMessage);
     } catch (err) {
       console.error(err);
-      alert('Error submitting for review.');
+      showToast(err instanceof Error ? err.message : 'Unable to update version status.');
     } finally {
       setVersionActionLoading(false);
     }
   };
 
-  const handleActivateVersion = async () => {
+  const handleSubmitForReview = () => {
+    if (!processId) return;
+    setLifecycleConfirmModal({
+      title: 'Submit for review?',
+      message: 'Status will change to Pending Review.',
+      confirmText: 'Submit',
+      variant: 'info',
+      onConfirm: async () => {
+        setLifecycleConfirmModal(null);
+        await transitionProcessStatus('Pending Review', 'Submitted for review.');
+      }
+    });
+  };
+
+  const handleActivateVersion = () => {
     if (!processId) return;
     if (!sopSignoffs.effectiveDate) {
-      alert('Please set an Effective Date in the Sign-off Setup before activating.');
+      setActiveSidebar('left');
+      showToast('Please set an Effective date in Sign-off before activating.');
       return;
     }
-    if (!window.confirm('Activate this version? This will mark it as the active standard.')) return;
-    try {
-      setVersionActionLoading(true);
-      const payload = { id: processId, title, description, version, roles, steps, formFields: formFields.filter(f => f.checkItem.trim() !== ''), sopSignoffs, workflowFormsData, status: 'Active', parentProcessId: parentProcessId || undefined };
-      const res = await fetch('/api/processes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Failed to activate');
-      setStatus('Active');
-      await fetchProcess(processId);
-    } catch (err) {
-      console.error(err);
-      alert('Error activating version.');
-    } finally {
-      setVersionActionLoading(false);
-    }
+    setLifecycleConfirmModal({
+      title: 'Activate this version?',
+      message: 'This version will become the active standard.',
+      confirmText: 'Activate',
+      variant: 'info',
+      onConfirm: async () => {
+        setLifecycleConfirmModal(null);
+        await transitionProcessStatus('Active', 'Version activated.');
+      }
+    });
   };
 
   const handleCreateNewDraftEditor = async () => {
@@ -972,7 +978,6 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       const res = await fetch(`/api/processes/${processId}/new-version`, { method: 'POST' });
       if (!res.ok) throw new Error('Failed to create new draft version');
       const newDraft = await res.json();
-      // Navigate directly into the new draft's editor (not back to prevPage)
       if (onOpenDraft) {
         onOpenDraft(newDraft.id);
       } else {
@@ -980,46 +985,38 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       }
     } catch (err) {
       console.error(err);
-      alert('Error creating new draft version.');
+      showToast('Error creating new draft version.');
     } finally {
       setVersionActionLoading(false);
     }
   };
 
-  const handleRetireVersion = async () => {
+  const handleRetireVersion = () => {
     if (!processId) return;
-    if (!window.confirm('Retire this version? It will be marked as Retired and no longer used.')) return;
-    try {
-      setVersionActionLoading(true);
-      const payload = { id: processId, title, description, version, roles, steps, formFields: formFields.filter(f => f.checkItem.trim() !== ''), sopSignoffs, workflowFormsData, status: 'Retired', parentProcessId: parentProcessId || undefined };
-      const res = await fetch('/api/processes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Failed to retire');
-      setStatus('Retired');
-      await fetchProcess(processId);
-    } catch (err) {
-      console.error(err);
-      alert('Error retiring version.');
-    } finally {
-      setVersionActionLoading(false);
-    }
+    setLifecycleConfirmModal({
+      title: 'Retire this version?',
+      message: 'It will be marked as Retired and no longer active.',
+      confirmText: 'Retire',
+      variant: 'warning',
+      onConfirm: async () => {
+        setLifecycleConfirmModal(null);
+        await transitionProcessStatus('Retired', 'Version retired.');
+      }
+    });
   };
 
-  const handleReactivateVersion = async () => {
+  const handleReactivateVersion = () => {
     if (!processId) return;
-    if (!window.confirm('Reactivate this version? It will be marked as Active and set as the active standard.')) return;
-    try {
-      setVersionActionLoading(true);
-      const payload = { id: processId, title, description, version, roles, steps, formFields: formFields.filter(f => f.checkItem.trim() !== ''), sopSignoffs, workflowFormsData, status: 'Active', parentProcessId: parentProcessId || undefined };
-      const res = await fetch('/api/processes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Failed to reactivate');
-      setStatus('Active');
-      await fetchProcess(processId);
-    } catch (err) {
-      console.error(err);
-      alert('Error reactivating version.');
-    } finally {
-      setVersionActionLoading(false);
-    }
+    setLifecycleConfirmModal({
+      title: 'Reactivate this version?',
+      message: 'It will be marked as Active and set as the active standard.',
+      confirmText: 'Reactivate',
+      variant: 'info',
+      onConfirm: async () => {
+        setLifecycleConfirmModal(null);
+        await transitionProcessStatus('Active', 'Version reactivated.');
+      }
+    });
   };
 
   const handleAddStep = () => {
@@ -1147,19 +1144,6 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     });
   };
 
-  const handleAddFormField = () => {
-    const newField: FormField = {
-      id: 'field_' + Date.now() + Math.random().toString(36).substr(2, 5),
-      checkItem: '',
-      locationCode: '',
-      targetRange: '',
-      reactionProtocol: ''
-    };
-    setFormFields(prev => [...prev, newField]);
-  };
-
-
-
   const handleSaveBpmnPositions = async (data: {
     positions: { id: string; x: number; y: number; labelX?: number; labelY?: number; labelW?: number; labelH?: number }[];
     waypoints: { id: string; sourceId: string; targetId: string; waypoints: { x: number; y: number }[] }[];
@@ -1207,11 +1191,14 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
           delete updatedStep.layoutCatchWaypoints;
         }
 
-        const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {};
-        const forms = updatedStep.formNames && updatedStep.formNames.length > 0 
-          ? updatedStep.formNames 
+        const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {
+          ...(updatedStep.formLayouts || {})
+        };
+        const rawForms = updatedStep.formNames && updatedStep.formNames.length > 0
+          ? updatedStep.formNames
           : (updatedStep.formName ? [updatedStep.formName] : []);
-        
+        const forms = rawForms.filter(n => n && !trashedFormIdSet.has(n.trim()));
+
         forms.forEach((formName, idx) => {
           const doRefId = `DataObjectRef_${updatedStep.id}_${idx}`;
           const doMatch = positions.find(pos => pos.id === doRefId);
@@ -1262,6 +1249,22 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       });
 
       if (!res.ok) throw new Error('Failed to save layout');
+      autoSaveResetRef.current({
+        baseline: getProcessSnapshot({
+          processCode,
+          title,
+          description,
+          version,
+          status,
+          roles,
+          steps: updatedSteps,
+          formFields,
+          sopEffectiveDate: sopSignoffs.effectiveDate,
+          signoffRows,
+          workflowFormsData
+        }),
+        nextState: 'saved'
+      });
     } catch (err) {
       console.error('Failed to save layout:', err);
       alert('Failed to save diagram layout.');
@@ -1313,6 +1316,22 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
 
       if (!res.ok) throw new Error('Failed to reset layout');
       setBpmnViewMode('auto');
+      autoSaveResetRef.current({
+        baseline: getProcessSnapshot({
+          processCode,
+          title,
+          description,
+          version,
+          status,
+          roles,
+          steps: updatedSteps,
+          formFields,
+          sopEffectiveDate: sopSignoffs.effectiveDate,
+          signoffRows,
+          workflowFormsData
+        }),
+        nextState: 'saved'
+      });
     } catch (err) {
       console.error('Failed to reset layout:', err);
       alert('Failed to reset diagram layout.');
@@ -1321,46 +1340,45 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     }
   };
 
-  const handleSave = async (customFormsData?: Record<string, any>, isSilent: boolean = false) => {
+  persistProcessRef.current = async (opts?: { customFormsData?: Record<string, any>; silent?: boolean }) => {
+    const customFormsData = opts?.customFormsData;
+    const isSilent = Boolean(opts?.silent);
     if (!title.trim()) {
-      alert('Please enter a process title.');
-      return;
+      throw new Error('Please enter a process title.');
     }
 
     const cleanCode = processCode.trim();
     if (!cleanCode) {
-      alert('Please enter a process ID.');
-      return;
+      throw new Error('Please enter a process ID.');
     }
     const idRegex = /^[a-zA-Z0-9_-]+$/;
     if (!idRegex.test(cleanCode)) {
-      alert('Process ID can only contain alphanumeric characters, underscores, and hyphens (no spaces, slashes, or special characters).');
-      return;
+      throw new Error('Process ID can only contain letters, numbers, underscores, and hyphens.');
     }
 
-    // Uniqueness validation (check-id)
-    const currentFamilyId = parentProcessId || processId;
-    try {
+    // Uniqueness validation only when creating new or when code actually changed
+    const currentFamilyId = parentProcessId || processId || '';
+    const isCodeChanged = !persistedCodeRef.current || cleanCode !== persistedCodeRef.current;
+    if (isCodeChanged) {
       const checkRes = await fetch(`/api/processes/check-id?id=${encodeURIComponent(cleanCode)}${currentFamilyId ? '&exclude=' + encodeURIComponent(currentFamilyId) : ''}`);
       if (checkRes.ok) {
         const checkData = await checkRes.json();
         if (!checkData.available) {
-          alert('Process ID already in use. Please choose a different one.');
-          return;
+          throw new Error(
+            checkData.inTrash
+              ? `ID "${cleanCode}" is in Trash. Choose another ID or restore it.`
+              : 'Process ID already in use. Please choose a different one.'
+          );
         }
       }
-    } catch (err) {
-      console.error('Error checking ID uniqueness:', err);
     }
 
     // Filter out steps with empty actions
-    // pendingStepsRef được set bởi handleUnlinkFormFromProcess để bypass race condition với state
     const stepsSource = pendingStepsRef.current ?? steps;
-    pendingStepsRef.current = null; // clear sau mỗi lần đọc
+    pendingStepsRef.current = null;
     const filteredSteps = stepsSource.filter((s: ProcessStep) => s.action.trim() !== '');
     if (filteredSteps.length === 0) {
-      alert('Please add at least one workflow step with an action.');
-      return;
+      throw new Error('Please add at least one workflow step with an action.');
     }
 
     // Filter out empty form fields
@@ -1406,11 +1424,14 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
           delete updatedStep.layoutCatchWaypoints;
         }
 
-        const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {};
-        const forms = updatedStep.formNames && updatedStep.formNames.length > 0 
-          ? updatedStep.formNames 
+        const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {
+          ...(updatedStep.formLayouts || {})
+        };
+        const rawForms = updatedStep.formNames && updatedStep.formNames.length > 0
+          ? updatedStep.formNames
           : (updatedStep.formName ? [updatedStep.formName] : []);
-        
+        const forms = rawForms.filter(n => n && !trashedFormIdSet.has(n.trim()));
+
         forms.forEach((formName, idx) => {
           const doRefId = `DataObjectRef_${updatedStep.id}_${idx}`;
           const doMatch = positions.find(pos => pos.id === doRefId);
@@ -1439,8 +1460,9 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
 
         return updatedStep;
       });
-      // Update steps state to match what we are saving
-      setSteps(stepsToSave);
+      if (JSON.stringify(stepsToSave) !== JSON.stringify(filteredSteps)) {
+        setSteps(stepsToSave);
+      }
     }
 
     // Clean up workflowFormsData by only keeping forms currently declared in steps
@@ -1518,7 +1540,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     };
 
     try {
-      setSaving(true);
+      if (!isSilent) setSaving(true);
       const res = await fetch('/api/processes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1527,27 +1549,26 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
 
       if (!res.ok) throw new Error('Failed to save');
       const saved = await res.json();
-      if (!isSilent) {
-        onSaveSuccess(saved.id);
-      }
-    } catch (err) {
-      console.error(err);
-      alert('Failed to save process. Please try again.');
+      persistedCodeRef.current = cleanCode;
+      onSaveSuccess(saved.id, { silent: isSilent });
     } finally {
-      setSaving(false);
+      if (!isSilent) setSaving(false);
     }
   };
 
   useEffect(() => {
+    hasHydratedDiagramRef.current = false;
+    setDebouncedXml('');
     if (processId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchProcess(processId);
-      fetchQuotaStatus();
     } else {
       // Initialize with default Start step and one form field
+      const initCode = 'proc_' + Date.now();
+      persistedCodeRef.current = '';
       setStatus('Draft');
       setParentProcessId('');
-      setProcessCode('proc_' + Date.now());
+      setProcessCode(initCode);
       setVersion('1');
       const step1: ProcessStep = {
         id: 'step_start_' + Math.random().toString(36).substr(2, 5),
@@ -1555,10 +1576,32 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         action: 'Order received',
         bpmnShape: 'start-event'
       };
+      const initField: FormField = {
+        id: 'field_' + Date.now() + Math.random().toString(36).substr(2, 5),
+        checkItem: '',
+        locationCode: '',
+        targetRange: '',
+        reactionProtocol: ''
+      };
       setSteps([step1]);
-      handleAddFormField();
-      fetchQuotaStatus();
-      fetchFormsList();
+      setFormFields([initField]);
+      autoSaveResetRef.current({
+        baseline: getProcessSnapshot({
+          processCode: initCode,
+          title,
+          description,
+          version: '1',
+          status: 'Draft',
+          roles,
+          steps: [step1],
+          formFields: [initField],
+          sopEffectiveDate: sopSignoffs.effectiveDate,
+          signoffRows,
+          workflowFormsData: {}
+        }),
+        nextState: 'idle'
+      });
+      refreshFormsAndTrash();
 
       if (initialFormToBuild) {
         (async () => {
@@ -1570,14 +1613,17 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                 ? JSON.parse(formRecord.layout_blocks)
                 : (formRecord.layout_blocks || []);
               
-              setWorkflowFormsData({
-                [initialFormToBuild]: {
-                  formId: initialFormToBuild,
-                  formTitle: formRecord.form_title || formRecord.form_name || initialFormToBuild,
-                  version: formRecord.version || 'v0.1',
-                  status: formRecord.status || 'DRAFT',
-                  layoutBlocks
-                }
+              setWorkflowFormsData(nextFormsPreload => {
+                void nextFormsPreload;
+                return {
+                  [initialFormToBuild]: {
+                    formId: initialFormToBuild,
+                    formTitle: formRecord.form_title || formRecord.form_name || initialFormToBuild,
+                    version: formRecord.version || 'v0.1',
+                    status: formRecord.status || 'DRAFT',
+                    layoutBlocks
+                  }
+                };
               });
 
               // Add a Task step that produces this form
@@ -1589,7 +1635,32 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                 producesForm: true,
                 formNames: [initialFormToBuild]
               };
+              const preloadedForms = {
+                [initialFormToBuild]: {
+                  formId: initialFormToBuild,
+                  formTitle: formRecord.form_title || formRecord.form_name || initialFormToBuild,
+                  version: formRecord.version || 'v0.1',
+                  status: formRecord.status || 'DRAFT',
+                  layoutBlocks
+                }
+              };
               setSteps([step1, step2]);
+              autoSaveResetRef.current({
+                baseline: getProcessSnapshot({
+                  processCode: initCode,
+                  title,
+                  description,
+                  version: '1',
+                  status: 'Draft',
+                  roles,
+                  steps: [step1, step2],
+                  formFields: [initField],
+                  sopEffectiveDate: sopSignoffs.effectiveDate,
+                  signoffRows,
+                  workflowFormsData: preloadedForms
+                }),
+                nextState: 'idle'
+              });
             }
           } catch (err) {
             console.error('Error preloading unlinked form template:', err);
@@ -1600,17 +1671,29 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   }, [processId]);
 
   useEffect(() => {
-    if (activeTab === 'form') {
+    if (activeSidebar === 'right') {
       fetchQuotaStatus();
     }
-  }, [activeTab]);
+  }, [activeSidebar]);
 
 
 
   if (loading) {
     return (
-      <div style={{ textAlign: 'center', padding: '3rem' }}>
-        <p>Loading process editor...</p>
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'var(--neutral-bg)',
+          color: 'var(--text-secondary)',
+          fontSize: '0.88rem',
+          zIndex: 40
+        }}
+      >
+        Loading process editor...
       </div>
     );
   }
@@ -1622,8 +1705,8 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         ? s.formNames.map((n: string) => n.trim()).filter(Boolean)
         : (s.formName ? [s.formName.trim()] : []);
       names.forEach((name: string) => {
-        // Only match by form_id — no legacy name matching
-        if (name && !workflowForms.includes(name)) {
+        // Only match by form_id — exclude forms currently in Trash (Cách A)
+        if (name && !trashedFormIdSet.has(name) && !workflowForms.includes(name)) {
           workflowForms.push(name);
         }
       });
@@ -1668,8 +1751,24 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       setWorkflowFormsData(updatedFormsData);
 
       // 5. Auto-save với dữ liệu fresh (ref cho steps, param cho formsData)
-      if (processId && processId !== 'unlinked') {
-        await handleSave(updatedFormsData, true);
+      if (processId && processId !== 'unlinked' && title.trim() && /^[a-zA-Z0-9_-]+$/.test(processCode.trim()) && updatedSteps.some(s => s.action.trim() !== '')) {
+        await persistProcessRef.current({ customFormsData: updatedFormsData, silent: true });
+        autoSaveResetRef.current({
+          baseline: getProcessSnapshot({
+            processCode,
+            title,
+            description,
+            version,
+            status,
+            roles,
+            steps: updatedSteps,
+            formFields,
+            sopEffectiveDate: sopSignoffs.effectiveDate,
+            signoffRows,
+            workflowFormsData: updatedFormsData
+          }),
+          nextState: 'saved'
+        });
       }
 
       return true;
@@ -1679,1048 +1778,754 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     }
   };
 
+  const handleRequestBack = async () => {
+    if (!isProcessEditable) {
+      onCancel();
+      return;
+    }
+    const ok = await autoSave.flushBeforeAction({ silent: true });
+    if (ok) {
+      onCancel();
+      return;
+    }
+    setUnsavedConfirmModal({
+      title: 'Thoát không lưu?',
+      message: 'Quy trình có thay đổi chưa thể lưu (thiếu tiêu đề, mã hoặc bước công việc). Bạn có chắc muốn thoát mà không lưu?',
+      onConfirm: () => {
+        setUnsavedConfirmModal(null);
+        onCancel();
+      }
+    });
+  };
+
+  const handleSwitchVersion = async (targetId: string) => {
+    if (!targetId || targetId === processId) return;
+    if (isProcessEditable) {
+      const ok = await autoSave.flushBeforeAction({ silent: true });
+      if (!ok) {
+        setUnsavedConfirmModal({
+          title: 'Thoát không lưu?',
+          message: 'Quy trình có thay đổi chưa thể lưu. Bạn có chắc muốn chuyển phiên bản mà không lưu?',
+          onConfirm: () => {
+            setUnsavedConfirmModal(null);
+            if (onOpenDraft) onOpenDraft(targetId);
+            else onSaveSuccess(targetId, { silent: true });
+          }
+        });
+        return;
+      }
+    }
+    if (onOpenDraft) onOpenDraft(targetId);
+    else onSaveSuccess(targetId, { silent: true });
+  };
+
+  const handlePreviewProcess = async () => {
+    if (!processId || !onPreview) return;
+    if (isProcessEditable) {
+      const ok = await autoSave.flushBeforeAction({ silent: true });
+      if (!ok) {
+        setUnsavedConfirmModal({
+          title: 'Thoát không lưu?',
+          message: 'Quy trình có thay đổi chưa thể lưu. Bạn có chắc muốn chuyển sang chế độ xem mà không lưu?',
+          onConfirm: () => {
+            setUnsavedConfirmModal(null);
+            onPreview(processId);
+          }
+        });
+        return;
+      }
+    }
+    onPreview(processId);
+  };
+
+  const normalizedVerDisplay = `v${major}.${minor}`;
+  const hasOverflowActions = Boolean(
+    (processId && status === 'Active') ||
+    (processId && hasPermission('version_document') && !isReadOnly)
+  );
+
   return (
-    <div>
-      <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
-
-        {/* Tab Selection Row containing Actions */}
-        <div style={{ 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center', 
-          borderBottom: '1px solid var(--neutral-border)', 
-          marginBottom: '1.5rem', 
-          flexWrap: 'wrap',
-          gap: '0.5rem'
-        }}>
-          <div style={{ display: 'flex', gap: '0.25rem', marginBottom: '-1px', alignItems: 'center' }}>
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 40,
+        display: 'flex',
+        flexDirection: 'column',
+        background: 'var(--neutral-bg)',
+        overflow: 'hidden'
+      }}
+    >
+      {/* 52px Studio Header */}
+      <header
+        style={{
+          height: '52px',
+          minHeight: '52px',
+          background: '#ffffff',
+          borderBottom: '1px solid var(--neutral-border)',
+          padding: '0 1rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexShrink: 0
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
             <button
-              onClick={onCancel}
-              className="btn btn-secondary"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '0.25rem',
-                borderRadius: '50%',
-                width: '28px',
-                height: '28px',
-                minWidth: '28px',
-                background: 'transparent',
-                border: '1px solid transparent',
-                color: 'var(--text-secondary)',
-                cursor: 'pointer',
-                marginRight: '0.5rem',
-                marginBottom: '4px',
-                transition: 'background 0.15s, color 0.15s'
-              }}
-              onMouseEnter={e => {
-                e.currentTarget.style.background = '#f1f5f9';
-                e.currentTarget.style.color = 'var(--text-primary)';
-                e.currentTarget.style.borderColor = '#e2e8f0';
-              }}
-              onMouseLeave={e => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = 'var(--text-secondary)';
-                e.currentTarget.style.borderColor = 'transparent';
-              }}
-              title="Cancel and Go Back"
+              type="button"
+              className="header-icon-btn"
+              onClick={() => { void handleRequestBack(); }}
+              title="Back"
+              aria-label="Back"
             >
-              <ArrowLeft size={14} />
+              <ArrowLeft size={17} />
             </button>
-            {(['general', 'workflow', 'form'] as const).map((tab) => {
-              const tabLabels: Record<string, string> = {
-                general: 'General',
-                workflow: `Workflow (${steps.length})`,
-                form: `Form (${workflowForms.length})`
-              };
-              return (
-                <button
-                  key={tab}
-                  onClick={() => handleTabChange(tab)}
-                  className="btn btn-secondary"
-                  style={{
-                    borderBottom: activeTab === tab ? '2px solid var(--primary)' : '2px solid transparent',
-                    borderRadius: '4px 4px 0 0',
-                    background: activeTab === tab ? '#ffffff' : 'transparent',
-                    boxShadow: 'none',
-                    fontWeight: activeTab === tab ? 600 : 400,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    padding: '0.4rem 0.75rem',
-                    fontSize: '0.82rem',
-                    borderLeft: 'none',
-                    borderRight: 'none',
-                    borderTop: 'none'
-                  }}
-                >
-                  {tabLabels[tab]}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Compact Action Buttons on the right side of the Tab Row */}
-          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', paddingBottom: '0.3rem' }}>
-            {processId && hasPermission('version_document') && !isReadOnly && (
-              <button 
-                className="btn btn-outline-danger btn-sm" 
-                onClick={handleDeleteProcess} 
-                disabled={saving}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', padding: '0.25rem 0.5rem', fontSize: '0.75rem', margin: 0 }}
-                title="Delete this draft version"
-              >
-                <Trash2 size={13} />
-                Delete
-              </button>
-            )}
             {!isReadOnly && (
-              <button 
-                className="btn btn-primary btn-sm" 
-                onClick={handleSave} 
-                disabled={saving}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', padding: '0.25rem 0.6rem', fontSize: '0.75rem', margin: 0 }}
-              >
-                <Save size={13} />
-                {saving ? 'Saving...' : 'Save'}
-              </button>
+              <AutoSaveButton
+                saveState={autoSave.saveState}
+                isDirty={autoSave.isDirty}
+                errorMessage={autoSave.lastError}
+                disabled={saving || Boolean(activeFormToBuild)}
+                shortcutEnabled={!activeFormToBuild}
+                onSave={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+              />
             )}
           </div>
-        </div>
 
-        {/* TAB 1: GENERAL (UNIFIED PROFILE, STATUS & LIFECYCLE) */}
-        {activeTab === 'general' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <fieldset style={{ border: 'none', padding: 0, margin: 0 }} disabled={isReadOnly}>
-              <div className="paper-card" style={{ border: '1px solid var(--neutral-border)', borderRadius: '8px', padding: '1.25rem 1.5rem', background: '#ffffff', boxShadow: 'var(--shadow-sm)', marginBottom: 0 }}>
-                {/* ID* (30%) & Title* (70%) */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(200px, 260px) 1fr', gap: '1rem', marginBottom: '1.25rem' }}>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>ID*</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 3S-OEM"
-                      value={processCode}
-                      onChange={(e) => setProcessCode(e.target.value)}
-                      disabled={status !== 'Draft' || isReadOnly}
-                      style={{
-                        fontFamily: 'monospace',
-                        fontSize: '0.85rem',
-                        padding: '0.6rem 0.85rem',
-                        borderRadius: 'var(--component-radius)',
-                        border: '1px solid #d1d5db',
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        backgroundColor: (status !== 'Draft' || isReadOnly) ? '#f1f5f9' : '#ffffff'
-                      }}
-                    />
-                  </div>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Title*</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Cleaning-in-Place (CIP) Fermentation Tank"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      style={{
-                        fontSize: '0.95rem',
-                        fontWeight: 600,
-                        padding: '0.6rem 0.85rem',
-                        borderRadius: 'var(--component-radius)',
-                        border: '1px solid #d1d5db',
-                        width: '100%',
-                        boxSizing: 'border-box'
-                      }}
-                    />
-                  </div>
-                </div>
+          <input
+            type="text"
+            aria-label="Process ID"
+            placeholder="PROC-ID"
+            value={processCode}
+            disabled={status !== 'Draft' || isReadOnly}
+            onChange={(e) => setProcessCode(e.target.value)}
+            size={Math.min(18, Math.max(5, (processCode || 'PROC-ID').length))}
+            style={{
+              fontFamily: 'monospace',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: 'var(--text-secondary)',
+              background: 'transparent',
+              border: '1px solid transparent',
+              borderRadius: '6px',
+              padding: '0.2rem 0.25rem',
+              margin: 0,
+              width: 'auto',
+              maxWidth: '140px',
+              outline: 'none',
+              flexShrink: 0
+            }}
+            onFocus={(e) => {
+              if (status === 'Draft' && !isReadOnly) {
+                e.currentTarget.style.borderColor = 'var(--neutral-border)';
+                e.currentTarget.style.background = '#ffffff';
+              }
+            }}
+            onBlur={(e) => {
+              e.currentTarget.style.borderColor = 'transparent';
+              e.currentTarget.style.background = 'transparent';
+            }}
+          />
 
-                <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-                  <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Description</label>
-                  <textarea
-                    rows={3}
-                    placeholder="Summarize the core goal of this workflow and when it should be executed..."
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '0.6rem 0.85rem',
-                      fontFamily: 'inherit',
-                      fontSize: '0.9rem',
-                      background: '#ffffff',
-                      border: '1px solid #d1d5db',
-                      borderRadius: 'var(--component-radius)',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
+          <input
+            type="text"
+            aria-label="Process title"
+            placeholder="Untitled Process"
+            value={title}
+            disabled={isReadOnly}
+            onChange={(e) => setTitle(e.target.value)}
+            size={Math.min(44, Math.max(12, (title || 'Untitled Process').length))}
+            style={{
+              fontSize: '0.94rem',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              background: 'transparent',
+              border: '1px solid transparent',
+              borderRadius: '6px',
+              padding: '0.2rem 0.3rem',
+              margin: 0,
+              width: 'auto',
+              minWidth: '120px',
+              maxWidth: '400px',
+              flex: '0 1 auto',
+              outline: 'none'
+            }}
+            onFocus={(e) => {
+              if (!isReadOnly) {
+                e.currentTarget.style.borderColor = 'var(--neutral-border)';
+                e.currentTarget.style.background = '#ffffff';
+              }
+            }}
+            onBlur={(e) => {
+              e.currentTarget.style.borderColor = 'transparent';
+              e.currentTarget.style.background = 'transparent';
+            }}
+          />
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
-                    <label className="form-label" style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', margin: 0 }}>
-                      Roles*
-                    </label>
-                {!isReadOnly && roles.length > 1 && (
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', userSelect: 'none' }}>
-                    Kéo thả để sắp xếp thứ tự swimlane
-                  </span>
-                )}
-              </div>
-              <div 
-                style={{ 
-                  display: 'flex', 
-                  flexWrap: 'wrap', 
-                  alignItems: 'center', 
-                  gap: '0.4rem', 
-                  padding: '0.4rem 0.5rem', 
-                  border: roleError ? '1px solid #ef4444' : '1px solid var(--neutral-border)', 
-                  borderRadius: 'var(--component-radius)', 
-                  minHeight: '42px', 
-                  background: '#ffffff',
-                  boxShadow: 'inset 0 1px 2px rgba(0, 0, 0, 0.02)',
-                  transition: 'border-color 0.15s ease'
-                }}
-              >
-                {roles.map((role, idx) => {
-                  const isEditing = editingRoleIndex === idx;
-                  if (isEditing) {
-                    return (
-                      <div
-                        key={idx}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          backgroundColor: 'var(--primary-bg, #f0fdfa)',
-                          border: '1.5px solid var(--primary)',
-                          borderRadius: '4px',
-                          padding: '0.15rem 0.4rem',
-                          gap: '0.3rem'
-                        }}
-                      >
-                        <input
-                          type="text"
-                          autoFocus
-                          value={editingRoleText}
-                          onChange={(e) => {
-                            setEditingRoleText(e.target.value);
-                            setRoleError('');
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleCommitRenameRole(idx);
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              handleCancelRenameRole();
-                            }
-                          }}
-                          onBlur={() => handleCommitRenameRole(idx)}
-                          style={{
-                            border: 'none',
-                            background: 'transparent',
-                            outline: 'none',
-                            fontSize: '0.8rem',
-                            fontWeight: 600,
-                            color: 'var(--text-primary)',
-                            width: `${Math.max(editingRoleText.length * 8 + 16, 50)}px`,
-                            maxWidth: '180px',
-                            padding: 0
-                          }}
-                        />
-                      </div>
-                    );
-                  }
+          <button
+            ref={versionsBtnRef}
+            type="button"
+            className="contract-ghost-btn"
+            onClick={() => {
+              if (!versionsPopoverOpen && versionsBtnRef.current) {
+                setVersionsAnchorRect(versionsBtnRef.current.getBoundingClientRect());
+              }
+              setVersionsPopoverOpen(v => !v);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              padding: '0.25rem 0.45rem',
+              fontSize: '0.78rem',
+              fontFamily: 'monospace',
+              fontWeight: 600,
+              flexShrink: 0
+            }}
+            title="Versions"
+          >
+            <span>{normalizedVerDisplay}</span>
+            <ChevronDown size={12} />
+          </button>
 
-                  const isDragging = draggedRoleIndex === idx;
-                  const isDragOver = dragOverRoleIndex === idx && draggedRoleIndex !== idx;
-
-                  return (
-                    <span 
-                      key={role} 
-                      className="badge" 
-                      draggable={!isReadOnly && editingRoleIndex === null}
-                      onDragStart={(e) => {
-                        if (isReadOnly || editingRoleIndex !== null) return;
-                        setDraggedRoleIndex(idx);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', String(idx));
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverRoleIndex !== idx) {
-                          setDragOverRoleIndex(idx);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverRoleIndex === idx) {
-                          setDragOverRoleIndex(null);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (draggedRoleIndex !== null && draggedRoleIndex !== idx) {
-                          handleReorderRoles(draggedRoleIndex, idx);
-                        }
-                        setDraggedRoleIndex(null);
-                        setDragOverRoleIndex(null);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedRoleIndex(null);
-                        setDragOverRoleIndex(null);
-                      }}
-                      title={!isReadOnly ? "Kéo thả để đổi thứ tự swimlane | Nhấp để đổi tên" : undefined}
-                      style={{ 
-                        backgroundColor: isDragOver ? '#0f766e' : 'var(--primary)', 
-                        color: '#ffffff', 
-                        padding: '0.25rem 0.5rem', 
-                        display: 'inline-flex', 
-                        alignItems: 'center', 
-                        gap: '0.3rem',
-                        textTransform: 'none',
-                        fontWeight: 500,
-                        fontSize: '0.8rem',
-                        borderRadius: '4px',
-                        boxShadow: isDragOver ? '0 0 0 2px #0d9488' : '0 1px 2px rgba(0,0,0,0.05)',
-                        opacity: isDragging ? 0.45 : 1,
-                        cursor: !isReadOnly ? 'grab' : 'default',
-                        userSelect: 'none',
-                        transition: 'opacity 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease'
-                      }}
-                    >
-                      {!isReadOnly && (
-                        <span 
-                          style={{ 
-                            display: 'inline-flex', 
-                            alignItems: 'center', 
-                            opacity: 0.65, 
-                            cursor: 'grab',
-                            pointerEvents: 'none' 
-                          }}
-                        >
-                          <GripVertical size={12} />
-                        </span>
-                      )}
-                      <span 
-                        onClick={() => !isReadOnly && handleStartRenameRole(role, idx)}
-                        style={{ cursor: !isReadOnly ? 'pointer' : 'default' }}
-                      >
-                        {role}
-                      </span>
-                      {!isReadOnly && (
-                        <button 
-                          type="button" 
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={() => handleStartRenameRole(role, idx)}
-                          title="Đổi tên vai trò"
-                          style={{ 
-                            border: 'none', 
-                            background: 'transparent', 
-                            color: 'rgba(255, 255, 255, 0.75)', 
-                            cursor: 'pointer', 
-                            padding: 0,
-                            display: 'flex',
-                            alignItems: 'center'
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.color = '#ffffff'; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.color = 'rgba(255, 255, 255, 0.75)'; }}
-                        >
-                          <Edit2 size={11} />
-                        </button>
-                      )}
-                      {!isReadOnly && (
-                        <button 
-                          type="button" 
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={() => handleDeleteRole(role)}
-                          title="Xóa vai trò"
-                          style={{ 
-                            border: 'none', 
-                            background: 'transparent', 
-                            color: 'rgba(255, 255, 255, 0.75)', 
-                            cursor: 'pointer', 
-                            padding: 0,
-                            lineHeight: 1,
-                            fontSize: '0.9rem',
-                            display: 'flex',
-                            alignItems: 'center'
-                          }}
-                          onMouseEnter={(e) => { e.currentTarget.style.color = '#ffffff'; }}
-                          onMouseLeave={(e) => { e.currentTarget.style.color = 'rgba(255, 255, 255, 0.75)'; }}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </span>
-                  );
-                })}
-
-                {!isReadOnly && (
-                  <input
-                    type="text"
-                    placeholder={roles.length === 0 ? "Nhập tên vai trò và nhấn Enter..." : "+ Thêm vai trò (nhấn Enter)..."}
-                    value={newRoleInput}
-                    onChange={(e) => {
-                      setNewRoleInput(e.target.value);
-                      setRoleError('');
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ',') {
-                        e.preventDefault();
-                        handleAddRole();
-                      }
-                    }}
-                    style={{
-                      border: 'none',
-                      outline: 'none',
-                      background: 'transparent',
-                      padding: '0.2rem 0.4rem',
-                      fontSize: '0.825rem',
-                      flex: '1 1 140px',
-                      minWidth: '120px',
-                      color: 'var(--text-primary)'
-                    }}
-                  />
-                )}
-              </div>
-
-              {roleError && (
-                <div style={{ color: '#ef4444', fontSize: '0.75rem', marginTop: '0.35rem', fontWeight: 500 }}>
-                  {roleError}
-                </div>
-              )}
-            </div>
-
-
-              </div>
-            </fieldset>
-
-            {/* Section A: Version Card + Lifecycle Actions */}             {/* Gộp toàn bộ thành một Toolbar ngang duy nhất */}
-             <div style={{
-               display: 'flex',
-               justifyContent: 'space-between',
-               alignItems: 'center',
-               padding: '0.65rem 1rem',
-               background: '#f8fafc',
-               border: '1px solid var(--neutral-border)',
-               borderRadius: '8px',
-               gap: '1rem',
-               flexWrap: 'wrap'
-             }}>
-               {/* Bên trái: Các trường nhập liệu nhanh (Version & Effective Date) */}
-               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-                 {/* Phiên bản */}
-                 {(status === 'Draft' || status === 'Pending Review') ? (
-                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                     <span style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>V</span>
-                     <input 
-                       type="number" 
-                       min="0"
-                       value={major} 
-                       onChange={(e) => setVersion(`v${parseInt(e.target.value, 10) || 0}.${minor}`)} 
-                       style={{ 
-                         width: '40px', 
-                         padding: '0.15rem 0.25rem', 
-                         fontSize: '0.8rem', 
-                         border: '1px solid var(--neutral-border)', 
-                         borderRadius: '4px',
-                         textAlign: 'center',
-                         fontWeight: 700
-                       }} 
-                     />
-                     <span style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>.</span>
-                     <input 
-                       type="number" 
-                       min="0"
-                       value={minor} 
-                       onChange={(e) => setVersion(`v${major}.${parseInt(e.target.value, 10) || 0}`)} 
-                       style={{ 
-                         width: '40px', 
-                         padding: '0.15rem 0.25rem', 
-                         fontSize: '0.8rem', 
-                         border: '1px solid var(--neutral-border)', 
-                         borderRadius: '4px',
-                         textAlign: 'center',
-                         fontWeight: 700
-                       }} 
-                     />
-                   </div>
-                 ) : (
-                    <span style={{ fontWeight: 700, fontSize: '0.85rem', color: 'var(--text-primary)' }}>
-                      {/^[vV]/.test(version || '') ? 'V' + (version || '').trim().slice(1) : 'V' + (version || '').trim()}
-                    </span>
-                 )}
-
-                 {/* Ngày hiệu lực */}
-                 {(status === 'Draft' || status === 'Pending Review') ? (
-                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', borderLeft: '1px solid #e2e8f0', paddingLeft: '1rem' }}>
-                     <DateInput
-                       value={sopSignoffs.effectiveDate || ''}
-                       onChange={(iso) => setSopSignoffs(prev => ({ ...prev, effectiveDate: iso }))}
-                       style={{
-                         padding: '0.15rem 0.25rem',
-                         fontSize: '0.8rem',
-                         border: 'none',
-                         background: 'transparent',
-                         outline: 'none',
-                         color: 'var(--text-primary)',
-                         width: '132px'
-                       }}
-                     />
-                   </div>
-                 ) : (
-                   sopSignoffs.effectiveDate && (
-                     <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', borderLeft: '1px solid #e2e8f0', paddingLeft: '1rem', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                       <Calendar size={12} />
-                       Effective: <strong style={{ color: 'var(--text-secondary)' }}>{formatDateBySetting(sopSignoffs.effectiveDate, dateFormat)}</strong>
-                     </span>
-                   )
-                 )}
-               </div>
-
-               {/* Bên phải: Luồng trạng thái tích hợp các hành động nhỏ gọn */}
-               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                 {/* DRAFT */}
-                 <span style={{
-                   padding: '0.2rem 0.45rem',
-                   borderRadius: '4px',
-                   fontWeight: 700,
-                   fontSize: '0.68rem',
-                   textTransform: 'uppercase',
-                   background: status === 'Draft' ? '#fffbeb' : '#f1f5f9',
-                   color: status === 'Draft' ? '#b45309' : '#94a3b8',
-                   border: status === 'Draft' ? '1px solid #fde68a' : '1px solid #e2e8f0',
-                   letterSpacing: '0.5px'
-                 }}>
-                   Draft
-                 </span>
-
-                 <span style={{ color: '#94a3b8', display: 'flex', alignItems: 'center' }}>
-                   {status === 'Draft' ? (
-                     <button
-                       className="btn btn-primary btn-sm hover-card-bg"
-                       onClick={handleSubmitForReview}
-                       disabled={versionActionLoading}
-                       style={{
-                         padding: '0.2rem 0.5rem',
-                         fontSize: '0.68rem',
-                         margin: '0 0.25rem',
-                         display: 'inline-flex',
-                         alignItems: 'center',
-                         gap: '0.2rem',
-                         background: 'var(--primary)',
-                         border: '1px solid var(--primary)',
-                         color: '#ffffff',
-                         borderRadius: '4px',
-                         boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
-                         fontWeight: 700,
-                         textTransform: 'uppercase',
-                         letterSpacing: '0.5px'
-                       }}
-                     >
-                       Submit →
-                     </button>
-                   ) : (
-                     '→'
-                   )}
-                 </span>
-
-                 {/* PENDING REVIEW */}
-                 <span style={{
-                   padding: '0.2rem 0.45rem',
-                   borderRadius: '4px',
-                   fontWeight: 700,
-                   fontSize: '0.68rem',
-                   textTransform: 'uppercase',
-                   background: status === 'Pending Review' ? '#eff6ff' : '#f1f5f9',
-                   color: status === 'Pending Review' ? '#1d4ed8' : '#94a3b8',
-                   border: status === 'Pending Review' ? '1px solid #bfdbfe' : '1px solid #e2e8f0',
-                   letterSpacing: '0.5px'
-                 }}>
-                   Review
-                 </span>
-
-                 <span style={{ color: '#94a3b8', display: 'flex', alignItems: 'center' }}>
-                   {(status === 'Draft' || status === 'Pending Review') ? (
-                     <button
-                       className="btn btn-primary btn-sm hover-card-bg"
-                       onClick={handleActivateVersion}
-                       disabled={versionActionLoading}
-                       style={{
-                         padding: '0.2rem 0.5rem',
-                         fontSize: '0.68rem',
-                         margin: '0 0.25rem',
-                         display: 'inline-flex',
-                         alignItems: 'center',
-                         gap: '0.2rem',
-                         background: 'var(--primary)',
-                         border: '1px solid var(--primary)',
-                         color: '#ffffff',
-                         borderRadius: '4px',
-                         boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
-                         fontWeight: 700,
-                         textTransform: 'uppercase',
-                         letterSpacing: '0.5px'
-                       }}
-                     >
-                       Activate →
-                     </button>
-                   ) : (
-                     '→'
-                   )}
-                 </span>
-
-                 {/* ACTIVE */}
-                 <span style={{
-                   padding: '0.2rem 0.45rem',
-                   borderRadius: '4px',
-                   fontWeight: 700,
-                   fontSize: '0.68rem',
-                   textTransform: 'uppercase',
-                   background: status === 'Active' ? '#ecfdf5' : '#f1f5f9',
-                   color: status === 'Active' ? '#047857' : '#94a3b8',
-                   border: status === 'Active' ? '1px solid #a7f3d0' : '1px solid #e2e8f0',
-                   letterSpacing: '0.5px'
-                 }}>
-                   Active
-                 </span>
-
-                 <span style={{ color: '#94a3b8' }}>→</span>
-
-                 {/* RETIRED */}
-                 <span style={{
-                   padding: '0.2rem 0.45rem',
-                   borderRadius: '4px',
-                   fontWeight: 700,
-                   fontSize: '0.68rem',
-                   textTransform: 'uppercase',
-                   background: status === 'Retired' ? '#fef2f2' : '#f1f5f9',
-                   color: status === 'Retired' ? '#b91c1c' : '#94a3b8',
-                   border: status === 'Retired' ? '1px solid #fecaca' : '1px solid #e2e8f0',
-                   letterSpacing: '0.5px'
-                 }}>
-                   Retired
-                 </span>
-
-                 {/* Các nút hành động đặc biệt ở cuối nếu cần (New Version/Retire) */}
-                 {processId && (
-                   <div style={{ display: 'flex', gap: '0.35rem', borderLeft: '1px solid #e2e8f0', paddingLeft: '0.5rem', marginLeft: '0.25rem' }}>
-                     {(status === 'Active' || status === 'Pending Review') && (
-                       <button
-                         className="btn btn-secondary btn-sm"
-                         onClick={handleCreateNewDraftEditor}
-                         disabled={versionActionLoading}
-                       style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', padding: '0.2rem 0.45rem', fontSize: '0.68rem', margin: 0, textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}
-                       >
-                         <Plus size={11} /> New Draft
-                       </button>
-                     )}
-                     {status === 'Retired' && (
-                       <button
-                         type="button"
-                         className="btn btn-outline-success btn-sm"
-                         onClick={handleReactivateVersion}
-                         disabled={versionActionLoading}
-                         style={{ 
-                           display: 'inline-flex', 
-                           alignItems: 'center', 
-                           gap: '0.25rem', 
-                           padding: '0.2rem 0.45rem', 
-                           fontSize: '0.68rem', 
-                           margin: 0, 
-                           textTransform: 'uppercase', 
-                           fontWeight: 700, 
-                           letterSpacing: '0.5px',
-                           color: '#16a34a',
-                           borderColor: '#bbf7d0',
-                           background: '#f0fdf4'
-                         }}
-                       >
-                         <RotateCcw size={11} /> Reactivate
-                       </button>
-                     )}
-                     {status === 'Active' && (
-                       <button
-                         className="btn btn-outline-danger btn-sm"
-                         onClick={handleRetireVersion}
-                         disabled={versionActionLoading}
-                         style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', padding: '0.2rem 0.45rem', fontSize: '0.68rem', margin: 0, textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}
-                       >
-                         <XCircle size={11} /> Retire
-                       </button>
-                     )}
-                   </div>
-                 )}
-               </div>
-             </div>
-
-            {/* Section B+C: Sign-off Setup + Version History */}
-            <div style={{
-              backgroundColor: 'var(--neutral-card)',
-              border: '1px solid var(--neutral-border)',
-              borderRadius: '8px',
-              padding: '1.25rem 1.5rem',
-              boxShadow: 'var(--shadow-sm)',
-              position: 'relative',
-              overflow: 'hidden'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.65rem' }}>
-                <Shield size={13} style={{ color: 'var(--primary)' }} />
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>Sign-off Setup</span>
-              </div>
-
-              <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '0.5rem' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', paddingBottom: '0.35rem', fontSize: '0.68rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', width: '22%' }}>Role</th>
-                      <th style={{ textAlign: 'left', paddingBottom: '0.35rem', fontSize: '0.68rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', width: '35%', paddingLeft: '0.4rem' }}>Name</th>
-                      <th style={{ textAlign: 'left', paddingBottom: '0.35rem', fontSize: '0.68rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', paddingLeft: '0.4rem' }}>Work Title</th>
-                      <th style={{ width: '30px' }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                  {signoffRows.map((row, idx) => (
-                    <tr key={idx} style={{ borderTop: idx === 0 ? 'none' : '1px solid rgba(0,0,0,0.05)' }}>
-                      <td style={{ padding: '0.25rem 0', verticalAlign: 'middle' }}>
-                        <input
-                          type="text"
-                          placeholder="e.g. Author"
-                          value={row.role}
-                          onChange={(e) => {
-                            const next = [...signoffRows];
-                            next[idx] = { ...next[idx], role: e.target.value };
-                            setSignoffRows(next);
-                          }}
-                          style={{ padding: '0.25rem 0.4rem', fontSize: '0.8rem', margin: 0, width: '100%', background: '#ffffff', fontWeight: 600 }}
-                        />
-                      </td>
-                      <td style={{ padding: '0.25rem 0.35rem', verticalAlign: 'middle' }}>
-                        <input
-                          type="text"
-                          placeholder="Full name"
-                          value={row.name}
-                          onChange={(e) => {
-                            const next = [...signoffRows];
-                            next[idx] = { ...next[idx], name: e.target.value };
-                            setSignoffRows(next);
-                          }}
-                          style={{ padding: '0.25rem 0.4rem', fontSize: '0.8rem', margin: 0, width: '100%' }}
-                        />
-                      </td>
-                      <td style={{ padding: '0.25rem 0.35rem', verticalAlign: 'middle' }}>
-                        <input
-                          type="text"
-                          placeholder="Work title"
-                          value={row.title}
-                          onChange={(e) => {
-                            const next = [...signoffRows];
-                            next[idx] = { ...next[idx], title: e.target.value };
-                            setSignoffRows(next);
-                          }}
-                          style={{ padding: '0.25rem 0.4rem', fontSize: '0.8rem', margin: 0, width: '100%' }}
-                        />
-                      </td>
-                      <td style={{ width: '30px', padding: '0.25rem 0 0.25rem 0.3rem', textAlign: 'center', verticalAlign: 'middle' }}>
-                        {signoffRows.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setSignoffRows(prev => prev.filter((_, i) => i !== idx))}
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: '0.15rem', display: 'flex', alignItems: 'center', borderRadius: '4px' }}
-                            title="Remove row"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                  </tbody>
-                </table>
-
+          {!isReadOnly && (
+            autoSave.saveState === 'saving' ? (
+              <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                Saving...
+              </span>
+            ) : autoSave.saveState === 'error' ? (
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setSignoffRows(prev => [...prev, { role: '', name: '', title: '' }])}
-                style={{ padding: '0.2rem 0.6rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+                onClick={() => { void autoSave.saveNow({ silent: false, force: true }); }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--danger)',
+                  fontSize: '0.73rem',
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  padding: '0.15rem 0.35rem',
+                  margin: 0,
+                  borderRadius: '4px',
+                  flexShrink: 0
+                }}
               >
-                <Plus size={12} /> Add Row
+                Save failed · Retry
               </button>
+            ) : null
+          )}
+        </div>
 
-              {/* Divider */}
-              <div style={{ borderTop: '1px solid var(--neutral-border)', margin: '0.85rem 0 0.7rem' }} />
-
-              {/* Version History — inline */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.55rem' }}>
-                <GitBranch size={13} style={{ color: '#94a3b8' }} />
-                <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px', color: 'var(--text-secondary)' }}>Version History</span>
-              </div>
-
-              {/* Version History list */}
-              {allVersions.length === 0 ? (
-                <div style={{ padding: '0.65rem 1rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.8rem', border: '1px dashed var(--neutral-border)', borderRadius: '5px' }}>
-                  No version history available.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-                  {allVersions.map((v) => {
-                    const vStatus = v.status || 'Active';
-                    const isCurrent = v.id === processId;
-                    const vColors = {
-                         'Draft': { bg: '#f3f4f6', text: '#4b5563', border: '#d1d5db' },
-                      'Pending Review': { bg: '#fef3c7', text: '#92400e', border: '#fcd34d' },
-                      'Active': { bg: '#d1fae5', text: '#065f46', border: '#6ee7b7' },
-                      'Retired': { bg: '#fee2e2', text: '#991b1b', border: '#fca5a5' },
-                      'Superseded': { bg: '#e5e7eb', text: '#374151', border: '#d1d5db' },
-                    }[vStatus] || { bg: '#e5e7eb', text: '#4b5563', border: '#cbd5e1' };
-                    return (
-                      <div
-                        key={v.id}
-                        onClick={!isCurrent ? () => onOpenDraft ? onOpenDraft(v.id) : onSaveSuccess(v.id) : undefined}
-                        style={{
-                          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                          padding: '0.4rem 0.7rem',
-                          background: isCurrent ? '#f0fdfa' : '#f9fafb',
-                          borderRadius: '5px',
-                          border: isCurrent ? '1px solid #99f6e4' : '1px solid var(--neutral-border)',
-                          fontSize: '0.78rem',
-                          cursor: isCurrent ? 'default' : 'pointer',
-                          transition: 'background 0.15s, border-color 0.15s',
-                        }}
-                        onMouseEnter={e => { if (!isCurrent) { e.currentTarget.style.background = '#e0f2fe'; e.currentTarget.style.borderColor = '#7dd3fc'; } }}
-                        onMouseLeave={e => { if (!isCurrent) { e.currentTarget.style.background = '#f9fafb'; e.currentTarget.style.borderColor = 'var(--neutral-border)'; } }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flex: 1, minWidth: 0 }}>
-                          <span style={{ fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-                            {/^[vV]/.test(v.version || '') ? 'V' + (v.version || '').trim().slice(1) : 'V' + (v.version || '').trim()}
-                          </span>
-
-                          <span className="badge" style={{ backgroundColor: vColors.bg, color: vColors.text, border: `1px solid ${vColors.border}`, fontSize: '0.65rem', padding: '0.05rem 0.35rem', textTransform: 'uppercase', fontWeight: 700 }}>{vStatus}</span>
-                           {v.sopSignoffs?.effectiveDate ? (
-                            <span style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '0.2rem' }} title="Effective Date">
-                              <Calendar size={11} /> {formatDMY(v.sopSignoffs.effectiveDate)}
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              Updated: {formatDMY(v.lastUpdated)}
-                            </span>
-                          )}
-                        </div>
-                        {!isCurrent && (
-                          <span style={{ color: '#94a3b8', fontSize: '0.75rem', marginLeft: '0.5rem', flexShrink: 0 }}>→</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: WORKFLOW BUILDER */}
-        {activeTab === 'workflow' && (
-          <fieldset style={{ border: 'none', padding: 0, margin: 0 }} disabled={isReadOnly}>
-            <div>
-            <div style={{ marginBottom: '1.5rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem' }}>
-                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  Process Flowchart
+        {/* Right: 32px Lifecycle Stepper Tray + Coordinate-Locked Mode & Workspace Cluster */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+          <div className="lifecycle-stepper-tray" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+            {status === 'Draft' ? (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.28rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <span className="process-draft-ring" aria-hidden="true" />
+                  <span>Draft</span>
                 </span>
-                {processId ? (
-                  <div style={{ display: 'flex', gap: '0.25rem', background: '#f1f5f9', padding: '2px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                <ChevronRight size={12} style={{ color: 'var(--text-muted)', opacity: 0.55 }} />
+                <button
+                  type="button"
+                  disabled={!processId || versionActionLoading}
+                  onClick={handleSubmitForReview}
+                  title="Submit for review"
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    padding: '0 0.25rem',
+                    height: '26px',
+                    margin: 0,
+                    borderRadius: '5px',
+                    fontSize: '0.77rem',
+                    fontWeight: 500,
+                    color: processId ? 'var(--text-secondary)' : 'var(--text-muted)',
+                    cursor: !processId || versionActionLoading ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Review
+                </button>
+                <ChevronRight size={12} style={{ color: 'var(--text-muted)', opacity: 0.55 }} />
+                <button
+                  type="button"
+                  disabled={!processId || versionActionLoading}
+                  onClick={handleActivateVersion}
+                  style={{
+                    height: '26px',
+                    padding: '0 0.7rem',
+                    margin: 0,
+                    fontSize: '0.77rem',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: processId ? 'var(--primary)' : 'rgba(16, 163, 163, 0.35)',
+                    color: '#ffffff',
+                    cursor: !processId || versionActionLoading ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Activate
+                </button>
+              </>
+            ) : status === 'Pending Review' ? (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.24rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <Check size={12} strokeWidth={2.5} style={{ color: 'var(--primary)' }} />
+                  <span>Draft</span>
+                </span>
+                <ChevronRight size={12} style={{ color: 'var(--primary)', opacity: 0.75 }} />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.26rem', fontSize: '0.77rem', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+                  <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#3b82f6', display: 'inline-block' }} />
+                  <span>Review</span>
+                </span>
+                <ChevronRight size={12} style={{ color: 'var(--primary)', opacity: 0.75 }} />
+                <button
+                  type="button"
+                  disabled={!processId || versionActionLoading}
+                  onClick={handleActivateVersion}
+                  style={{
+                    height: '26px',
+                    padding: '0 0.7rem',
+                    margin: 0,
+                    fontSize: '0.77rem',
+                    fontWeight: 600,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'var(--primary)',
+                    color: '#ffffff',
+                    cursor: versionActionLoading ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  Activate
+                </button>
+              </>
+            ) : status === 'Active' ? (
+              <>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.24rem', fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  <Check size={12} strokeWidth={2.5} style={{ color: 'var(--primary)' }} />
+                  <span>Active</span>
+                </span>
+                {processId && (
+                  <>
+                    <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.1rem' }} />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (bpmnViewMode === 'custom') {
-                          handleResetBpmnPositions();
-                        } else {
-                          setBpmnViewMode('auto');
-                        }
+                      disabled={versionActionLoading}
+                      onClick={handleCreateNewDraftEditor}
+                      style={{
+                        height: '24px',
+                        padding: '0 0.5rem',
+                        margin: 0,
+                        border: 'none',
+                        borderRadius: '5px',
+                        background: 'transparent',
+                        color: 'var(--primary)',
+                        fontSize: '0.76rem',
+                        fontWeight: 600,
+                        cursor: versionActionLoading ? 'not-allowed' : 'pointer',
+                        whiteSpace: 'nowrap'
                       }}
-                      className={`btn btn-sm ${bpmnViewMode === 'auto' ? 'btn-primary' : 'btn-secondary'}`}
-                      style={{ margin: 0, padding: '4px 8px', fontSize: '0.75rem', border: 'none', boxShadow: bpmnViewMode === 'auto' ? undefined : 'none', background: bpmnViewMode === 'auto' ? undefined : 'transparent' }}
                     >
-                      Auto-Layout
+                      New Draft
                     </button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span style={{ fontSize: '0.77rem', fontWeight: 500, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                  {status}
+                </span>
+                {status === 'Retired' && processId && (
+                  <>
+                    <span style={{ width: '1px', height: '14px', background: 'var(--neutral-border)', margin: '0 0.1rem' }} />
                     <button
                       type="button"
-                      onClick={() => setBpmnViewMode('custom')}
-                      className={`btn btn-sm ${bpmnViewMode === 'custom' ? 'btn-primary' : 'btn-secondary'}`}
-                      style={{ margin: 0, padding: '4px 8px', fontSize: '0.75rem', border: 'none', boxShadow: bpmnViewMode === 'custom' ? undefined : 'none', background: bpmnViewMode === 'custom' ? undefined : 'transparent' }}
+                      disabled={versionActionLoading}
+                      onClick={handleReactivateVersion}
+                      style={{
+                        height: '24px',
+                        padding: '0 0.55rem',
+                        margin: 0,
+                        border: 'none',
+                        borderRadius: '5px',
+                        background: 'var(--primary)',
+                        color: '#ffffff',
+                        fontSize: '0.76rem',
+                        fontWeight: 600,
+                        cursor: versionActionLoading ? 'not-allowed' : 'pointer',
+                        whiteSpace: 'nowrap'
+                      }}
                     >
-                      Custom Layout
+                      Reactivate
                     </button>
-                  </div>
-                ) : (
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-                    (Save process first to enable custom layout designer)
-                  </span>
+                  </>
                 )}
+              </>
+            )}
+          </div>
+
+          {hasOverflowActions && (
+            <button
+              ref={moreBtnRef}
+              type="button"
+              className="header-icon-btn"
+              title="More"
+              aria-label="More"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!moreMenuOpen && moreBtnRef.current) {
+                  setMoreAnchorRect(moreBtnRef.current.getBoundingClientRect());
+                }
+                setMoreMenuOpen(v => !v);
+              }}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+          )}
+
+          <span style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', margin: '0 0.05rem', flexShrink: 0 }} />
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            {processId && onPreview && (
+              <button
+                type="button"
+                className="header-icon-btn"
+                title="View"
+                aria-label="View"
+                onClick={() => { void handlePreviewProcess(); }}
+              >
+                <Eye size={15} />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`header-icon-btn ${activeSidebar === 'left' ? 'header-icon-btn--active' : ''}`}
+              onClick={toggleLeftSidebar}
+              title={activeSidebar === 'left' ? 'Hide General' : 'General'}
+              aria-label="Toggle General sidebar"
+              aria-pressed={activeSidebar === 'left'}
+            >
+              <PanelLeft size={16} />
+            </button>
+            <button
+              type="button"
+              className={`header-icon-btn ${activeSidebar === 'right' ? 'header-icon-btn--active' : ''}`}
+              title={activeSidebar === 'right' ? 'Hide Forms' : `Forms (${workflowForms.length})`}
+              aria-label="Toggle Forms sidebar"
+              aria-pressed={activeSidebar === 'right'}
+              onClick={toggleRightSidebar}
+            >
+              <PanelRight size={16} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* 3-Pane Studio Workspace (Left: General, Center: Workflow, Right: Forms) */}
+      <div className="process-studio-body">
+        <ProcessGeneralSidebar
+          isOpen={activeSidebar === 'left'}
+          onClose={closeSidebars}
+          isReadOnly={isReadOnly}
+          status={status}
+          description={description}
+          onChangeDescription={setDescription}
+          roles={roles}
+          editingRoleIndex={editingRoleIndex}
+          editingRoleText={editingRoleText}
+          setEditingRoleText={setEditingRoleText}
+          draggedRoleIndex={draggedRoleIndex}
+          setDraggedRoleIndex={setDraggedRoleIndex}
+          dragOverRoleIndex={dragOverRoleIndex}
+          setDragOverRoleIndex={setDragOverRoleIndex}
+          roleError={roleError}
+          setRoleError={setRoleError}
+          newRoleInput={newRoleInput}
+          setNewRoleInput={setNewRoleInput}
+          onAddRole={handleAddRole}
+          onStartRenameRole={handleStartRenameRole}
+          onCommitRenameRole={handleCommitRenameRole}
+          onCancelRenameRole={handleCancelRenameRole}
+          onDeleteRole={handleDeleteRole}
+          onReorderRoles={handleReorderRoles}
+          effectiveDate={sopSignoffs.effectiveDate || ''}
+          onChangeEffectiveDate={(iso) => setSopSignoffs(prev => ({ ...prev, effectiveDate: iso }))}
+          dateFormat={dateFormat}
+          signoffRows={signoffRows}
+          onChangeSignoffRows={setSignoffRows}
+        />
+
+        {/* Center Workflow Canvas */}
+        <main
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: '1.25rem 1.5rem 2.5rem'
+          }}
+        >
+          <div style={{ maxWidth: '1240px', margin: '0 auto' }}>
+            <fieldset style={{ border: 'none', padding: 0, margin: 0 }} disabled={isReadOnly}>
+              <div>
+                {/* Flowchart Hero Sheet */}
+                <div
+                  style={{
+                    border: '1px solid var(--neutral-border)',
+                    borderRadius: '10px',
+                    background: '#ffffff',
+                    boxShadow: 'var(--shadow-sm)',
+                    overflow: 'hidden',
+                    marginBottom: '1.25rem'
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: '0.5rem 0.85rem',
+                      borderBottom: '1px solid var(--neutral-border)',
+                      display: 'flex',
+                      justifyContent: 'flex-end',
+                      alignItems: 'center',
+                      gap: '0.5rem'
+                    }}
+                  >
+                    {processId ? (
+                      <div className="process-segmented-tray">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (bpmnViewMode === 'custom') {
+                              handleResetBpmnPositions();
+                            } else {
+                              setBpmnViewMode('auto');
+                            }
+                          }}
+                          className={`process-segmented-btn ${bpmnViewMode === 'auto' ? 'process-segmented-btn--active' : ''}`}
+                        >
+                          Auto-Layout
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBpmnViewMode('custom')}
+                          className={`process-segmented-btn ${bpmnViewMode === 'custom' ? 'process-segmented-btn--active' : ''}`}
+                        >
+                          Custom Layout
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                        (Save process first for custom layout)
+                      </span>
+                    )}
+
+                    {(bpmnViewMode === 'auto' || !processId || isReadOnly) && (
+                      <>
+                        <span style={{ width: '1px', height: '16px', background: 'var(--neutral-border)' }} />
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}>
+                          <button
+                            type="button"
+                            className="header-icon-btn"
+                            style={{ width: '28px', height: '28px' }}
+                            title="Copy image"
+                            aria-label="Copy image"
+                            onClick={() => { void viewerRef.current?.copy(); }}
+                          >
+                            <Copy size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="header-icon-btn"
+                            style={{ width: '28px', height: '28px' }}
+                            title="Download SVG"
+                            aria-label="Download SVG"
+                            onClick={() => { void viewerRef.current?.download(); }}
+                          >
+                            <Download size={14} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {Boolean(activeFormToBuild) ? null : bpmnViewMode === 'custom' && processId && !isReadOnly ? (
+                    <div style={{ padding: '0.75rem' }}>
+                      <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--neutral-text-muted)', fontSize: '0.875rem' }}>Đang tải trình chỉnh sửa sơ đồ...</div>}>
+                        <BpmnModelerComponent
+                          ref={modelerRef}
+                          xml={debouncedXml}
+                          onSavePositions={handleSaveBpmnPositions}
+                          onReset={handleResetBpmnPositions}
+                          isSaving={savingBpmn}
+                          processName={title}
+                        />
+                      </Suspense>
+                    </div>
+                  ) : (
+                    <div style={{ padding: '0.75rem' }}>
+                      <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--neutral-text-muted)', fontSize: '0.875rem' }}>Đang tải sơ đồ...</div>}>
+                        <BpmnViewerComponent
+                          ref={viewerRef}
+                          xml={debouncedXml}
+                          processName={title}
+                          showExportControls={false}
+                          embedded={true}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                </div>
+
+            {/* Step Hero Sheet */}
+            <div style={{
+              border: '1px solid var(--neutral-border)',
+              borderRadius: '10px',
+              background: '#ffffff',
+              boxShadow: 'var(--shadow-sm)',
+              overflow: 'visible'
+            }}>
+              <div style={{ 
+                display: 'grid', 
+                gridTemplateColumns: '44px 1fr 135px 150px 210px 36px', 
+                borderBottom: '1px solid var(--neutral-border)',
+                padding: '0.6rem 0.9rem',
+                alignItems: 'center',
+                fontWeight: 600,
+                fontSize: '0.7rem',
+                color: 'var(--text-muted)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                gap: '0.5rem'
+              }}>
+                <div>#</div>
+                <div>Action</div>
+                <div>Role</div>
+                <div>Shape</div>
+                <div>Next</div>
+                <div aria-label="Actions"></div>
               </div>
 
-              {bpmnViewMode === 'custom' && processId && !isReadOnly ? (
-                <div>
-                  <BpmnModelerComponent
-                    ref={modelerRef}
-                    xml={debouncedXml}
-                    onSavePositions={handleSaveBpmnPositions}
-                    onReset={handleResetBpmnPositions}
-                    isSaving={savingBpmn}
-                    processName={title}
-                  />
-                </div>
-              ) : (
-                <div>
-                   <BpmnViewerComponent xml={debouncedXml} processName={title} />
-                </div>
-              )}
-            </div>
+              {/* Rows list */}
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                {steps.map((step, index) => {
+                  const isGateway = step.bpmnShape === 'exclusive-gateway';
+                  const hasFormOption = step.bpmnShape === 'task' || !step.bpmnShape || step.bpmnShape === 'subprocess';
+                  const isStart = step.bpmnShape === 'start-event';
+                  const borderLeftColor = getStepLeftBorderColor(step);
 
-            <p style={{ fontSize: '0.9rem', marginBottom: '1rem' }}>
-              Define sequential actions. Each step generates a swimlane block representing task handoffs.
-            </p>
-            {/* Header Row */}
-            <div style={{ 
-              display: 'grid', 
-              gridTemplateColumns: '55px 1fr 170px 175px 240px 45px', 
-              background: '#f8fafc', 
-              border: '1px solid #cbd5e1',
-              borderRadius: '6px', 
-              padding: '0.6rem 0.75rem',
-              alignItems: 'center',
-              fontWeight: 600,
-              fontSize: '0.75rem',
-              color: 'var(--text-secondary)',
-              textTransform: 'uppercase',
-              letterSpacing: '0.5px',
-              marginBottom: '0.5rem',
-              gap: '0.5rem'
-            }}>
-              <div>#</div>
-              <div>Action Command*</div>
-              <div>Responsible Role</div>
-              <div>Shape & Color</div>
-              <div>Connects to</div>
-              <div style={{ textAlign: 'center' }}>Act</div>
-            </div>
-
-            {/* Rows list */}
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {steps.map((step, index) => {
-                const isGateway = step.bpmnShape === 'exclusive-gateway';
-                const hasFormOption = step.bpmnShape === 'task' || !step.bpmnShape || step.bpmnShape === 'subprocess';
-                const isStart = step.bpmnShape === 'start-event';
-                const borderLeftColor = getStepLeftBorderColor(step);
-
-                return (
-                  <React.Fragment key={step.id}>
-                    {/* Individual Step Card */}
-                    <div 
-                      draggable={!isReadOnly}
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('text/plain', index.toString());
-                        e.dataTransfer.effectAllowed = 'move';
-                        setDraggedStepIndex(index);
-                      }}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        if (dragOverStepIndex !== index) setDragOverStepIndex(index);
-                      }}
-                      onDragLeave={(e) => {
-                        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-                        if (dragOverStepIndex === index) setDragOverStepIndex(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const fromIdx = parseInt(e.dataTransfer.getData('text/plain'), 10);
-                        if (!isNaN(fromIdx) && fromIdx !== index) {
-                          reorderStep(fromIdx, index);
-                        }
-                        setDraggedStepIndex(null);
-                        setDragOverStepIndex(null);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedStepIndex(null);
-                        setDragOverStepIndex(null);
-                      }}
-                      style={{
-                        border: '1px solid #cbd5e1',
-                        borderLeft: `4px solid ${borderLeftColor}`,
-                        borderTop: dragOverStepIndex === index ? '2.5px solid var(--primary)' : '1px solid #cbd5e1',
-                        borderRadius: '6px',
-                        background: step.color || '#ffffff',
-                        marginBottom: '0.5rem',
-                        overflow: 'visible',
-                        opacity: draggedStepIndex === index ? 0.35 : 1,
-                        transform: dragOverStepIndex === index ? 'translateY(1px)' : 'none',
-                        boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
-                        position: 'relative'
-                      }}
-                    >
-                      {/* Main Row */}
-                      <div style={{ 
-                        display: 'grid', 
-                        gridTemplateColumns: '55px 1fr 170px 175px 240px 45px', 
-                        padding: '0.4rem 0.75rem',
-                        alignItems: 'center',
-                        background: 'transparent',
-                        gap: '0.5rem'
-                      }} className="step-table-row">
-                        {/* Step Number & Drag Handle */}
-                        <div 
-                          style={{ 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            gap: '0.2rem', 
-                            fontWeight: 600, 
-                            color: 'var(--text-muted)', 
-                            fontSize: '0.85rem',
-                            cursor: !isReadOnly ? 'grab' : 'default',
-                            userSelect: 'none'
-                          }}
-                          title={!isReadOnly ? "Kéo để sắp xếp lại vị trí" : undefined}
-                        >
-                          {!isReadOnly && <GripVertical size={13} style={{ color: '#94a3b8', flexShrink: 0 }} />}
-                          <span>#{index + 1}</span>
-                        </div>
-
-                        {/* Action Command Input */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                          <input
-                            type="text"
-                            placeholder={
-                              step.bpmnShape === 'start-event' || step.bpmnShape === 'end-event' || step.bpmnShape === 'message-end-event'
-                                ? '[Noun] [Passive Verb]'
-                                : step.bpmnShape === 'exclusive-gateway'
-                                  ? '[Question]'
-                                  : '[Verb] [Noun] [Target]'
-                            }
-                            value={step.action}
-                            onChange={(e) => handleStepChange(index, 'action', e.target.value)}
+                  return (
+                    <React.Fragment key={step.id}>
+                      {/* Step Row */}
+                      <div 
+                        className="process-hover-row"
+                        draggable={!isReadOnly}
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('text/plain', index.toString());
+                          e.dataTransfer.effectAllowed = 'move';
+                          setDraggedStepIndex(index);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverStepIndex !== index) setDragOverStepIndex(index);
+                        }}
+                        onDragLeave={(e) => {
+                          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                          if (dragOverStepIndex === index) setDragOverStepIndex(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromIdx = parseInt(e.dataTransfer.getData('text/plain'), 10);
+                          if (!isNaN(fromIdx) && fromIdx !== index) {
+                            reorderStep(fromIdx, index);
+                          }
+                          setDraggedStepIndex(null);
+                          setDragOverStepIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedStepIndex(null);
+                          setDragOverStepIndex(null);
+                        }}
+                        style={{
+                          borderTop: dragOverStepIndex === index ? '2px solid var(--primary)' : (index === 0 ? 'none' : '1px solid rgba(0, 0, 0, 0.06)'),
+                          borderLeft: step.color ? `3px solid ${borderLeftColor}` : '3px solid transparent',
+                          background: step.color || 'transparent',
+                          overflow: 'visible',
+                          opacity: draggedStepIndex === index ? 0.35 : 1,
+                          transform: dragOverStepIndex === index ? 'translateY(1px)' : 'none',
+                          position: 'relative'
+                        }}
+                      >
+                        {/* Main Row */}
+                        <div style={{ 
+                          display: 'grid', 
+                          gridTemplateColumns: '44px 1fr 135px 150px 210px 36px', 
+                          padding: '0.5rem 0.9rem',
+                          alignItems: 'start',
+                          background: 'transparent',
+                          gap: '0.5rem'
+                        }} className="step-table-row">
+                          {/* Step Number & Hover Drag Handle */}
+                          <div 
                             style={{ 
-                              width: '100%', 
-                              padding: '0.35rem 0.5rem', 
-                              fontSize: '0.9rem', 
-                              fontWeight: 600,
-                              color: 'var(--text-primary)',
-                              borderRadius: '4px',
-                              border: '1px solid var(--neutral-border)',
-                              margin: 0
+                              display: 'flex', 
+                              alignItems: 'center', 
+                              gap: '0.2rem', 
+                              paddingTop: '0.35rem',
+                              fontWeight: 500, 
+                              fontVariantNumeric: 'tabular-nums',
+                              color: 'var(--text-muted)', 
+                              fontSize: '0.8rem',
+                              cursor: !isReadOnly ? 'grab' : 'default',
+                              userSelect: 'none'
                             }}
-                          />
+                            title={!isReadOnly ? 'Drag to reorder' : undefined}
+                          >
+                            {!isReadOnly && <GripVertical size={12} className="process-hover-reveal" style={{ color: 'var(--text-muted)', flexShrink: 0 }} />}
+                            <span>{index + 1}</span>
+                          </div>
+
+                          {/* Action Input */}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                            <input
+                              type="text"
+                              className="process-calm-input"
+                              placeholder={
+                                step.bpmnShape === 'start-event' || step.bpmnShape === 'end-event' || step.bpmnShape === 'message-end-event'
+                                  ? '[Noun] [Passive Verb]'
+                                  : step.bpmnShape === 'exclusive-gateway'
+                                    ? '[Question]'
+                                    : '[Verb] [Noun] [Target]'
+                              }
+                              value={step.action}
+                              onChange={(e) => handleStepChange(index, 'action', e.target.value)}
+                              style={{ 
+                                width: '100%', 
+                                padding: '0.3rem 0.45rem', 
+                                fontSize: '0.86rem', 
+                                fontWeight: 500,
+                                color: 'var(--text-primary)',
+                                margin: 0
+                              }}
+                            />
                           {/* Form Chips inside the Action column, rendered inline right below it */}
                           {hasFormOption && (() => {
-                            const currentFormNames = step.formNames && step.formNames.length > 0 
+                            const rawFormNames = step.formNames && step.formNames.length > 0 
                               ? step.formNames.filter(Boolean)
                               : (step.formName ? [step.formName] : []);
+                            const currentFormNames = rawFormNames.filter(n => !trashedFormIdSet.has(n.trim()));
 
                             return (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.3rem', width: '100%', marginTop: '3px' }}>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.3rem', width: '100%', paddingLeft: '0.45rem' }}>
                                 {step.producesForm && currentFormNames.map((fId) => {
                                   const formData: any = workflowFormsData[fId] || allForms.find(f => f.form_id === fId);
-                                  const title = formData?.formTitle || formData?.form_title || fId;
+                                  const formTitleText = formData?.formTitle || formData?.form_title || fId;
                                   return (
                                     <span
                                       key={fId}
@@ -2728,20 +2533,22 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                         display: 'inline-flex',
                                         alignItems: 'center',
                                         gap: '0.25rem',
-                                        backgroundColor: '#f0fdfa',
-                                        border: '1px solid #99f6e4',
+                                        backgroundColor: 'var(--neutral-bg)',
+                                        border: '1px solid var(--neutral-border)',
                                         borderRadius: '4px',
-                                        padding: '1px 5px',
+                                        padding: '2px 6px',
                                         fontSize: '0.725rem',
-                                        color: '#0f766e',
+                                        fontFamily: 'monospace',
+                                        color: 'var(--text-secondary)',
                                         lineHeight: 1.2
                                       }}
                                     >
-                                      <FileText size={11} style={{ color: '#0d9488', flexShrink: 0 }} />
                                       <span
                                         onClick={() => handleOpenFormBuilder(fId)}
-                                        title={`${fId} - ${title}\n(Nhấp để mở Form Designer)`}
-                                        style={{ cursor: 'pointer', fontWeight: 600, textDecoration: 'underline', textDecorationColor: '#99f6e4' }}
+                                        title={`${fId} — ${formTitleText}`}
+                                        style={{ cursor: 'pointer', fontWeight: 500 }}
+                                        onMouseEnter={(e) => { e.currentTarget.style.textDecoration = 'underline'; }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.textDecoration = 'none'; }}
                                       >
                                         {fId}
                                       </span>
@@ -2749,19 +2556,19 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => handleRemoveFormFromStep(index, fId)}
-                                          title="Hủy liên kết biểu mẫu này"
+                                          title="Remove"
                                           style={{
                                             border: 'none',
                                             background: 'transparent',
                                             padding: 0,
-                                            color: '#0d9488',
+                                            color: 'var(--text-muted)',
                                             cursor: 'pointer',
                                             display: 'flex',
                                             alignItems: 'center',
-                                            marginLeft: '2px'
+                                            marginLeft: '1px'
                                           }}
-                                          onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; }}
-                                          onMouseLeave={(e) => { e.currentTarget.style.color = '#0d9488'; }}
+                                          onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
+                                          onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
                                         >
                                           <X size={11} />
                                         </button>
@@ -2773,29 +2580,18 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                 {!isReadOnly && (
                                   <button
                                     type="button"
+                                    className={`contract-ghost-btn ${step.producesForm && currentFormNames.length > 0 ? '' : 'process-hover-reveal'}`}
                                     onClick={() => setStepFormPickerIndex(index)}
-                                    title="Liên kết biểu mẫu với bước này"
+                                    title="Link form"
                                     style={{
                                       display: 'inline-flex',
                                       alignItems: 'center',
                                       gap: '0.2rem',
-                                      padding: '1px 5px',
-                                      fontSize: '0.7rem',
+                                      padding: '2px 6px',
+                                      fontSize: '0.72rem',
                                       fontWeight: 500,
-                                      background: '#ffffff',
-                                      border: '1px dashed #cbd5e1',
-                                      borderRadius: '4px',
-                                      color: 'var(--text-secondary)',
-                                      cursor: 'pointer',
+                                      color: 'var(--text-muted)',
                                       lineHeight: 1.2
-                                    }}
-                                    onMouseEnter={(e) => {
-                                      e.currentTarget.style.borderColor = 'var(--primary)';
-                                      e.currentTarget.style.color = 'var(--primary)';
-                                    }}
-                                    onMouseLeave={(e) => {
-                                      e.currentTarget.style.borderColor = '#cbd5e1';
-                                      e.currentTarget.style.color = 'var(--text-secondary)';
                                     }}
                                   >
                                     <Plus size={11} /> Form
@@ -2809,9 +2605,10 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                         {/* Responsible Role Select */}
                         <div>
                           <select
+                            className="process-calm-input"
                             value={step.role}
                             onChange={(e) => handleStepChange(index, 'role', e.target.value)}
-                            style={{ padding: '0.35rem 1.5rem 0.35rem 0.5rem', fontSize: '0.85rem', width: '100%', margin: 0 }}
+                            style={{ padding: '0.3rem 1.35rem 0.3rem 0.45rem', fontSize: '0.82rem', fontWeight: 500, width: '100%', margin: 0 }}
                           >
                             {(roles.includes(step.role) ? roles : [...roles, step.role].filter(Boolean)).map(r => (
                               <option key={r} value={r}>{r}</option>
@@ -2822,11 +2619,12 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                         {/* BPMN Shape & Minimalist Color Swatch */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', position: 'relative' }}>
                           {index === 0 ? (
-                            <div style={{ flex: 1, padding: '0.35rem 0.5rem', background: '#f1f5f9', border: '1px solid var(--neutral-border)', borderRadius: '4px', fontWeight: 500, fontSize: '0.85rem', color: 'var(--text-secondary)', textAlign: 'center' }}>
+                            <div style={{ flex: 1, padding: '0.3rem 0.45rem', fontWeight: 500, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
                               Start
                             </div>
                           ) : (
                             <select
+                              className="process-calm-input"
                               value={step.bpmnShape || 'task'}
                               onChange={(e) => {
                                 const newShape = e.target.value as ProcessStep['bpmnShape'];
@@ -2835,10 +2633,10 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                   handleStepChange(index, 'color', undefined);
                                 }
                               }}
-                              style={{ padding: '0.35rem 1.25rem 0.35rem 0.5rem', fontSize: '0.85rem', flex: 1, margin: 0 }}
+                              style={{ padding: '0.3rem 1.25rem 0.3rem 0.45rem', fontSize: '0.82rem', flex: 1, margin: 0 }}
                             >
                               <option value="task">Task</option>
-                              <option value="subprocess">Quy trình con (Subprocess)</option>
+                              <option value="subprocess">Subprocess</option>
                               <option value="exclusive-gateway">Gateway (XOR)</option>
                               <option value="end-event">End</option>
                               <option value="message-end-event">Message End</option>
@@ -2850,15 +2648,17 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                             <div style={{ position: 'relative', flexShrink: 0 }} data-popover="color">
                               <button
                                 type="button"
+                                className={step.color ? '' : 'process-hover-reveal'}
                                 disabled={isReadOnly}
                                 onClick={() => {
                                   setOpenColorPickerIndex(openColorPickerIndex === index ? null : index);
                                   setOpenConnectPickerIndex(null);
                                 }}
-                                title="Đổi màu nền task"
+                                title="Task color"
+                                aria-label="Task color"
                                 style={{
-                                  width: '18px',
-                                  height: '18px',
+                                  width: '16px',
+                                  height: '16px',
                                   borderRadius: '9999px',
                                   backgroundColor: step.color || '#ffffff',
                                   border: `1.5px solid ${step.color ? borderLeftColor : '#cbd5e1'}`,
@@ -2942,15 +2742,14 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                         display: 'inline-flex',
                                         alignItems: 'center',
                                         gap: '0.2rem',
-                                        background: '#ffffff',
-                                        border: '1px solid #cbd5e1',
+                                        background: 'var(--neutral-bg)',
+                                        border: '1px solid var(--neutral-border)',
                                         borderRadius: '4px',
-                                        padding: '1px 5px',
+                                        padding: '2px 6px',
                                         fontSize: '0.725rem',
-                                        color: 'var(--text-primary)',
+                                        color: 'var(--text-secondary)',
                                         fontWeight: 500,
-                                        lineHeight: 1.2,
-                                        boxShadow: '0 1px 2px rgba(0,0,0,0.03)'
+                                        lineHeight: 1.2
                                       }}
                                     >
                                       <span>{labelText}</span>
@@ -2970,9 +2769,9 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                             color: 'var(--text-muted)',
                                             display: 'flex',
                                             alignItems: 'center',
-                                            marginLeft: '2px'
+                                            marginLeft: '1px'
                                           }}
-                                          onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; }}
+                                          onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
                                           onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
                                         >
                                           <X size={11} />
@@ -2986,33 +2785,18 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                   <div style={{ position: 'relative', display: 'inline-block' }} data-popover="connect">
                                     <button
                                       type="button"
+                                      className="header-icon-btn process-hover-reveal"
                                       onClick={() => {
                                         setOpenConnectPickerIndex(openConnectPickerIndex === index ? null : index);
                                         setOpenColorPickerIndex(null);
                                       }}
-                                      title="Nối thêm bước kế tiếp"
+                                      title="Add next step"
+                                      aria-label="Add next step"
                                       style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        width: '20px',
-                                        height: '20px',
-                                        borderRadius: '4px',
-                                        border: '1px dashed #cbd5e1',
-                                        background: '#ffffff',
-                                        color: 'var(--text-secondary)',
-                                        cursor: 'pointer',
-                                        fontSize: '0.75rem',
-                                        fontWeight: 600,
-                                        lineHeight: 1
-                                      }}
-                                      onMouseEnter={(e) => {
-                                        e.currentTarget.style.borderColor = 'var(--primary)';
-                                        e.currentTarget.style.color = 'var(--primary)';
-                                      }}
-                                      onMouseLeave={(e) => {
-                                        e.currentTarget.style.borderColor = '#cbd5e1';
-                                        e.currentTarget.style.color = 'var(--text-secondary)';
+                                        width: '22px',
+                                        height: '22px',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 600
                                       }}
                                     >
                                       +
@@ -3106,10 +2890,11 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                           {!isReadOnly && index !== 0 && (
                             <button
                               type="button"
-                              className="step-delete-btn"
-                              style={{ padding: '0.25rem 0.35rem', margin: 0, cursor: 'pointer' }}
+                              className="header-icon-btn header-icon-btn--danger process-hover-reveal"
+                              style={{ width: '26px', height: '26px' }}
                               onClick={() => handleRemoveStep(index)}
-                              title="Xóa bước này"
+                              title="Delete"
+                              aria-label="Delete step"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -3257,335 +3042,97 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
               })}
             </div>
 
-            {/* Add Step Button */}
-            {!isReadOnly && (
-              <button 
-                type="button"
-                className="btn btn-secondary" 
-                style={{ width: '100%', marginTop: '0.25rem', display: 'flex', gap: '0.5rem', alignItems: 'center', justifyContent: 'center', border: '1px dashed #cbd5e1', boxShadow: 'none', background: '#ffffff' }} 
-                onClick={handleAddStep}
-              >
-                <Plus size={14} /> Add step
-              </button>
-            )}
+              {/* Integrated Add Step Footer */}
+              {!isReadOnly && (
+                <div style={{ borderTop: '1px solid var(--neutral-border)', padding: '0.55rem 0.9rem' }}>
+                  <button
+                    type="button"
+                    className="contract-ghost-btn"
+                    style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', padding: '0.28rem 0.55rem', fontSize: '0.78rem', fontWeight: 500 }}
+                    onClick={handleAddStep}
+                  >
+                    <Plus size={13} /> Add step
+                  </button>
+                </div>
+              )}
+            </div>
+              </div>
+            </fieldset>
           </div>
-          </fieldset>
-        )}
+        </main>
 
-        {/* TAB 3: FORM */}
-        {activeTab === 'form' && (
-          <div style={{
-            backgroundColor: 'var(--neutral-card)',
-            border: '1px solid var(--neutral-border)',
-            borderRadius: 'var(--card-radius)',
-            padding: '1.25rem 1.5rem',
-            boxShadow: 'var(--shadow-md)',
-            position: 'relative',
-            overflow: 'hidden',
-            borderTop: '3px solid var(--primary)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '1rem'
-          }}>
-
-            {workflowForms.length === 0 ? (
-              <div style={{ padding: '2.5rem', border: '1px dashed var(--neutral-border)', borderRadius: '8px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.9rem', background: '#fafafa' }}>
-                No output forms are currently declared in the workflow.
-                <p style={{ fontSize: '0.8rem', marginTop: '0.5rem', marginBottom: 0 }}>
-                  To declare a form, go to the <strong>Workflow</strong> tab, select a Task step, and check "Produces Form".
-                </p>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                {workflowForms.map((formId) => {
-                  const formData = workflowFormsData[formId];
-                  // Form versioning is independent: always show the latest version of the linked form_id
-                  const liveForm = allForms
-                    .filter(f => f.form_id === formId)
-                    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
-                  const activeVersion = liveForm ? liveForm.version : (formData?.version || '');
-                  const activeStatus = liveForm ? liveForm.status : (formData?.status || 'DRAFT');
-                  
-                  const displayName = formData?.formTitle || (liveForm?.form_title || liveForm?.form_name) || formId;
-
-                  let normalizedVersion = '';
-                  if (formId) {
-                    const rawVersion = (activeVersion || '').trim();
-                    normalizedVersion = rawVersion;
-                    const dateRegex = /(\d{4})-(\d{2})-(\d{2})/;
-                    const dateMatch = normalizedVersion.match(dateRegex);
-                    if (dateMatch) {
-                      const [_, yyyy, mm, dd] = dateMatch;
-                      normalizedVersion = normalizedVersion.replace(/\s*\([^)]*\)/g, '').replace(dateRegex, '').trim();
-                      normalizedVersion = `${normalizedVersion}-${dd}.${mm}.${yyyy}`;
-                    }
-                    if (normalizedVersion.startsWith('v')) {
-                      normalizedVersion = 'V' + normalizedVersion.slice(1);
-                    }
-                  }
-
-                  return (
-                    <div 
-                      key={formId} 
-                      style={{ 
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '0.65rem 0.85rem', 
-                        background: '#f8fafc', 
-                        border: '1px solid var(--neutral-border)', 
-                        borderRadius: '6px',
-                        gap: '1rem',
-                        flexWrap: 'wrap'
-                      }}
-                    >
-                      {/* Left: Form ID badge + Form Name + Version status */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: 1, minWidth: '220px' }}>
-                        <span style={{
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          color: '#0369a1',
-                          background: '#e0f2fe',
-                          border: '1px solid #bae6fd',
-                          padding: '0.1rem 0.4rem',
-                          borderRadius: '3px',
-                          fontFamily: 'monospace',
-                          whiteSpace: 'nowrap',
-                          flexShrink: 0
-                        }}>{formId}</span>
-                        <span style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.88rem' }}>{displayName}</span>
-                        {(() => {
-                          const isFormActive = formId && activeStatus === 'ACTIVE';
-                          const displayVersion = normalizedVersion.replace(/\s*\(draft\)/gi, '').trim();
-                          
-                          if (formId) {
-                            return (
-                              <span style={{ 
-                                fontSize: '0.72rem', 
-                                color: isFormActive ? '#047857' : '#b45309', 
-                                background: isFormActive ? '#ecfdf5' : '#fffbeb', 
-                                border: isFormActive ? '1px solid #a7f3d0' : '1px solid #fde68a', 
-                                padding: '0.05rem 0.35rem', 
-                                borderRadius: '3px', 
-                                fontWeight: 600,
-                                textTransform: 'uppercase'
-                              }}>
-                                {displayVersion || 'DIGITAL'} - {activeStatus}
-                              </span>
-                            );
-                          } else {
-                            return (
-                              <span style={{ 
-                                fontSize: '0.72rem', 
-                                color: '#b45309', 
-                                background: '#fffbeb', 
-                                border: '1px solid #fde68a', 
-                                padding: '0.05rem 0.35rem', 
-                                borderRadius: '3px', 
-                                fontWeight: 600, 
-                                textTransform: 'uppercase' 
-                              }}>
-                                V0.1 - DRAFT
-                              </span>
-                            );
-                          }
-                        })()}
-                      </div>
-                      
-                      {(() => {
-                        const canEditForm = !isReadOnly && hasPermission('design_document') && activeStatus === 'DRAFT';
-                        const hasPdf = !!formData?.pdfName;
-                        const hasDigitalForm = !!formId;
-
-                        if (!canEditForm && !hasPdf && !hasDigitalForm) {
-                          return null;
-                        }
-
-                        return (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexShrink: 0 }}>
-                            
-                            {/* File input (hidden) - only if editable */}
-                            {canEditForm && (
-                              <input 
-                                type="file" 
-                                accept=".pdf" 
-                                style={{ display: 'none' }} 
-                                id={`pdf-file-${formId}`}
-                                disabled={isUploading[formId]}
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    handlePdfUpload(formId, file);
-                                  }
-                                }}
-                              />
-                            )}
-
-                            {hasDigitalForm && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                style={{ 
-                                  display: 'inline-flex', 
-                                  alignItems: 'center', 
-                                  gap: '0.3rem', 
-                                  padding: '0.25rem 0.6rem', 
-                                  fontSize: '0.78rem',
-                                  height: '28px',
-                                  background: '#ffffff',
-                                  border: '1px solid #e2e8f0',
-                                  color: '#0f4c81',
-                                  fontWeight: 500,
-                                  borderRadius: '6px',
-                                  boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
-                                  margin: 0
-                                }}
-                                disabled={printingFormId === formId}
-                                onClick={() => handlePrintForm(formId, formData, liveForm)}
-                              >
-                                <Printer size={12} /> {printingFormId === formId ? 'Đang tải...' : 'Print'}
-                              </button>
-                            )}
-
-                            {/* Digital Form Action Button (Edit or View) */}
-                            {canEditForm ? (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '0.3rem',
-                                  padding: '0.25rem 0.6rem',
-                                  fontSize: '0.78rem',
-                                  height: '28px',
-                                  background: '#ffffff',
-                                  border: '1px solid #e2e8f0',
-                                  color: '#0f4c81',
-                                  fontWeight: 500,
-                                  borderRadius: '6px',
-                                  boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
-                                  margin: 0
-                                }}
-                                onClick={() => {
-                                  if (!processId) {
-                                    alert('Please save the process document as a draft first to enable the form builder.');
-                                    return;
-                                  }
-                                  handleOpenFormBuilder(formId);
-                                }}
-                              >
-                                <Edit2 size={12} /> Edit
-                              </button>
-                            ) : (
-                              hasDigitalForm && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '0.3rem',
-                                    padding: '0.25rem 0.6rem',
-                                    fontSize: '0.78rem',
-                                    height: '28px',
-                                    background: '#ffffff',
-                                    border: '1px solid #e2e8f0',
-                                    color: '#0f4c81',
-                                    fontWeight: 500,
-                                    borderRadius: '6px',
-                                    boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
-                                    margin: 0
-                                  }}
-                                  onClick={() => handleOpenFormBuilder(formId)}
-                                >
-                                  <Eye size={12} /> View
-                                </button>
-                              )
-                            )}
-
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Quota indicator moved to the bottom as a tiny footer note */}
-            {quota && quota.isConfigured && (
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                paddingTop: '0.75rem',
-                borderTop: '1px solid var(--neutral-border)',
-                fontSize: '0.72rem',
-                color: 'var(--text-muted)',
-                marginTop: '0.5rem'
-              }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                  ☁️ Cloud Storage Quota: <strong>{formatBytes(quota.totalSize)}</strong> used of {formatBytes(quota.quotaLimit)} ({quota.percentage}%)
-                </span>
-                {parseFloat(quota.percentage) > 85 && (
-                  <span style={{ color: '#ef4444', fontWeight: 600 }}>
-                    ⚠️ Storage running low. Remove unused PDFs.
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        <ProcessFormsSidebar
+          isOpen={activeSidebar === 'right'}
+          onClose={closeSidebars}
+          workflowForms={workflowForms}
+          workflowFormsData={workflowFormsData}
+          allForms={allForms}
+          isReadOnly={isReadOnly}
+          canDesignDocument={hasPermission('design_document')}
+          printingFormId={printingFormId}
+          onPrintForm={handlePrintForm}
+          onOpenFormBuilder={(formId) => {
+            if (!processId) {
+              showToast('Please save the process document as a draft first to enable the form builder.');
+              return;
+            }
+            handleOpenFormBuilder(formId);
+          }}
+          quota={quota}
+          formatBytes={formatBytes}
+        />
       </div>
 
-      {activeFormToBuild && (
+      {activeFormToBuild && (() => {
+        const live = allForms
+          .filter(f => f.form_id === activeFormToBuild)
+          .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
+
+        const resolvedInitialData = live
+          ? {
+              formId: live.form_id,
+              formTitle: live.form_title || live.form_name,
+              version: live.version,
+              status: live.status as 'DRAFT' | 'ACTIVE' | 'ARCHIVED',
+              pageSize: live.page_size || 'A4',
+              isPublic: live.is_public ?? false,
+              defaultFocusMode: live.default_focus_mode ?? false,
+              defaultGuidanceExpanded: live.default_guidance_expanded ?? false,
+              layoutBlocks: typeof live.layout_blocks === 'string'
+                ? JSON.parse(live.layout_blocks)
+                : (live.layout_blocks || []),
+              revisionHistory: typeof live.revision_history === 'string'
+                ? JSON.parse(live.revision_history)
+                : (live.revision_history || []),
+            }
+          : workflowFormsData[activeFormToBuild]
+            ? { ...workflowFormsData[activeFormToBuild] }
+            : {
+                formId: activeFormToBuild,
+                formTitle: activeFormToBuild,
+                status: 'DRAFT' as const,
+                version: 'v0.1',
+                layoutBlocks: [],
+                revisionHistory: [],
+              };
+
+        return (
+        <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--neutral-text-muted)' }}>Đang tải trình thiết kế biểu mẫu...</div>}>
         <FormBuilder
           key={formBuilderSessionId}
           formName={activeFormToBuild}
           linkedProcessId={processId && processId !== 'unlinked' ? processId : undefined}
           linkedProcessTitle={title}
           linkedWorkSteps={extractLinkedWorkSteps(steps, activeFormToBuild)}
+          isPersistedInDb={Boolean(live)}
           onUnlinkFromProcess={() => handleUnlinkFormFromProcess(activeFormToBuild)}
-          initialData={(() => {
-            // Primary: look up the latest version of this form_id directly from allForms (DB)
-            const live = allForms
-              .filter(f => f.form_id === activeFormToBuild)
-              .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
-            
-            if (live) {
-              return {
-                formId: live.form_id,
-                formTitle: live.form_title || live.form_name,
-                version: live.version,
-                status: live.status as 'DRAFT' | 'ACTIVE' | 'ARCHIVED',
-                pageSize: live.page_size || 'A4',
-                isPublic: live.is_public ?? false,
-                defaultFocusMode: live.default_focus_mode ?? false,
-                defaultGuidanceExpanded: live.default_guidance_expanded ?? false,
-                layoutBlocks: typeof live.layout_blocks === 'string'
-                  ? JSON.parse(live.layout_blocks)
-                  : (live.layout_blocks || []),
-                revisionHistory: typeof live.revision_history === 'string'
-                  ? JSON.parse(live.revision_history)
-                  : (live.revision_history || []),
-              };
+          onFormDeleted={async (deletedFormId, opts) => {
+            if (opts?.unsaved) {
+              await handleUnlinkFormFromProcess(deletedFormId);
             }
-
-            // Fallback: try workflowFormsData[activeFormToBuild] if form is not yet saved to DB
-            const fd = workflowFormsData[activeFormToBuild];
-            if (fd) return { ...fd };
-
-            // Last resort: new blank form with the declared form_id
-            return {
-              formId: activeFormToBuild,
-              formTitle: activeFormToBuild,
-              status: 'DRAFT' as const,
-              version: 'v0.1',
-              layoutBlocks: [],
-              revisionHistory: [],
-            };
-          })()}
+            await refreshFormsAndTrash();
+          }}
+          initialData={resolvedInitialData}
           onSave={async (savedFormData) => {
             const oldFormId = activeFormToBuild;
             const newFormId = savedFormData.formId;
@@ -3673,8 +3220,35 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             } catch (_) {}
 
             // 4. Tự động lưu Process ngầm (auto-save)
-            if (processId && processId !== 'unlinked') {
-              await handleSave(nextFormsData, true);
+            if (processId && processId !== 'unlinked' && title.trim() && /^[a-zA-Z0-9_-]+$/.test(processCode.trim()) && nextSteps.some(s => s.action.trim() !== '')) {
+              try {
+                await persistProcessRef.current({ customFormsData: nextFormsData, silent: true });
+                autoSaveResetRef.current({
+                  baseline: getProcessSnapshot({
+                    processCode,
+                    title,
+                    description,
+                    version,
+                    status,
+                    roles,
+                    steps: nextSteps,
+                    formFields,
+                    sopEffectiveDate: sopSignoffs.effectiveDate,
+                    signoffRows,
+                    workflowFormsData: nextFormsData
+                  }),
+                  nextState: 'saved'
+                });
+              } catch (syncErr) {
+                console.warn('Silent process form sync skipped:', syncErr);
+              }
+            }
+          }}
+          onOpenLinkedProcess={() => {
+            setActiveFormToBuild(null);
+            refreshFormsAndTrash();
+            if (exitOnCloseForm && processId && processId !== 'unlinked') {
+              onOpenDraft?.(processId);
             }
           }}
           onClose={() => {
@@ -3682,15 +3256,20 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
               onCancel();
             } else {
               setActiveFormToBuild(null);
+              refreshFormsAndTrash();
             }
           }}
         />
-      )}
+        </Suspense>
+        );
+      })()}
       {printTemplateData && (
-        <PrintBlankForm
-          template={printTemplateData}
-          onClose={() => setPrintTemplateData(null)}
-        />
+        <Suspense fallback={null}>
+          <PrintBlankForm
+            template={printTemplateData}
+            onClose={() => setPrintTemplateData(null)}
+          />
+        </Suspense>
       )}
 
       <ConfirmModal
@@ -3720,6 +3299,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         isOpen={stepFormPickerIndex !== null}
         onClose={() => setStepFormPickerIndex(null)}
         availableForms={availableFormsList}
+        trashedFormIds={trashedFormIds}
         linkedFormIds={
           stepFormPickerIndex !== null && steps[stepFormPickerIndex]
             ? (steps[stepFormPickerIndex].formNames || (steps[stepFormPickerIndex].formName ? [steps[stepFormPickerIndex].formName!] : []))
@@ -3736,6 +3316,133 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
           }
         }}
       />
+
+      <ConfirmModal
+        isOpen={Boolean(unsavedConfirmModal) || navGuard.isBlocked}
+        title={unsavedConfirmModal?.title || 'Thoát không lưu?'}
+        message={
+          unsavedConfirmModal?.message ||
+          'Bạn có các thay đổi chưa được lưu trong quy trình. Bạn có chắc muốn thoát mà không lưu?'
+        }
+        confirmText="Thoát không lưu"
+        cancelText="Ở lại"
+        variant="warning"
+        onConfirm={() => {
+          if (unsavedConfirmModal) {
+            unsavedConfirmModal.onConfirm();
+          } else {
+            navGuard.proceed();
+          }
+        }}
+        onCancel={() => {
+          if (unsavedConfirmModal) {
+            setUnsavedConfirmModal(null);
+          } else {
+            navGuard.reset();
+          }
+        }}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(lifecycleConfirmModal)}
+        title={lifecycleConfirmModal?.title || ''}
+        message={lifecycleConfirmModal?.message || ''}
+        confirmText={lifecycleConfirmModal?.confirmText || 'Confirm'}
+        cancelText="Cancel"
+        variant={lifecycleConfirmModal?.variant || 'info'}
+        loading={versionActionLoading}
+        onConfirm={() => { void lifecycleConfirmModal?.onConfirm(); }}
+        onCancel={() => setLifecycleConfirmModal(null)}
+      />
+
+      <ProcessVersionsPopover
+        isOpen={versionsPopoverOpen}
+        anchorRect={versionsAnchorRect}
+        version={version}
+        major={major}
+        minor={minor}
+        canEditVersion={status === 'Draft' || status === 'Pending Review'}
+        onChangeVersion={(nextVer) => setVersion(nextVer)}
+        allVersions={allVersions}
+        currentProcessId={processId}
+        dateFormat={dateFormat}
+        onSelectVersion={(id) => { void handleSwitchVersion(id); }}
+        onClose={() => setVersionsPopoverOpen(false)}
+      />
+
+      {moreMenuOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            top: `${Math.min(window.innerHeight - 100, (moreAnchorRect?.bottom ?? 52) + 6)}px`,
+            right: `${Math.max(12, window.innerWidth - (moreAnchorRect?.right ?? window.innerWidth - 16))}px`,
+            minWidth: '148px',
+            background: 'var(--neutral-card)',
+            border: '1px solid var(--neutral-border)',
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
+            padding: '0.3rem',
+            zIndex: 9990,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.15rem'
+          }}
+        >
+          {processId && status === 'Active' && (
+            <button
+              type="button"
+              disabled={versionActionLoading}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                handleRetireVersion();
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                borderRadius: '6px',
+                padding: '0.45rem 0.65rem',
+                margin: 0,
+                textAlign: 'left',
+                fontSize: '0.8rem',
+                fontWeight: 500,
+                color: 'var(--text-primary)',
+                cursor: 'pointer'
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--neutral-bg)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+            >
+              Retire
+            </button>
+          )}
+          {processId && hasPermission('version_document') && !isReadOnly && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setMoreMenuOpen(false);
+                handleDeleteProcess();
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                borderRadius: '6px',
+                padding: '0.45rem 0.65rem',
+                margin: 0,
+                textAlign: 'left',
+                fontSize: '0.8rem',
+                fontWeight: 500,
+                color: 'var(--danger)',
+                cursor: 'pointer'
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = '#fef2f2'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+            >
+              Delete
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

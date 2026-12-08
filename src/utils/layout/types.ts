@@ -86,6 +86,8 @@ export interface DocumentPlacement {
   waypointFrom: { x: number; y: number };
   waypointMid?: { x: number; y: number };
   waypointTo: { x: number; y: number };
+  /** Optional full orthogonal waypoint path (takes precedence over waypointFrom/Mid/To when present) */
+  waypoints?: { x: number; y: number }[];
 }
 
 /**

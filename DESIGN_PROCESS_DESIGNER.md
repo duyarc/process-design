@@ -9,7 +9,7 @@
 | **Module Name** | Process Designer |
 | **Status** | Active Development |
 | **Document Version** | 1.0 |
-| **Verified At Commit** | (2026-12-06) — `ProcessReader` local `@page { size: A4 landscape; margin: 10mm; }` print rule + ProcessEditor soft-delete `ConfirmModal` adoption (`executeDeleteProcess`), deletedBy attribution & swr_processes cleanup verified against source |
+| **Verified At Commit** | (2026-12-08) — `ProcessEditor` (`React.lazy` `BpmnViewerComponent` + skip BPMN render under active `FormBuilder` overlay, `onOpenLinkedProcess` navigation, `ProcessFormsSidebar` hover `prefetchFormBuilderChunk`/`prefetchFormTemplate`), plus `ProcessReader` & `ProcessEditor` header parity, Edge-to-Edge 3-Pane Studio, Cách A trashed-form suppression, and `filterTrashedFormsFromSteps` verified against source |
 
 > **⚠️ Note:** Several architectural facts here are not obvious from the code — see Sections 4.5, 6.2, and 7.
 
@@ -17,10 +17,15 @@
 
 | File | Role |
 |---|---|
-| [`src/components/ProcessEditor.tsx`](src/components/ProcessEditor.tsx) | Primary authoring UI — all four editor tabs |
-| [`src/components/ProcessReader.tsx`](src/components/ProcessReader.tsx) | Read-only SOP viewer and print layout |
+| [`src/components/ProcessEditor.tsx`](src/components/ProcessEditor.tsx) | Fullscreen 3-Pane Process Studio (`52px` Header with `[◧]`/`[◨]` mutually exclusive sidebar toggles, Center Workflow Hero Sheets, `FormBuilder` modal) |
+| [`src/components/process/ProcessGeneralSidebar.tsx`](src/components/process/ProcessGeneralSidebar.tsx) | Collapsible `310px` left sidebar housing `Description`, `Roles`, and 2-line `Sign-off` + `Effective` date blocks |
+| [`src/components/process/ProcessFormsSidebar.tsx`](src/components/process/ProcessFormsSidebar.tsx) | Collapsible `288px` right sidebar listing attached forms in scannable 2-line rows with hollow Draft ring, hover-reveal `Print`/`Edit`, and `> 85%` quota warning |
+| [`src/components/process/ProcessVersionsPopover.tsx`](src/components/process/ProcessVersionsPopover.tsx) | Anchored `296px` Versions popover for `ProcessEditor` (`major`/`minor` inputs & hairline revision selector formatted via `formatDateBySetting`) |
+| [`src/components/ProcessReader.tsx`](src/components/ProcessReader.tsx) | Fullscreen 3-Pane Process View Studio (`52px` Header with `[◧]`/`[◨]` sidebars, `ProcessVersionsPopover`, `BpmnViewerRef` Flowchart Hero Sheets, A4 Landscape `@media print` header & Attached Forms table) |
+| [`src/components/process/ProcessInfoSidebar.tsx`](src/components/process/ProcessInfoSidebar.tsx) | Read-only `310px` left sidebar for `Description`, `Roles`, `Effective` date, and `Sign-off` summary inside `ProcessReader` |
+| [`src/components/process/ProcessReaderFormsSidebar.tsx`](src/components/process/ProcessReaderFormsSidebar.tsx) | Read/fill-oriented `288px` right sidebar inside `ProcessReader` with primary `Fill`/`View` action and hover-revealed `Print`/`Edit`/PDF icons |
 | [`src/components/BpmnModelerComponent.tsx`](src/components/BpmnModelerComponent.tsx) | Interactive BPMN diagram editor (drag & drop) |
-| [`src/components/BpmnViewerComponent.tsx`](src/components/BpmnViewerComponent.tsx) | Read-only BPMN diagram renderer |
+| [`src/components/BpmnViewerComponent.tsx`](src/components/BpmnViewerComponent.tsx) | Read-only BPMN diagram renderer (`BpmnViewerRef` copy/download handle, `embedded` mode, `ResizeObserver`) |
 | [`src/components/BPMNGuide.tsx`](src/components/BPMNGuide.tsx) | BPMN notation reference guide (static content) |
 | [`src/utils/bpmnXmlGenerator.ts`](src/utils/bpmnXmlGenerator.ts) | **Orchestrator** — imports sub-modules, renders final BPMN 2.0 XML string |
 | [`src/utils/layout/types.ts`](src/utils/layout/types.ts) | Shared internal types for the layout engine sub-modules |
@@ -344,16 +349,18 @@ Tried in order by `documentPlacer.ts` until a collision-free position is found:
 
 ```
 App.tsx: page='editor', processId='QC-PROC-001'
-  └─ ProcessEditor mounts
-       ├─ useEffect [processId] fires
-       │    ├─ fetch('/api/forms')           → sets allForms[]
-       │    ├─ fetch('/api/processes')       → gets full list
-       │    │    └─ finds matching process by id
-       │    ├─ normalizeProcessFormsData()   → migrates legacy form-name keys to formId keys
-       │    ├─ enforceStepShapes()           → corrects any invalid BPMN shape assignments
-       │    ├─ sets all state: title, description, version, status, roles, steps, workflowFormsData, sopSignoffs, signoffRows
-       │    └─ loads sibling versions for Versions tab
-       └─ BPMN XML generated via generateBPMNXML(steps, title, roles) in separate useEffect (debounced 500ms)
+  └─ ProcessEditor mounts (FormBuilder, PrintBlankForm & BpmnModelerComponent lazy-loaded)
+       ├─ useEffect [processId] resets hasHydratedDiagramRef & calls fetchProcess(processId)
+       │    ├─ Hydrates immediately via applyProcessState() from sessionStorage SWR (swr_processes + swr_forms) if present
+       │    ├─ Parallel revalidation (3 lean endpoints; guarded by !autoSaveIsDirtyRef.current):
+       │    │    ├─ fetch('/api/forms?fields=list') → updates allForms[] & swr_forms
+       │    │    ├─ fetch('/api/trash/ids')         → updates trashedFormIdSet
+       │    │    └─ fetch('/api/processes/:id')     → authoritative process + sibling versions[] (updates swr_processes)
+       │    ├─ normalizeProcessFormsData()          → migrates legacy form-name keys to formId keys
+       │    ├─ enforceStepShapes()                  → corrects invalid BPMN shape assignments
+       │    └─ sets state + allVersions[] from versions[] (fetchQuotaStatus deferred until right sidebar opens)
+       └─ BPMN XML generated via generateBPMNXML(visibleStepsForBpmn, title, roles) once loading === false:
+            └─ 0ms immediate render on first real hydration (hasHydratedDiagramRef), 250ms debounce on subsequent edits
 ```
 
 ### Flow B: Save a Draft Process
@@ -485,7 +492,8 @@ Base URL: relative path (proxied via Vite dev server to `http://localhost:3001`)
 
 | Method | Endpoint | Used By | Purpose |
 |---|---|---|---|
-| `GET` | `/api/processes` | Editor, Reader | Load all process records (filtered client-side by ID) |
+| `GET` | `/api/processes` | Reader | Load all process records (filtered client-side by ID) |
+| `GET` | `/api/processes/:id` | Editor | Fetch single process, merged `workflowFormsData`, and sibling `versions[]` |
 | `POST` | `/api/processes` | Editor | Create or update a process (upsert by ID) |
 | `DELETE` | `/api/processes/:id` | Editor | Delete a draft version |
 | `POST` | `/api/processes/:id/new-version` | Editor | Clone current version into a new Draft |
@@ -512,7 +520,7 @@ Base URL: relative path (proxied via Vite dev server to `http://localhost:3001`)
 | **No custom hooks** | State and side effects are mixed with render logic | There are 20+ `useState` declarations at the top of ProcessEditor with no grouping |
 | **Global styles only** | No scoped or module CSS for this module | All styles live in `src/index.css` and `src/print.css` |
 | **`window.alert()` and `window.confirm()` still used in editor** | Blocking browser dialogs disrupt UX flow | Save success was migrated to Toast; version actions and errors still use native dialogs |
-| **`fetch('/api/processes')` loads ALL processes** | N+1 scalability risk as the dataset grows | The editor finds the target process by scanning the full list client-side, not by fetching a single record |
+| **`ProcessReader` still loads ALL processes via `fetch('/api/processes')`** | N+1 scalability risk as the dataset grows (Editor now uses `/api/processes/:id` + `versions[]`) | `ProcessReader` still finds the target process by scanning the full list client-side |
 | **Legacy `formName` / `formNames` normalization** | Code complexity | `normalizeProcessFormsData()` exists to migrate older data where form names (strings) were used instead of `formId` references |
 | **`isReadOnly` tied only to `status !== 'Draft'`** | Permission check is incomplete | `isReadOnly` uses only the status field; `hasPermission('design_document')` is checked separately in the JSX, which is inconsistent |
 | **Only `handleSave` cleans orphaned `workflowFormsData`** | Stale form entries can persist if user triggers non-Save actions after unlinking | `handleSubmitForReview`, `handleActivateVersion`, BPMN save, etc. send raw state. See Section 4.5. |
@@ -529,16 +537,18 @@ full diff of any entry below.
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-11-04 | CURRENT | **BPMN Sequence Flow Obstacle Avoidance (`edgeRouter.ts` & `gridLayout.ts`):** Geometric collision avoidance for vertical alignment and intermediate lane occupancy advance. |
-| 2026-11-04 | CURRENT | **Workflow Step Table Ergonomics & Multi-flow Routing (`ProcessEditor.tsx`, `types.ts`):** HTML5 drag-to-reorder, multi-flow routing via `nextStepIds`, and 6-dot pastel color swatch picker. |
-| 2026-11-04 | CURRENT | **Graph-Aware Column Autolayout (`gridLayout.ts`):** Topological graph-aware column positioning from incoming source steps. |
-| 2026-11-04 | CURRENT | **Document Shape 4-Way Priority & Clearance Guard (`documentPlacer.ts`):** Structured candidate priority (Top-Center -> Middle-Left -> Middle-Right -> Below-Center) and collision detection against labels. |
-| 2026-11-04 | CURRENT | **BPMN Layout Engine Topological Order & Link/Document Guards (`gridLayout.ts`, `linkEvents.ts`):** Kahn's topological sort with forward row invariant and deduplicated link events. |
-| 2026-11-04 | CURRENT | **Page-Aware Multi-Source Layout Resolution (`gridLayout.ts`):** Row-aware incoming precedence preventing artificial column overflow and extra pages. |
-| 2026-11-04 | CURRENT | **ProcessEditor & ProcessReader On-Demand Print Fetching (`ProcessEditor.tsx`, `ProcessReader.tsx`):** Hydrates lean form records on demand before opening PrintBlankForm. |
+| 2026-12-08 | CURRENT | **`ProcessEditor` Load Optimization (`ProcessEditor`, `BpmnViewerComponent`, `types.ts`):** Replaced `/api/processes?fields=list` with `/api/processes/:id` (`versions[]`) + `swr_processes`/`swr_forms` instant hydration (`applyProcessState` guarded by `autoSaveIsDirtyRef`), lazy-loaded `FormBuilder`/`PrintBlankForm`/`BpmnModelerComponent` via `React.lazy` + `<Suspense>`, eliminated 500ms initial BPMN debounce via `hasHydratedDiagramRef` (`0ms` first render, `250ms` edit debounce), deferred `fetchQuotaStatus()` to Forms sidebar open, switched `BpmnViewerComponent` viewbox sync from `setTimeout(50)` to `requestAnimationFrame`, and added `ProcessVersionSummary`. |
+| 2026-12-08 | CURRENT | **View/Edit Studio Header Parity (`ProcessReader.tsx`, `ProcessEditor.tsx`):** Moved `[◧]` (`PanelLeft`) to the right cluster alongside `[◨]` (`PanelRight`) and mode toggle (`[✏]` Edit / `[👁]` View) behind a `1px` divider so `[✏/👁] [◧] [◨]` stays coordinate-locked from the right edge across both modes; tightened inline code/title input padding in `ProcessEditor`; unified `Draft` indicator to `.process-draft-ring`. |
+| 2026-12-08 | CURRENT | **PA 4 Smart Hybrid BPMN Document & Label Alignment (`documentPlacer.ts`, `types.ts`, `bpmnXmlGenerator.ts`):** Added word-wrap `estimateLabelBox` and `DocumentPlacement.waypoints[]`; places 1–2 forms inline with dynamic label-width pitch and ≥ 3 forms with compact alternating top/bottom labels (`DOC_W + DOC_GAP_X` vs. same-side `labelW` clearance), non-piercing orthogonal `DataOutputAssoc` bus routing, cross-document/task rect collision guards, and 2-side split fallback. |
+| 2026-12-08 | CURRENT | **Cách A Trashed-Form Ghost Suppression (`ProcessEditor`, `ProcessReader`, `formUtils`):** Added pure helper `filterTrashedFormsFromSteps()` and `/api/trash/ids` (`trashedFormIdSet`) filtering across `ProcessEditor` (`visibleStepsForBpmn`, `workflowForms` sidebar, step chips, `StepFormPickerModal`) and `ProcessReader` (`visibleSteps`, `workflowForms`, `modalAttachedForms`) while preserving underlying `steps` / `workflowFormsData` / `formLayouts` for seamless Restore; surfaced `inTrash` process ID error and wired `isPersistedInDb` + `onFormDeleted` to `FormBuilder`. |
+| 2026-12-08 | CURRENT | **Process View 3-Pane Studio & A4 Landscape Print Architecture (`ProcessReader`, `ProcessInfoSidebar`, `ProcessReaderFormsSidebar`, `formUtils`, `print.css`, `router`, `PublicRoutes`):** Promoted `/processes/:processId` to edge-to-edge fullscreen matching `ProcessEditor` & `ContractFiller` (`52px` header, `ProcessVersionsPopover`, mutually exclusive `[◧]` `General` & auto-opened `[◨]` `Forms` sidebars, `BpmnViewerRef` Hero Sheet toolbar, shared `normalizeCompactFormVersion`), added `.process-reader-*` / `body.printing-active` A4 landscape resets, print-only header & `Attached Forms` ISO table (no sign-off), and kept `PrintBlankForm` portrait isolation. |
+| 2026-12-08 | CURRENT | **3-Pane Dual-Sidebar Process Studio & 5-Gate Declutter (`ProcessEditor`, `ProcessGeneralSidebar`, `ProcessFormsSidebar`, `BpmnViewerComponent`):** Replaced the `36px` underline tab bar with mutually exclusive collapsible sidebars (`activeSidebar: 'left' \| 'right' \| null`, default `'left'`) toggled by `[◧]` (`PanelLeft`) and `[◨]` (`PanelRight`) in the `52px` header; removed static `Saved` label and unused `handlePdfUpload`/`isUploading`; unified Flowchart and Step table into calm Hero Sheets with neutral segmented layout controls, `BpmnViewerRef` + `ResizeObserver` for sidebar resize responsiveness, hover-revealed row actions, and Silent Normalcy Draft ring / `> 85%` storage warning. |
+| 2026-12-08 | CURRENT | **Shared `useAutoSave` & Top-Left `[←] [💾↻]` (`ProcessEditor.tsx`, `WorkspaceRoutes.tsx`):** Added `getProcessSnapshot`, `persistedCodeRef` code-uniqueness guard, `useAutoSave` (`1200ms`), `useUnsavedNavigationGuard` + `ConfirmModal`, PA 1 `[←] [💾↻]` header placement (`shortcutEnabled={!activeFormToBuild}`), and removed the right-side `Save` button. |
+| 2026-12-08 | CURRENT | **Edge-to-Edge Process Studio Harmonization (`ProcessEditor`, `ProcessVersionsPopover`, `router`, `WorkspaceRoutes`):** Moved `/processes/new` & `/processes/:processId/edit` to fullscreen studio routes, added `52px` Header (`[←] [💾↻]`, inline `processCode`/`title`, `ProcessVersionsPopover`, `.lifecycle-stepper-tray`, `[👁]` & `[⋯]` menu), `36px` Underline Tabs, Single Hero `General` card (calm neutral Role chips + English `Sign-off`), and replaced legacy `window.confirm()`/`alert()` lifecycle dialogs with `ConfirmModal` & toast feedback. |
 | 2026-11-04 | CURRENT | **ProcessReader Minimalist Redesign & Approvals Prune (`ProcessReader.tsx`):** Pruned administrative Approvals card, hid draft noise, unified Attached Forms paper card. |
 | 2026-11-04 | CURRENT | **ProcessEditor Unified General Tab (`ProcessEditor.tsx`, `App.tsx`):** Merged Description and Versions into General tab; side-by-side ID and Title; pruned redundant 'Process' prefixes. |
 | 2026-11-05 | CURRENT | **Process Sharing Management & Attached Forms Perms (`ProcessReader.tsx`, `ShareProcessModal.tsx`, `App.tsx`):** (1) Integrated `ShareProcessModal` on ProcessReader header with 2-way sync of process and attached forms sharing. (2) Added `/p/:identifier` public view route in `App.tsx` rendering guest ProcessReader without edit/settings controls. (3) Enforced clean slug-invariant navigation to `/f/:slug?fromProcess=:id` for attached forms, supporting view-only (Eye) and fill (FilePlus) modes with direct back navigation. |
 | 2026-11-06 | CURRENT | **Unified Form-Filling Canvas & Legacy Modal Prune (ProcessReader.tsx, App.tsx):** Eliminated divergent legacy popup form filler modal from ProcessReader.tsx (-1,895 lines dead code). Unified 100% of form-filling interactions across internal logged-in staff (onOpenFormFiller) and external public guests (/f/:slug?fromProcess=:id) to the full-page A4 FormFiller canvas, with seamless two-way back navigation to ProcessReader. |
 | 2026-11-26 | CURRENT | **Process Draft Soft-Delete & `ConfirmModal` Adoption (`ProcessEditor.tsx`, `types.ts`):** Added optional `deletedAt`/`deletedBy` to `Process`; replaced `window.confirm()` in `handleDeleteProcess` with `ConfirmModal` (`executeDeleteProcess`) moving drafts to system Trash without cascading submissions and pruning `swr_processes` cache. |
 | 2026-12-06 | CURRENT | **`ProcessReader` Local `@page` Isolation (`ProcessReader.tsx`, `src/print.css`):** Moved `@page { size: A4 landscape; margin: 10mm; }` directly into `ProcessReader` inline `@media print` so global `src/print.css` defaults cleanly to `A4 portrait` without affecting BPMN swimlane printing. |
+| 2026-12-08 | CURRENT | **Lazy `BpmnViewerComponent` & Form Hover Prefetch (`ProcessEditor.tsx`, `ProcessFormsSidebar.tsx`):** Converted static `BpmnViewerComponent` import to `React.lazy` + `<Suspense>`, unmounted BPMN canvas while `activeFormToBuild` overlay is open, wired `onOpenLinkedProcess`, and added hover `prefetchFormBuilderChunk`/`prefetchFormTemplate` on `ProcessFormsSidebar` form buttons. |

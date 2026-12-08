@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import BpmnViewer from 'bpmn-js/lib/Viewer';
 import { Copy, Download, Check } from 'lucide-react';
 import { copyBpmnToClipboard, downloadBpmnVectorFile } from '../utils/bpmnExportUtils';
@@ -18,13 +18,20 @@ interface BpmnViewerComponentProps {
   xml: string;
   processName?: string;
   showExportControls?: boolean;
+  embedded?: boolean;
 }
 
-export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({ 
+export interface BpmnViewerRef {
+  copy: () => Promise<void>;
+  download: () => Promise<void>;
+}
+
+export const BpmnViewerComponent = forwardRef<BpmnViewerRef, BpmnViewerComponentProps>(({ 
   xml, 
   processName = 'Diagram',
-  showExportControls = true 
-}) => {
+  showExportControls = true,
+  embedded = false
+}, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,12 +65,20 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
     showToast(res.message, res.success ? 'success' : 'error');
   };
 
+  useImperativeHandle(ref, () => ({
+    copy: handleCopy,
+    download: handleDownload
+  }));
+
   useEffect(() => {
     if (!containerRef.current) return;
 
     let active = true;
     let beforePrintCleanup: (() => void) | null = null;
     let afterPrintCleanup: (() => void) | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let rafId = 0;
+    let viewboxRafId = 0;
 
     setLoading(true);
     setError(null);
@@ -115,13 +130,14 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
         const scale = containerWidth / (fixedWidth + 16);
         
         // Calculate target container height in pixels
-        const targetHeight = (exactHeight + 16) * scale;
+        let currentTargetHeight = (exactHeight + 16) * scale;
+        let lastObservedWidth = containerWidth;
         
         // Update DOM style height synchronously so canvas.viewbox() reads the correct container height
         if (containerRef.current) {
-          containerRef.current.style.height = `${targetHeight}px`;
+          containerRef.current.style.height = `${currentTargetHeight}px`;
         }
-        setHeight(targetHeight);
+        setHeight(currentTargetHeight);
 
         // 2. Draw page divider lines if layout is wrapped
         try {
@@ -176,7 +192,7 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
         }
 
         // 3. Set the viewbox to align and fit perfectly with 8px margin
-        setTimeout(() => {
+        viewboxRafId = requestAnimationFrame(() => {
           if (active) {
             canvas.viewbox({
               x: fixedMinX - 8,
@@ -185,7 +201,7 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
               height: exactHeight + 16
             });
           }
-        }, 50);
+        });
 
         // 4. Handle printing events to dynamically scale diagram for A4 Landscape print size
         const handleBeforePrint = () => {
@@ -214,7 +230,7 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
           document.body.classList.remove('printing-active');
           if (containerRef.current) {
             containerRef.current.style.width = '100%';
-            containerRef.current.style.height = `${targetHeight}px`;
+            containerRef.current.style.height = `${currentTargetHeight}px`;
             // Force synchronous layout reflow
             void containerRef.current.offsetHeight;
           }
@@ -225,6 +241,31 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
             height: exactHeight + 16
           });
         };
+
+        if (containerRef.current && typeof ResizeObserver !== 'undefined') {
+          resizeObserver = new ResizeObserver(() => {
+            if (!active || !containerRef.current || document.body.classList.contains('printing-active')) return;
+            const nextWidth = containerRef.current.clientWidth;
+            if (!nextWidth || Math.abs(nextWidth - lastObservedWidth) < 1) return;
+            lastObservedWidth = nextWidth;
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(() => {
+              if (!active || !containerRef.current || document.body.classList.contains('printing-active')) return;
+              const nextScale = nextWidth / (fixedWidth + 16);
+              const nextHeight = (exactHeight + 16) * nextScale;
+              currentTargetHeight = nextHeight;
+              containerRef.current.style.height = `${nextHeight}px`;
+              setHeight(nextHeight);
+              canvas.viewbox({
+                x: fixedMinX - 8,
+                y: minY - 8,
+                width: fixedWidth + 16,
+                height: exactHeight + 16
+              });
+            });
+          });
+          resizeObserver.observe(containerRef.current);
+        }
 
         window.addEventListener('beforeprint', handleBeforePrint);
         window.addEventListener('afterprint', handleAfterPrint);
@@ -247,6 +288,9 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
     // Clean up on unmount
     return () => {
       active = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (viewboxRafId) cancelAnimationFrame(viewboxRafId);
+      if (resizeObserver) resizeObserver.disconnect();
       viewer.destroy();
       if (beforePrintCleanup) beforePrintCleanup();
       if (afterPrintCleanup) afterPrintCleanup();
@@ -260,11 +304,11 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
         position: 'relative',
         width: '100%', 
         border: 'none', 
-        borderRadius: '8px', 
+        borderRadius: embedded ? 0 : '8px', 
         overflow: 'hidden', 
         background: '#ffffff',
-        boxShadow: 'var(--shadow-sm)',
-        marginBottom: '1.5rem'
+        boxShadow: embedded ? 'none' : 'var(--shadow-sm)',
+        marginBottom: embedded ? 0 : '1.5rem'
       }}
     >
       {/* Loading state */}
@@ -419,4 +463,4 @@ export const BpmnViewerComponent: React.FC<BpmnViewerComponentProps> = ({
       />
     </div>
   );
-};
+});

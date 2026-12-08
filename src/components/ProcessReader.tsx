@@ -1,12 +1,34 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import type { Process } from '../types';
-import { sanitizeLabel, to5SFileName, toFormSlug } from '../utils/formUtils';
+import {
+  sanitizeLabel,
+  to5SFileName,
+  toFormSlug,
+  filterTrashedFormsFromSteps,
+  normalizeCompactFormVersion
+} from '../utils/formUtils';
+import { formatDateBySetting } from '../utils/dateFormatUtils';
 import { useAuth } from '../context/AuthContext';
-import { Printer, Edit2, GitBranch, Eye, ArrowLeft, FilePlus, Share2 } from 'lucide-react';
+import { useSettings } from '../context/SettingsContext';
+import { useToast } from '../context/ToastContext';
+import {
+  ArrowLeft,
+  ChevronDown,
+  Copy,
+  Download,
+  Edit2,
+  PanelLeft,
+  PanelRight,
+  Printer,
+  Share2
+} from 'lucide-react';
 import { ShareProcessModal, type AttachedFormShareItem } from './common/ShareProcessModal';
+import ProcessVersionsPopover from './process/ProcessVersionsPopover';
+import ProcessInfoSidebar from './process/ProcessInfoSidebar';
+import ProcessReaderFormsSidebar from './process/ProcessReaderFormsSidebar';
 import { generateBPMNXML, getNumRows } from '../utils/bpmnXmlGenerator';
-import { BpmnViewerComponent } from './BpmnViewerComponent';
+import { BpmnViewerComponent, type BpmnViewerRef } from './BpmnViewerComponent';
 import PrintBlankForm from './print/PrintBlankForm';
 
 interface ProcessReaderProps {
@@ -21,33 +43,58 @@ interface ProcessReaderProps {
   isSharedView?: boolean;
 }
 
-const statusColors: { [key: string]: { bg: string, text: string, border: string } } = {
-  'Draft': { bg: '#fffbeb', text: '#b45309', border: '#fde68a' },
-  'Pending Review': { bg: '#eff6ff', text: '#1d4ed8', border: '#bfdbfe' },
-  'Active': { bg: '#f0fdf4', text: '#15803d', border: '#bbf7d0' },
-  'Superseded': { bg: '#f9fafb', text: '#4b5563', border: '#e5e7eb' },
-  'Retired': { bg: '#fef2f2', text: '#b91c1c', border: '#fca5a5' }
-};
+function parseProcessVersion(rawVersion?: string): { major: number; minor: number } {
+  const str = String(rawVersion || '').trim();
+  const match = str.match(/v?(\d+)\.(\d+)/i);
+  if (match) {
+    return { major: parseInt(match[1], 10), minor: parseInt(match[2], 10) };
+  }
+  const num = parseInt(str, 10);
+  if (!Number.isNaN(num)) {
+    return { major: num, minor: 0 };
+  }
+  return { major: 1, minor: 0 };
+}
 
-export const ProcessReader: React.FC<ProcessReaderProps> = ({ 
-  processId, 
-  onBack, 
-  onEdit, 
+export const ProcessReader: React.FC<ProcessReaderProps> = ({
+  processId,
+  onBack,
+  onEdit,
   onOpenFormFiller,
-  initialPrintFormName, 
+  initialPrintFormName,
   onClearPrintForm,
   onSwitchVersion,
   initialTriggerPrint,
   isSharedView = false
 }) => {
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const { dateFormat } = useSettings();
+  const { showToast } = useToast();
+
   const [process, setProcess] = useState<Process | null>(null);
-  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [allVersions, setAllVersions] = useState<Process[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
+  const [activeSidebar, setActiveSidebar] = useState<'left' | 'right' | null>(null);
+  const hasAutoOpenedSidebarRef = useRef<string | null>(null);
 
-  const { hasPermission } = useAuth();
+  const [versionsPopoverOpen, setVersionsPopoverOpen] = useState(false);
+  const [versionsAnchorRect, setVersionsAnchorRect] = useState<DOMRect | null>(null);
+  const versionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const viewerRefs = useRef<Record<number, BpmnViewerRef | null>>({});
+
+  const [printTemplateData, setPrintTemplateData] = useState<any | null>(null);
+  const [isDirectPrint, setIsDirectPrint] = useState(false);
+  const [printingFormId, setPrintingFormId] = useState<string | null>(null);
+  const [allForms, setAllForms] = useState<any[]>([]);
+  const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
+  const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
+
+  const toggleLeftSidebar = () => setActiveSidebar(prev => (prev === 'left' ? null : 'left'));
+  const toggleRightSidebar = () => setActiveSidebar(prev => (prev === 'right' ? null : 'right'));
+  const closeSidebars = () => setActiveSidebar(null);
 
   // Set document.title according to Digital 5S standard
   useEffect(() => {
@@ -59,30 +106,6 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
       document.title = originalTitle;
     };
   }, [process?.title]);
-
-  const [printTemplateData, setPrintTemplateData] = useState<any | null>(null);
-  const [isDirectPrint, setIsDirectPrint] = useState(false);
-  const [allForms, setAllForms] = useState<any[]>([]);
-
-  const handleFillForm = (targetFormId: string) => {
-    const formData = (process?.workflowFormsData || {})[targetFormId] || {};
-    const liveForm = allForms.find(f => (
-      f.form_id === targetFormId ||
-      f.form_name === targetFormId ||
-      f.form_title === targetFormId ||
-      (formData.formId && f.form_id === formData.formId)
-    ));
-    const displayName = formData.formTitle || (liveForm?.form_title || liveForm?.form_name) || targetFormId;
-    const slug = toFormSlug(displayName) || targetFormId;
-
-    if (isSharedView) {
-      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
-    } else if (onOpenFormFiller) {
-      onOpenFormFiller(process?.id || processId, targetFormId, liveForm || formData);
-    } else {
-      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
-    }
-  };
 
   const formsLookup = useMemo(() => {
     const lookup: Record<string, { formTitle?: string; formName?: string }> = {};
@@ -106,29 +129,48 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     return lookup;
   }, [allForms, process?.workflowFormsData]);
 
-  // Calculate workflow output forms
+  const visibleSteps = useMemo(
+    () => filterTrashedFormsFromSteps(process?.steps || [], trashedFormIdSet),
+    [process?.steps, trashedFormIdSet]
+  );
+
+  // Calculate workflow output forms (excluding trashed forms)
   const workflowForms = useMemo(() => {
     const list: string[] = [];
-    (process?.steps || []).forEach((s: any) => {
+    visibleSteps.forEach((s: any) => {
       if (s.bpmnShape === 'task' && s.producesForm) {
         const names = s.formNames && s.formNames.length > 0
           ? s.formNames.map((n: string) => n.trim()).filter(Boolean)
           : (s.formName ? [s.formName.trim()] : []);
         names.forEach((name: string) => {
-          if (!list.includes(name)) {
+          if (!trashedFormIdSet.has(name) && !list.includes(name)) {
             list.push(name);
           }
         });
       }
     });
     return list;
-  }, [process?.steps]);
+  }, [visibleSteps, trashedFormIdSet]);
+
+  // Open right Forms sidebar automatically on desktop when forms are linked
+  useEffect(() => {
+    if (!loading && process && hasAutoOpenedSidebarRef.current !== process.id) {
+      hasAutoOpenedSidebarRef.current = process.id;
+      if (workflowForms.length > 0 && window.innerWidth >= 1024) {
+        setActiveSidebar('right');
+      } else {
+        setActiveSidebar(null);
+      }
+    }
+  }, [loading, process, workflowForms.length]);
 
   const modalAttachedForms: AttachedFormShareItem[] = useMemo(() => {
     const list: AttachedFormShareItem[] = [];
     workflowForms.forEach(fid => {
       const formData = (process?.workflowFormsData || {})[fid] || {};
-      const liveForm = allForms.find(f => (f.form_id === fid || f.form_name === fid || f.form_title === fid || (formData.formId && f.form_id === formData.formId)));
+      const liveForm = allForms.find(
+        f => f.form_id === fid || f.form_name === fid || f.form_title === fid || (formData.formId && f.form_id === formData.formId)
+      );
       const fTitle = formData.formTitle || (liveForm?.form_title || liveForm?.form_name) || fid;
       const isPub = liveForm ? (liveForm.is_public === true && liveForm.public_permission !== 'internal') : (formData?.isPublic === true);
       const perm = (liveForm?.public_permission || formData.publicPermission || (isPub ? 'fill' : 'internal')) === 'view' ? 'view' : 'fill';
@@ -142,6 +184,70 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     });
     return list;
   }, [workflowForms, process?.workflowFormsData, allForms]);
+
+  const handleFillForm = (targetFormId: string) => {
+    const formData = (process?.workflowFormsData || {})[targetFormId] || {};
+    const liveForm = allForms.find(f => (
+      f.form_id === targetFormId ||
+      f.form_name === targetFormId ||
+      f.form_title === targetFormId ||
+      (formData.formId && f.form_id === formData.formId)
+    ));
+    const displayName = formData.formTitle || (liveForm?.form_title || liveForm?.form_name) || targetFormId;
+    const slug = toFormSlug(displayName) || targetFormId;
+
+    if (isSharedView) {
+      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
+    } else if (onOpenFormFiller) {
+      onOpenFormFiller(process?.id || processId, targetFormId, liveForm || formData);
+    } else {
+      navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
+    }
+  };
+
+  const handlePrintForm = async (targetFormId: string, formData: any, liveForm: any) => {
+    if (!targetFormId) return;
+    try {
+      setPrintingFormId(targetFormId);
+      let fullForm = liveForm;
+      if (!fullForm?.layout_blocks) {
+        const res = await fetch(`/api/forms/${encodeURIComponent(targetFormId)}`);
+        if (res.ok) {
+          fullForm = await res.json();
+        }
+      }
+      const rawBlocks = fullForm?.layout_blocks || formData?.layoutBlocks;
+      const layoutBlocks = Array.isArray(rawBlocks)
+        ? rawBlocks
+        : typeof rawBlocks === 'string'
+        ? JSON.parse(rawBlocks || '[]')
+        : [];
+      const rawRevisions = fullForm?.revision_history || formData?.revisionHistory;
+      const revisionHistory = Array.isArray(rawRevisions)
+        ? rawRevisions
+        : typeof rawRevisions === 'string'
+        ? JSON.parse(rawRevisions || '[]')
+        : [];
+      const fullTemplate = {
+        ...formData,
+        formId: targetFormId || formData?.formId || fullForm?.form_id || fullForm?.form_name,
+        formTitle: fullForm?.form_title || fullForm?.form_name || formData?.formTitle || targetFormId,
+        layoutBlocks,
+        revisionHistory,
+        version: fullForm?.version || formData?.version || 'v0.1',
+        status: fullForm?.status || formData?.status || 'DRAFT',
+        effectiveDate: fullForm?.effective_date || formData?.effectiveDate,
+        updatedAt: fullForm?.updated_at || formData?.updatedAt,
+        pageSize: fullForm?.page_size || formData?.pageSize || 'A4'
+      };
+      setPrintTemplateData(fullTemplate as any);
+    } catch (err) {
+      console.error('Failed to load form for print:', err);
+      showToast('Failed to load form for printing.', 'error');
+    } finally {
+      setPrintingFormId(null);
+    }
+  };
 
   const handleSaveShareSettings = async (newIsPublic: boolean, updatedForms: AttachedFormShareItem[]) => {
     try {
@@ -198,10 +304,17 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
 
   const fetchFormsList = async () => {
     try {
-      const res = await fetch('/api/forms');
+      const [res, trashRes] = await Promise.all([
+        fetch('/api/forms'),
+        fetch('/api/trash/ids').catch(() => null)
+      ]);
       if (res.ok) {
         const data = await res.json();
         setAllForms(data);
+      }
+      if (trashRes && trashRes.ok) {
+        const trashData = await trashRes.json();
+        setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
       }
     } catch (err) {
       console.error('Error fetching forms list:', err);
@@ -216,11 +329,9 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
       window.open(downloadUrl, '_blank');
     } catch (err) {
       console.error(err);
-      alert('Failed to load PDF attachment.');
+      showToast('Failed to load PDF attachment.', 'error');
     }
   };
-
-
 
   const fetchProcess = async () => {
     try {
@@ -235,6 +346,9 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
           if (data.allForms) {
             setAllForms(data.allForms);
           }
+          if (Array.isArray(data.trashedFormIds)) {
+            setTrashedFormIds(data.trashedFormIds);
+          }
         } else {
           onBack();
         }
@@ -245,8 +359,6 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
         const found = list.find(p => p.id === processId);
         if (found) {
           setProcess(found);
-          
-          // Find sibling versions
           const pid = found.parentProcessId || found.id;
           const siblings = list.filter(p => p.parentProcessId === pid || p.id === pid);
           siblings.sort((a, b) => {
@@ -275,7 +387,7 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
   useEffect(() => {
     const loadPrintTemplate = async () => {
       if (initialPrintFormName && process && process.workflowFormsData) {
-        const formData = process.workflowFormsData[initialPrintFormName] || 
+        const formData = process.workflowFormsData[initialPrintFormName] ||
           Object.values(process.workflowFormsData).find((f: any) => f.formId === initialPrintFormName || f.formName === initialPrintFormName);
         if (formData && formData.formId) {
           try {
@@ -310,6 +422,7 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     };
     loadPrintTemplate();
   }, [initialPrintFormName, process]);
+
   useEffect(() => {
     if (!loading && process && initialTriggerPrint) {
       const timer = setTimeout(() => {
@@ -322,49 +435,10 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
       return () => clearTimeout(timer);
     }
   }, [loading, process, initialTriggerPrint, onClearPrintForm, onBack]);
+
   const handlePrint = () => {
     window.print();
   };
-
-  if (loading) {
-    return (
-      <div style={{ textAlign: 'center', padding: '3rem' }}>
-        <p>Loading process document...</p>
-      </div>
-    );
-  }
-
-  if (!process) {
-    return (
-      <div className="paper-card" style={{ borderColor: 'var(--danger)' }}>
-        <h3>Error: Process Not Found</h3>
-        <button className="btn btn-secondary" onClick={onBack}>Back to Dashboard</button>
-      </div>
-    );
-  }
-
-  const status = process.status || 'Active';
-  const colors = statusColors[status] || { bg: '#e5e7eb', text: '#4b5563', border: '#cbd5e1' };
-
-  const getFormattedVersionString = (proc: Process) => {
-    const rawVersion = proc.version || '0.1';
-    const cleanVersion = /^[vV]/.test(rawVersion) ? rawVersion.trim().slice(1) : rawVersion.trim();
-    const dateSource = proc.sopSignoffs?.effectiveDate || proc.lastUpdated;
-    if (!dateSource) return `V${cleanVersion}`;
-    try {
-      const d = new Date(dateSource);
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const year = d.getFullYear();
-      return `V${cleanVersion}-${day}.${month}.${year}`;
-    } catch (e) {
-      return `V${cleanVersion}`;
-    }
-  };
-
-
-
-
 
   if (printTemplateData) {
     return (
@@ -380,44 +454,96 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     );
   }
 
+  if (loading) {
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'var(--neutral-bg)',
+          color: 'var(--text-secondary)',
+          fontSize: '0.88rem',
+          zIndex: 40
+        }}
+      >
+        Loading process...
+      </div>
+    );
+  }
+
+  if (!process) {
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'var(--neutral-bg)',
+          padding: '2rem',
+          zIndex: 40
+        }}
+      >
+        <div className="paper-card" style={{ borderColor: 'var(--danger)', maxWidth: '420px', textAlign: 'center' }}>
+          <h3 style={{ marginTop: 0 }}>Process not found</h3>
+          <button type="button" className="btn btn-secondary" onClick={onBack}>
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const status = process.status || 'Active';
+  const { major, minor } = parseProcessVersion(process.version);
+  const normalizedVerDisplay = `v${major}.${minor}`;
+  const numFlowchartRows = getNumRows(visibleSteps, process.roles);
+
+  const getPrintVersionLabel = (proc: Process) => {
+    const parsed = parseProcessVersion(proc.version);
+    const dateSource = proc.sopSignoffs?.effectiveDate || proc.lastUpdated;
+    if (!dateSource) return `v${parsed.major}.${parsed.minor}`;
+    const formatted = formatDateBySetting(dateSource, dateFormat);
+    return formatted ? `v${parsed.major}.${parsed.minor} · ${formatted}` : `v${parsed.major}.${parsed.minor}`;
+  };
+
+  const canEditProcess = !isSharedView && hasPermission('design_document');
+
   return (
-    <div className="print-container">
+    <div
+      className="print-container process-reader-root"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 40,
+        display: 'flex',
+        flexDirection: 'column',
+        background: 'var(--neutral-bg)',
+        overflow: 'hidden'
+      }}
+    >
       <style>{`
         @media print {
           @page {
             size: A4 landscape;
             margin: 10mm;
           }
-          .app-container,
-          .main-content {
-            display: block !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: transparent !important;
-            box-shadow: none !important;
-          }
-          .reader-layout-grid {
-            display: block !important;
-          }
-          .reader-main-content {
-            display: block !important;
-          }
-          .print-container {
-            width: 100% !important;
-            max-width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-          }
           .flowchart-print-card {
             border: none !important;
             box-shadow: none !important;
             padding: 0 !important;
-            margin: 0 0 20px 0 !important;
+            margin: 0 0 14px 0 !important;
+            border-radius: 0 !important;
             background: transparent !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
+          }
+          .flowchart-sheet-body {
+            padding: 0 !important;
           }
           .bpmn-viewer-card {
             border: none !important;
@@ -431,44 +557,18 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
             width: 100% !important;
             height: 100% !important;
           }
-        }
-
-        .sop-details-columns-grid {
-          display: grid;
-          grid-template-columns: 1fr;
-          gap: 1rem;
-          margin-top: 0;
-        }
-        @media (min-width: 1024px) {
-          .sop-details-columns-grid {
-            grid-template-columns: 1fr;
-          }
-        }
-        .sop-print-card {
-          margin-bottom: 0;
-        }
-        @media print {
-          .sop-details-columns-grid {
-            display: grid !important;
-            grid-template-columns: 1fr !important;
-            gap: 1.5rem !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-          }
           .sop-print-card {
             page-break-inside: avoid !important;
             break-inside: avoid !important;
             border: none !important;
-            border-radius: 6px !important;
-            padding: 1rem !important;
+            border-radius: 0 !important;
+            padding: 0 !important;
             background: #ffffff !important;
             box-shadow: none !important;
-            margin-bottom: 1.5rem !important;
+            margin: 12px 0 0 0 !important;
           }
           .sop-print-card.full-width {
             width: 100% !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
           }
           .sop-print-card table {
             width: 100% !important;
@@ -491,459 +591,414 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
         }
       `}</style>
 
-      {/* Document Cover / Header Block */}
-      <div className="paper-card accent-teal avoid-page-break" style={{ padding: '1.25rem', marginBottom: '0.5rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
-          <div style={{ flex: '1 1 300px' }}>
-            <h1 style={{ 
-              marginTop: '0.25rem', 
-              marginBottom: '0.25rem', 
-              fontSize: '1.5rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.5rem',
-              flexWrap: 'wrap'
-            }}>
-              <button
-                className="btn btn-secondary no-print"
-                onClick={onBack}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '0.3rem',
-                  borderRadius: '50%',
-                  width: '32px',
-                  height: '32px',
-                  minWidth: '32px',
-                  background: '#f1f5f9',
-                  border: '1px solid #e2e8f0',
-                  color: 'var(--text-secondary)',
-                  cursor: 'pointer',
-                  margin: '0 0.25rem 0 0',
-                  transition: 'background 0.15s, color 0.15s'
-                }}
-                onMouseEnter={e => {
-                  e.currentTarget.style.background = '#e2e8f0';
-                  e.currentTarget.style.color = 'var(--text-primary)';
-                }}
-                onMouseLeave={e => {
-                  e.currentTarget.style.background = '#f1f5f9';
-                  e.currentTarget.style.color = 'var(--text-secondary)';
-                }}
-                title="Back to Dashboard"
-              >
-                <ArrowLeft size={16} />
-              </button>
-              <span style={{
-                fontSize: '0.85rem',
-                fontWeight: 700,
-                color: '#475569',
-                background: '#f1f5f9',
-                border: '1px solid #e2e8f0',
-                padding: '0.15rem 0.45rem',
-                borderRadius: '5px',
-                fontFamily: 'monospace',
-                verticalAlign: 'middle',
-                lineHeight: '1',
-                flexShrink: 0
-              }}>{process.id}</span>
-              <span>{process.title}</span>
-              {isSharedView && (
-                <span style={{ fontSize: '0.72rem', color: '#0d9488', background: '#f0fdfa', border: '1px solid #ccfbf1', padding: '0.15rem 0.45rem', borderRadius: '4px', fontWeight: 600, verticalAlign: 'middle' }}>
-                  🌐 Bản công khai
-                </span>
-              )}
-            </h1>
-            {process.description && process.description.trim() && (
-              <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: 0, whiteSpace: 'pre-line' }}>
-                {process.description}
-              </p>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0, alignItems: 'center', flexWrap: 'wrap' }}>
-            {allVersions.length > 1 && (
-              <div className="no-print" style={{
+      {/* 52px Studio Header (unified with ProcessEditor & ContractFiller) */}
+      <header
+        className="no-print process-reader-header"
+        style={{
+          height: '52px',
+          minHeight: '52px',
+          background: '#ffffff',
+          borderBottom: '1px solid var(--neutral-border)',
+          padding: '0 1rem',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.75rem',
+          flexShrink: 0
+        }}
+      >
+        {/* Left: Back + Code + Title + Version */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0, flex: 1 }}>
+          {!isSharedView && (
+            <button
+              type="button"
+              className="header-icon-btn"
+              onClick={onBack}
+              title="Back"
+              aria-label="Back"
+            >
+              <ArrowLeft size={17} />
+            </button>
+          )}
+
+          <span
+            style={{
+              fontFamily: 'monospace',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: 'var(--text-secondary)',
+              padding: '0 0.25rem',
+              flexShrink: 0
+            }}
+          >
+            {process.id}
+          </span>
+
+          <span
+            style={{
+              fontSize: '0.94rem',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              minWidth: 0
+            }}
+            title={process.title}
+          >
+            {process.title}
+          </span>
+
+          {allVersions.length > 1 ? (
+            <button
+              ref={versionsBtnRef}
+              type="button"
+              className="contract-ghost-btn"
+              onClick={() => {
+                if (!versionsPopoverOpen && versionsBtnRef.current) {
+                  setVersionsAnchorRect(versionsBtnRef.current.getBoundingClientRect());
+                }
+                setVersionsPopoverOpen(v => !v);
+              }}
+              style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                padding: '0.25rem 0.6rem',
+                gap: '0.25rem',
+                padding: '0.25rem 0.45rem',
                 fontSize: '0.78rem',
-                borderRadius: '6px',
-                border: '1px solid var(--neutral-border)',
-                background: '#ffffff',
-                color: 'var(--text-secondary)',
-                fontWeight: 600
-              }}>
-                <GitBranch size={13} style={{ marginRight: '0.3rem', color: 'var(--text-secondary)' }} />
-                <select
-                  value={process.id}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (onSwitchVersion) {
-                      onSwitchVersion(val);
-                    }
-                  }}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    padding: 0,
-                    margin: 0,
-                    width: 'auto',
-                    fontSize: '0.78rem',
-                    fontWeight: 600,
-                    color: 'var(--text-primary)',
-                    cursor: 'pointer',
-                    outline: 'none',
-                    boxShadow: 'none'
-                  }}
-                >
-                  {allVersions.map(v => (
-                    <option key={v.id} value={v.id}>
-                      {getFormattedVersionString(v)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <span className="print-only" style={{ fontSize: '0.78rem', fontWeight: 600, color: '#64748b' }}>
-              {getFormattedVersionString(process)}
+                fontFamily: 'monospace',
+                fontWeight: 600,
+                flexShrink: 0
+              }}
+              title="Versions"
+            >
+              <span>{normalizedVerDisplay}</span>
+              <ChevronDown size={12} />
+            </button>
+          ) : (
+            <span
+              style={{
+                fontSize: '0.78rem',
+                fontFamily: 'monospace',
+                fontWeight: 600,
+                color: 'var(--text-muted)',
+                padding: '0 0.25rem',
+                flexShrink: 0
+              }}
+            >
+              {normalizedVerDisplay}
             </span>
-            <span className="print-only badge" style={{ backgroundColor: colors.bg, color: colors.text, border: `1px solid ${colors.border}`, textTransform: 'uppercase', fontSize: '0.68rem', fontWeight: 700, padding: '0.15rem 0.45rem', borderRadius: '4px', margin: 0 }}>
-              {status}
+          )}
+
+          {isSharedView && (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+              · Public
             </span>
-            
-            {!isSharedView && (
-              status === 'Draft' && hasPermission('design_document') ? (
-                <button
-                  className="btn btn-secondary btn-sm no-print"
-                  style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
-                  onClick={() => onEdit(process.id)}
-                >
-                  <Edit2 size={13} />
-                  Edit
-                </button>
-              ) : (
-                <button
-                  className="btn btn-secondary btn-sm no-print"
-                  style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
-                  onClick={() => onEdit(process.id)}
-                  title="Xem cấu hình quy trình"
-                >
-                  <Eye size={13} />
-                  View
-                </button>
-              )
+          )}
+        </div>
+
+        {/* Right: Non-Active Status Cue + Doc Actions | Mode & Workspace Cluster */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+          {status !== 'Active' && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.3rem',
+                fontSize: '0.76rem',
+                fontWeight: 500,
+                color: status === 'Draft' ? 'var(--text-secondary)' : 'var(--text-muted)',
+                paddingRight: '0.25rem',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {status === 'Draft' && <span className="process-draft-ring" aria-hidden="true" />}
+              <span>{status}</span>
+            </span>
+          )}
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            {isSharedView && (
+              <button
+                type="button"
+                className="contract-ghost-btn"
+                onClick={onBack}
+                style={{ fontSize: '0.77rem', fontWeight: 600, padding: '0 0.55rem', height: '30px', marginRight: '0.15rem' }}
+              >
+                Sign in
+              </button>
             )}
 
             {!isSharedView && (
               <button
-                className="btn btn-secondary btn-sm no-print"
-                style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
+                type="button"
+                className="header-icon-btn"
+                title="Share"
+                aria-label="Share"
                 onClick={() => setIsShareModalOpen(true)}
-                title="Chia sẻ quy trình và biểu mẫu đính kèm"
               >
-                <Share2 size={13} />
-                Chia sẻ
+                <Share2 size={15} />
               </button>
             )}
 
             <button
-              className="btn btn-primary btn-sm no-print"
-              style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', padding: '0.25rem 0.6rem' }}
+              type="button"
+              className="header-icon-btn"
+              title="Print"
+              aria-label="Print"
               onClick={handlePrint}
             >
-              <Printer size={13} />
-              Print
+              <Printer size={15} />
+            </button>
+          </div>
+
+          <span style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', margin: '0 0.05rem', flexShrink: 0 }} />
+
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+            {canEditProcess && (
+              <button
+                type="button"
+                className="header-icon-btn"
+                title="Edit"
+                aria-label="Edit"
+                onClick={() => onEdit(process.id)}
+              >
+                <Edit2 size={15} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`header-icon-btn ${activeSidebar === 'left' ? 'header-icon-btn--active' : ''}`}
+              onClick={toggleLeftSidebar}
+              title={activeSidebar === 'left' ? 'Hide General' : 'General'}
+              aria-label="Toggle General sidebar"
+              aria-pressed={activeSidebar === 'left'}
+            >
+              <PanelLeft size={16} />
+            </button>
+
+            <button
+              type="button"
+              className={`header-icon-btn ${activeSidebar === 'right' ? 'header-icon-btn--active' : ''}`}
+              title={activeSidebar === 'right' ? 'Hide Forms' : `Forms (${workflowForms.length})`}
+              aria-label="Toggle Forms sidebar"
+              aria-pressed={activeSidebar === 'right'}
+              onClick={toggleRightSidebar}
+            >
+              <PanelRight size={16} />
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Process Swimlane Flowchart */}
-      {Array.from({ length: process ? getNumRows(process.steps, process.roles) : 1 }).map((_, r) => {
-        const rowXml = generateBPMNXML(process.steps, process.title, process.roles || [], r, formsLookup);
-        return (
-          <div 
-            key={r} 
-            className="avoid-page-break flowchart-print-card" 
-            style={{ marginBottom: '0.25rem' }}
-          >
-            <div className="mermaid-print-wrapper" style={{ margin: 0 }}>
-              <BpmnViewerComponent xml={rowXml} processName={process?.title || 'Quy-trinh'} />
+      {/* 3-Pane Studio Body (Left: General, Center: A4 Document/Flowchart, Right: Forms) */}
+      <div className="process-studio-body process-reader-body">
+        <ProcessInfoSidebar
+          isOpen={activeSidebar === 'left'}
+          onClose={closeSidebars}
+          description={process.description}
+          roles={process.roles || []}
+          effectiveDate={process.sopSignoffs?.effectiveDate}
+          dateFormat={dateFormat}
+          sopSignoffs={process.sopSignoffs}
+        />
+
+        <main
+          className="process-reader-canvas"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: '1.25rem 1.5rem 2.5rem'
+          }}
+        >
+          <div className="process-reader-inner" style={{ maxWidth: '1240px', margin: '0 auto' }}>
+            {/* 1. Print-Only Compact Process Header (No <header> tag due to src/print.css rule) */}
+            <div
+              className="print-only process-print-header"
+              style={{
+                paddingBottom: '8px',
+                marginBottom: '12px',
+                borderBottom: '1.5px solid #0f172a'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', minWidth: 0 }}>
+                  <span style={{ fontFamily: 'monospace', fontSize: '9.5pt', fontWeight: 700, color: '#334155' }}>
+                    {process.id}
+                  </span>
+                  <span style={{ fontSize: '13pt', fontWeight: 700, color: '#0f172a' }}>
+                    {process.title}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexShrink: 0, fontSize: '8.5pt', color: '#475569' }}>
+                  <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
+                    {getPrintVersionLabel(process)}
+                  </span>
+                  <span>·</span>
+                  <span style={{ fontWeight: 600, textTransform: 'uppercase' }}>{status}</span>
+                </div>
+              </div>
+              {process.description && process.description.trim() && (
+                <p style={{ margin: '4px 0 0', fontSize: '8.5pt', color: '#334155', lineHeight: 1.4, whiteSpace: 'pre-line' }}>
+                  {process.description}
+                </p>
+              )}
             </div>
-          </div>
-        );
-      })}
 
-      <div className="reader-layout-grid">
-        {/* Main Document Content */}
-        <div className="reader-main-content" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', minWidth: 0 }}>
-          
-          {/* Document Details & Quality Controls (Printed after Flowchart) */}
-          <div className="sop-details-container" style={{ marginTop: 0 }}>
-            <div className="sop-details-columns-grid">
-              {/* Card: Attached Forms (Full Width) */}
-              <div className="paper-card sop-print-card full-width" style={{ border: '1px solid var(--neutral-border)', borderRadius: '8px', padding: '1rem 1.25rem', background: '#ffffff', boxShadow: 'var(--shadow-sm)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 0 0.75rem 0', paddingBottom: '0.5rem', borderBottom: '1px solid var(--neutral-border)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <h3 style={{ margin: 0, fontSize: '0.875rem', color: 'var(--text-primary)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 700 }}>
-                      BIỂU MẪU ĐI KÈM
-                    </h3>
-                    {workflowForms.length > 0 && (
-                      <span style={{
-                        background: '#f1f5f9',
-                        color: '#475569',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        padding: '0.1rem 0.45rem',
-                        borderRadius: '999px',
-                        border: '1px solid #e2e8f0'
-                      }}>
-                        {workflowForms.length}
+            {/* 2. Flowchart Hero Sheet(s) */}
+            {Array.from({ length: numFlowchartRows }).map((_, r) => {
+              const rowXml = generateBPMNXML(visibleSteps, process.title, process.roles || [], r, formsLookup);
+              return (
+                <div
+                  key={r}
+                  className="avoid-page-break flowchart-print-card"
+                  style={{
+                    border: '1px solid var(--neutral-border)',
+                    borderRadius: '10px',
+                    background: '#ffffff',
+                    boxShadow: 'var(--shadow-sm)',
+                    overflow: 'hidden',
+                    marginBottom: '1.25rem'
+                  }}
+                >
+                  <div
+                    className="no-print process-flowchart-toolbar"
+                    style={{
+                      padding: '0.45rem 0.85rem',
+                      borderBottom: '1px solid var(--neutral-border)',
+                      display: 'flex',
+                      justifyContent: numFlowchartRows > 1 ? 'space-between' : 'flex-end',
+                      alignItems: 'center',
+                      gap: '0.5rem'
+                    }}
+                  >
+                    {numFlowchartRows > 1 && (
+                      <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500 }}>
+                        Page {r + 1} of {numFlowchartRows}
                       </span>
                     )}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}>
+                      <button
+                        type="button"
+                        className="header-icon-btn"
+                        style={{ width: '28px', height: '28px' }}
+                        title="Copy"
+                        aria-label="Copy"
+                        onClick={() => { void viewerRefs.current[r]?.copy(); }}
+                      >
+                        <Copy size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="header-icon-btn"
+                        style={{ width: '28px', height: '28px' }}
+                        title="Download"
+                        aria-label="Download"
+                        onClick={() => { void viewerRefs.current[r]?.download(); }}
+                      >
+                        <Download size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mermaid-print-wrapper flowchart-sheet-body" style={{ margin: 0, padding: '0.75rem' }}>
+                    <BpmnViewerComponent
+                      ref={el => { viewerRefs.current[r] = el; }}
+                      xml={rowXml}
+                      processName={process.title || 'Process'}
+                      showExportControls={false}
+                      embedded={true}
+                    />
                   </div>
                 </div>
+              );
+            })}
 
-                {workflowForms.length === 0 ? (
-                  <div style={{ padding: '1.5rem', border: '1px dashed var(--neutral-border)', borderRadius: '6px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
-                    No output forms are produced by this workflow.
-                  </div>
-                ) : (
-                  <div style={{ 
-                    display: 'flex', 
-                    flexDirection: 'column', 
-                    border: '1px solid var(--neutral-border)', 
-                    borderRadius: '6px', 
-                    overflow: 'hidden',
-                    background: '#ffffff'
-                  }}>
-                    {workflowForms.map((formId, idx) => {
+            {/* 3. Print-Only Attached Forms Reference Table (since Forms live in Right Sidebar on screen) */}
+            {workflowForms.length > 0 && (
+              <div className="print-only sop-print-card full-width" style={{ marginTop: '8px' }}>
+                <h3 style={{ margin: '0 0 6px 0', fontSize: '9.5pt', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  Attached Forms ({workflowForms.length})
+                </h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th style={{ width: '20%', textAlign: 'left' }}>Form ID</th>
+                      <th style={{ width: '66%', textAlign: 'left' }}>Form Title</th>
+                      <th style={{ width: '14%', textAlign: 'left' }}>Version</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {workflowForms.map(formId => {
                       const formData = (process.workflowFormsData || {})[formId] || {};
                       const liveForm = allForms
                         .filter(f => f.form_id === formId || f.form_name === formId || f.form_title === formId || (formData.formId && f.form_id === formData.formId))
                         .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
-                      const hasDigitalForm = !!formId;
-                      const displayName = formData.formTitle || (liveForm?.form_title || liveForm?.form_name) || formId;
-                      const hasPdf = !!formData.pdfName;
-                      const isFormPublic = liveForm ? (liveForm.is_public === true && liveForm.public_permission !== 'internal') : (formData?.isPublic === true);
-                      const formPerm = liveForm?.public_permission || formData?.publicPermission || (isFormPublic ? 'fill' : 'internal');
-                      const isInternal = isSharedView && (!isFormPublic || formPerm === 'internal');
-                      const isViewOnly = isSharedView && formPerm === 'view';
-
+                      const displayName = formData.formTitle || liveForm?.form_title || liveForm?.form_name || formId;
+                      const verLabel = normalizeCompactFormVersion(liveForm ? liveForm.version : formData.version);
                       return (
-                        <div key={formId} style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '0.65rem 1rem',
-                          background: '#ffffff',
-                          borderBottom: idx < workflowForms.length - 1 ? '1px solid var(--neutral-border)' : 'none',
-                          fontSize: '0.85rem'
-                        }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0, marginRight: '1rem' }}>
-                            {/* Form ID Badge */}
-                            <span style={{
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              color: '#475569',
-                              background: '#f1f5f9',
-                              border: '1px solid #e2e8f0',
-                              padding: '0.18rem 0.5rem',
-                              borderRadius: '5px',
-                              fontFamily: 'monospace',
-                              whiteSpace: 'nowrap',
-                              flexShrink: 0
-                            }}>{formId}</span>
-
-                            {/* Form Title */}
-                            <span style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '0.875rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {displayName}
-                            </span>
-                            {formData.pdfName && (
-                              <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                • {formData.pdfName}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* 2 Main Actions (Fill & Edit) + Optional Print (Matching Homepage) */}
-                          <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
-                            {hasDigitalForm && (
-                              <>
-                                {/* Action 1: Fill / View Form */}
-                                {isInternal ? (
-                                  <span style={{ fontSize: '0.72rem', color: '#64748b', background: '#f1f5f9', border: '1px solid #e2e8f0', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
-                                    🔒 Nội bộ
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    title={isViewOnly ? "Xem biểu mẫu (Chỉ xem)" : "Điền biểu mẫu (Fill Form)"}
-                                    onClick={() => handleFillForm(formId)}
-                                    style={{ 
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      height: '32px',
-                                      width: '32px',
-                                      padding: 0,
-                                      background: '#ffffff',
-                                      border: '1px solid var(--neutral-border)', 
-                                      borderRadius: '8px',
-                                      cursor: 'pointer',
-                                      transition: 'all 0.15s ease',
-                                      boxShadow: 'var(--shadow-sm)',
-                                      margin: 0 
-                                    }}
-                                    className="hover-card-bg"
-                                  >
-                                    {isViewOnly ? (
-                                      <Eye size={16} style={{ color: '#0d9488' }} />
-                                    ) : (
-                                      <FilePlus size={16} style={{ color: 'var(--primary)' }} />
-                                    )}
-                                  </button>
-                                )}
-
-                                {/* Action 2: Edit Template (Edit2 neutral) */}
-                                {!isSharedView && hasPermission('design_document') && (
-                                  <button
-                                    type="button"
-                                    title="Chỉnh sửa thiết kế (Edit Template)"
-                                    onClick={() => onEdit(processId, 'form', formId)}
-                                    style={{ 
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      height: '32px',
-                                      width: '32px',
-                                      padding: 0,
-                                      color: 'var(--text-primary)', 
-                                      background: '#ffffff',
-                                      border: '1px solid var(--neutral-border)', 
-                                      borderRadius: '8px',
-                                      cursor: 'pointer',
-                                      transition: 'all 0.15s ease',
-                                      boxShadow: 'var(--shadow-sm)',
-                                      margin: 0 
-                                    }}
-                                    className="hover-card-bg"
-                                  >
-                                    <Edit2 size={16} style={{ color: '#334155' }} />
-                                  </button>
-                                )}
-
-                                {/* Action 3: Print Blank Form */}
-                                {!isInternal && (
-                                  <button
-                                    type="button"
-                                    title="In biểu mẫu trắng (Print Blank)"
-                                    onClick={async () => {
-                                      if (formData && liveForm) {
-                                        let fullForm = liveForm;
-                                        const targetFormId = formData?.formId || liveForm.form_id || liveForm.form_name;
-                                        if (!fullForm.layout_blocks && targetFormId) {
-                                          try {
-                                            const res = await fetch(`/api/forms/${encodeURIComponent(targetFormId)}`);
-                                            if (res.ok) fullForm = await res.json();
-                                          } catch (e) {
-                                            console.error('Failed to load full form for print:', e);
-                                          }
-                                        }
-                                        const rawBlocks = fullForm?.layout_blocks || formData?.layoutBlocks;
-                                        const layoutBlocks = Array.isArray(rawBlocks)
-                                          ? rawBlocks
-                                          : typeof rawBlocks === 'string'
-                                          ? JSON.parse(rawBlocks || '[]')
-                                          : [];
-                                        const rawRevisions = fullForm?.revision_history || formData?.revisionHistory;
-                                        const revisionHistory = Array.isArray(rawRevisions)
-                                          ? rawRevisions
-                                          : typeof rawRevisions === 'string'
-                                          ? JSON.parse(rawRevisions || '[]')
-                                          : [];
-                                        const fullTemplate = {
-                                          ...formData,
-                                          formId: targetFormId,
-                                          formTitle: fullForm.form_title || fullForm.form_name || formData?.formTitle || targetFormId,
-                                          layoutBlocks,
-                                          revisionHistory,
-                                          version: fullForm.version || formData?.version || 'V0.1',
-                                          status: fullForm.status || formData?.status || 'DRAFT',
-                                          effectiveDate: fullForm.effective_date || (formData as any)?.effectiveDate,
-                                          updatedAt: fullForm.updated_at || (formData as any)?.updatedAt,
-                                          pageSize: fullForm.page_size || (formData as any)?.pageSize || 'A4'
-                                        };
-                                        setPrintTemplateData(fullTemplate as any);
-                                      }
-                                    }}
-                                    style={{ 
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      height: '32px',
-                                      width: '32px',
-                                      padding: 0,
-                                      color: '#64748b', 
-                                      background: '#ffffff',
-                                      border: '1px solid var(--neutral-border)', 
-                                      borderRadius: '8px',
-                                      cursor: 'pointer',
-                                      transition: 'all 0.15s ease',
-                                      boxShadow: 'var(--shadow-sm)',
-                                      margin: 0 
-                                    }}
-                                    className="hover-card-bg"
-                                  >
-                                    <Printer size={15} style={{ color: '#64748b' }} />
-                                  </button>
-                                )}
-                              </>
-                            )}
-
-                            {hasPdf && formData.pdfKey && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                title={formData.pdfName}
-                                onClick={() => handleDownloadPdf(formData.pdfKey!)}
-                                style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem', margin: 0, borderRadius: '8px', height: '32px' }}
-                              >
-                                PDF
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                        <tr key={formId}>
+                          <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{formId}</td>
+                          <td>{displayName}</td>
+                          <td style={{ fontFamily: 'monospace' }}>{verLabel}</td>
+                        </tr>
                       );
                     })}
-                  </div>
-                )}
+                  </tbody>
+                </table>
               </div>
+            )}
 
-            </div>
-
-            {/* Card 3: Quality Checksheet Parameters (Full Width Table) */}
+            {/* 4. Quality Checksheet Parameters (Screen Hero Sheet + Print ISO Table) */}
             {process.formFields && process.formFields.length > 0 && (
-              <div className="paper-card sop-print-card full-width" style={{ border: '1px solid var(--neutral-border)', borderRadius: '8px', padding: '1rem 1.25rem', background: '#ffffff', boxShadow: 'var(--shadow-sm)' }}>
-                <h3 style={{ margin: '0 0 1rem 0', fontSize: '1rem', color: 'var(--text-primary)', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 700, borderBottom: '1px solid var(--neutral-border)', paddingBottom: '0.5rem' }}>
-                  Quality Checksheet Parameters
-                </h3>
+              <div
+                className="sop-print-card full-width"
+                style={{
+                  border: '1px solid var(--neutral-border)',
+                  borderRadius: '10px',
+                  background: '#ffffff',
+                  boxShadow: 'var(--shadow-sm)',
+                  overflow: 'hidden'
+                }}
+              >
+                <div style={{ padding: '0.65rem 1rem', borderBottom: '1px solid var(--neutral-border)' }}>
+                  <h3 style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 700 }}>
+                    Quality Checksheet Parameters
+                  </h3>
+                </div>
                 <div style={{ overflowX: 'auto' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                     <thead>
-                      <tr style={{ background: '#f9fafb' }}>
-                        <th style={{ padding: '0.45rem 0.6rem', textAlign: 'left', fontWeight: 600, fontSize: '0.75rem', width: '45%' }}>Check Item / Parameter</th>
-                        <th style={{ padding: '0.45rem 0.6rem', textAlign: 'left', fontWeight: 600, fontSize: '0.75rem', width: '20%' }}>Target Range</th>
-                        <th style={{ padding: '0.45rem 0.6rem', textAlign: 'left', fontWeight: 600, fontSize: '0.75rem', width: '35%' }}>Reaction Protocol / Consequence</th>
+                      <tr style={{ background: '#fafbfc', borderBottom: '1px solid var(--neutral-border)' }}>
+                        <th style={{ padding: '0.55rem 1rem', textAlign: 'left', fontWeight: 600, fontSize: '0.76rem', color: 'var(--text-secondary)', width: '45%' }}>
+                          Check Item / Parameter
+                        </th>
+                        <th style={{ padding: '0.55rem 0.85rem', textAlign: 'left', fontWeight: 600, fontSize: '0.76rem', color: 'var(--text-secondary)', width: '20%' }}>
+                          Target Range
+                        </th>
+                        <th style={{ padding: '0.55rem 1rem', textAlign: 'left', fontWeight: 600, fontSize: '0.76rem', color: 'var(--text-secondary)', width: '35%' }}>
+                          Reaction Protocol
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       {process.formFields.map((field, index) => (
-                        <tr key={field.id || index} style={{ borderBottom: '1px solid var(--neutral-border)' }}>
-                          <td style={{ padding: '0.45rem 0.6rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-primary)' }}>{sanitizeLabel(field.checkItem)}</td>
-                          <td style={{ padding: '0.45rem 0.6rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{field.targetRange}</td>
-                          <td style={{ padding: '0.45rem 0.6rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{field.reactionProtocol}</td>
+                        <tr
+                          key={field.id || index}
+                          style={{ borderBottom: index === process.formFields.length - 1 ? 'none' : '1px solid rgba(0, 0, 0, 0.06)' }}
+                        >
+                          <td style={{ padding: '0.55rem 1rem', fontSize: '0.82rem', fontWeight: 500, color: 'var(--text-primary)' }}>
+                            {sanitizeLabel(field.checkItem)}
+                          </td>
+                          <td style={{ padding: '0.55rem 0.85rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                            {field.targetRange}
+                          </td>
+                          <td style={{ padding: '0.55rem 1rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                            {field.reactionProtocol}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -952,9 +1007,46 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </main>
+
+        <ProcessReaderFormsSidebar
+          isOpen={activeSidebar === 'right'}
+          onClose={closeSidebars}
+          workflowForms={workflowForms}
+          workflowFormsData={process.workflowFormsData || {}}
+          allForms={allForms}
+          isSharedView={isSharedView}
+          canDesignDocument={hasPermission('design_document')}
+          printingFormId={printingFormId}
+          onFillForm={handleFillForm}
+          onEditForm={(formId) => onEdit(processId, 'form', formId)}
+          onPrintForm={handlePrintForm}
+          onDownloadPdf={handleDownloadPdf}
+        />
       </div>
-      
+
+      {allVersions.length > 1 && (
+        <ProcessVersionsPopover
+          isOpen={versionsPopoverOpen}
+          anchorRect={versionsAnchorRect}
+          version={process.version || '1'}
+          major={major}
+          minor={minor}
+          canEditVersion={false}
+          onChangeVersion={() => {}}
+          allVersions={allVersions}
+          currentProcessId={process.id}
+          dateFormat={dateFormat}
+          onSelectVersion={(id) => {
+            setVersionsPopoverOpen(false);
+            if (id !== process.id && onSwitchVersion) {
+              onSwitchVersion(id);
+            }
+          }}
+          onClose={() => setVersionsPopoverOpen(false)}
+        />
+      )}
+
       {isShareModalOpen && process && (
         <ShareProcessModal
           isOpen={isShareModalOpen}
