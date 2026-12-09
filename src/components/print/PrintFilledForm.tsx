@@ -1044,7 +1044,7 @@ export default function PrintFilledForm({ submission, formTemplate: propTemplate
                                           </td>
                                         );
                                       }
-                                      if (field.type === 'number' || field.type === 'text') {
+                                      if (field.type === 'number' || field.type === 'text' || field.type === 'phone') {
                                         return <td key={col.id} style={{ ...commonStyle, textAlign: 'center', fontWeight: 600 }}>{fieldVal}</td>;
                                       }
                                       if (col.id === 'col_reaction') {

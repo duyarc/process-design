@@ -114,7 +114,7 @@ export interface Process {
 export interface SubtableColumn {
   id: string;
   label: string;
-  type: 'static_text' | 'text' | 'number' | 'date' | 'time' | 'rating' | 'select';
+  type: 'static_text' | 'text' | 'phone' | 'number' | 'date' | 'time' | 'rating' | 'select';
   width?: string;
   align?: 'left' | 'center' | 'right';
   placeholder?: string;
@@ -125,7 +125,7 @@ export interface SubtableColumn {
 
 export interface FormFieldISO {
   id: string;
-  type: 'label' | 'text' | 'number' | 'date' | 'time' | 'checkbox' | 'radio' | 'signature' | 'photo' | 'subtable' | 'rating' | 'likert_scale' | 'select' | 'image' | 'location';
+  type: 'label' | 'text' | 'phone' | 'number' | 'date' | 'time' | 'checkbox' | 'radio' | 'signature' | 'photo' | 'subtable' | 'rating' | 'likert_scale' | 'select' | 'image' | 'location';
   checkItem: string;
   placeholder?: string; // For input/photo placeholder or instruction text
   locationCode: string;
@@ -200,7 +200,7 @@ export interface TableColumnConfig {
   id: string;
   label: string;
   width: string; // e.g. "20%" or "150px"
-  type: 'static_text' | 'text' | 'number' | 'checkbox' | 'radio' | 'date' | 'time' | 'rating' | 'likert_scale' | 'select';
+  type: 'static_text' | 'text' | 'phone' | 'number' | 'checkbox' | 'radio' | 'date' | 'time' | 'rating' | 'likert_scale' | 'select';
   options?: RadioOption[];
   align?: 'left' | 'center' | 'right';
   checkboxLayout?: '1-column' | '2-column';
@@ -710,14 +710,18 @@ export type TextTransformMode = 'normal' | 'uppercase' | 'title';
 
 export type DateDisplayFormat = 'dd/mm/yyyy' | 'vn_short' | 'vn_long' | 'en_long';
 
+export type ContractSlotRoleScope = 'all' | 'internal' | 'external';
+
 export interface ContractMasterSlot {
   id: string;
   label: string;
   listCode: string;
   defaultRecordId?: string | null;
+  parentSlotId?: string | null;
+  roleScope?: ContractSlotRoleScope;
 }
 
-export type ContractManualFieldType = 'text' | 'textarea' | 'number' | 'currency' | 'date' | 'select';
+export type ContractManualFieldType = 'text' | 'textarea' | 'phone' | 'number' | 'currency' | 'date' | 'select';
 
 export interface ContractFieldDef {
   id: string;

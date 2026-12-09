@@ -204,6 +204,34 @@ export interface FormValidationResult {
 }
 
 /**
+ * Sanitizes phone number typing/pasting: preserves digits, single leading `+`, and common separators (` `, `-`, `.`, `(`, `)`).
+ */
+export function sanitizePhoneInput(raw: string): string {
+  if (!raw) return '';
+  let result = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '+' && result.trim().length === 0) {
+      result = '+';
+    } else if ((ch >= '0' && ch <= '9') || ch === ' ' || ch === '-' || ch === '.' || ch === '(' || ch === ')') {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+/**
+ * Validates phone numbers flexibly per ITU-T E.164 (7–15 digits, optional leading `+` and separators).
+ */
+export function isValidPhoneNumber(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  if (!/^\+?[0-9\s\-().]+$/.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+/**
  * Modular Form Submission Validation Handler.
  * 
  * Note for future sessions:
@@ -212,13 +240,66 @@ export interface FormValidationResult {
  * (e.g. required field flags, custom spec constraints, or step-based criteria).
  */
 export const validateFormSubmission = (
-  _formTemplate: any,
-  _formValues: Record<string, any>
+  formTemplate: any,
+  formValues: Record<string, any>
 ): FormValidationResult => {
-  // Default: bypass arbitrary completion checks
+  const errors: string[] = [];
+  const blocks = Array.isArray(formTemplate?.layoutBlocks) ? formTemplate.layoutBlocks : [];
+
+  for (const block of blocks) {
+    for (const field of block.fields || []) {
+      if (field.type === 'phone') {
+        const val = String(formValues?.[field.id] ?? '').trim();
+        if (val && !isValidPhoneNumber(val)) {
+          errors.push(`Số điện thoại không hợp lệ tại "${sanitizeLabel(field.checkItem || field.id)}" (7–15 chữ số).`);
+        }
+      } else if (field.type === 'subtable' && Array.isArray(field.subtableColumns)) {
+        const phoneCols = field.subtableColumns.filter((c: any) => c.type === 'phone');
+        if (phoneCols.length > 0 && formValues?.[field.id]) {
+          try {
+            const parsed = typeof formValues[field.id] === 'string'
+              ? JSON.parse(formValues[field.id])
+              : formValues[field.id];
+            if (Array.isArray(parsed)) {
+              for (const row of parsed) {
+                for (const col of phoneCols) {
+                  const cellVal = String(row?.[col.id] ?? '').trim();
+                  if (cellVal && !isValidPhoneNumber(cellVal)) {
+                    errors.push(`Số điện thoại không hợp lệ tại "${col.label || sanitizeLabel(field.checkItem || field.id)}" (7–15 chữ số).`);
+                    break;
+                  }
+                }
+              }
+            }
+          } catch {
+            // Ignore malformed subtable JSON
+          }
+        }
+      }
+    }
+
+    if (block.type === 'TABLE' && Array.isArray(block.tableColumns)) {
+      const phoneCols = block.tableColumns.filter((c: any) => c.type === 'phone');
+      for (const col of phoneCols) {
+        const prefix = `${block.id}_`;
+        const suffix = `_${col.id}`;
+        const summaryPrefix = `${block.id}_summary_`;
+        for (const [k, rawVal] of Object.entries(formValues || {})) {
+          if (!k.startsWith(prefix) || !k.endsWith(suffix) || k.startsWith(summaryPrefix)) continue;
+          if (k.length <= prefix.length + col.id.length + 1) continue;
+          const val = String(rawVal ?? '').trim();
+          if (val && !isValidPhoneNumber(val)) {
+            errors.push(`Số điện thoại không hợp lệ tại cột "${col.label || col.id}" (7–15 chữ số).`);
+            break;
+          }
+        }
+      }
+    }
+  }
+
   return {
-    isValid: true,
-    errors: []
+    isValid: errors.length === 0,
+    errors
   };
 };
 
@@ -1403,7 +1484,7 @@ export function getTableItemColumnId(tableColumns?: TableColumnConfig[]): string
   if (nonSttTextCol) return nonSttTextCol.id;
 
   // 3. Fallback: first column that is NOT a numerical/choice result column
-  const candidate = tableColumns.find(c => !['number', 'checkbox', 'radio', 'rating', 'likert_scale', 'select', 'date', 'time'].includes(c.type));
+  const candidate = tableColumns.find(c => !['number', 'phone', 'checkbox', 'radio', 'rating', 'likert_scale', 'select', 'date', 'time'].includes(c.type));
   if (candidate) return candidate.id;
 
   // 4. Ultimate fallback to first column

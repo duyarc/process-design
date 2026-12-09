@@ -80,7 +80,8 @@ import {
   ChevronsDownUp,
   GripVertical,
   Radar,
-  BarChart2
+  BarChart2,
+  Phone
 } from 'lucide-react';
 
 interface ToggleSwitchProps {
@@ -139,6 +140,7 @@ const getFieldBadgeStyle = (type?: string) => {
     case 'radio': return { bg: '#e0f2fe', color: '#0369a1', label: 'RADIO' };        // Sky
     case 'select': return { bg: '#e0f2fe', color: '#0369a1', label: 'DROPDOWN' };    // Sky
     case 'number': return { bg: '#ccfbf1', color: '#0f766e', label: 'NUMBER' };       // Teal
+    case 'phone': return { bg: '#ecfeff', color: '#0e7490', label: 'PHONE' };         // Cyan
     case 'checkbox': return { bg: '#e0e7ff', color: '#4338ca', label: 'CHECKBOX' };   // Indigo
     case 'date': return { bg: '#fef9c3', color: '#854d0e', label: 'DATE' };          // Yellow
     case 'time': return { bg: '#fef9c3', color: '#854d0e', label: 'TIME' };          // Yellow
@@ -152,6 +154,7 @@ const getFieldBadgeStyle = (type?: string) => {
 export const FIELD_TYPE_OPTIONS = [
   { value: 'text', label: 'Text', icon: FileText },
   { value: 'number', label: 'Number', icon: Hash },
+  { value: 'phone', label: 'Phone', icon: Phone },
   { value: 'date', label: 'Date', icon: Calendar },
   { value: 'time', label: 'Time', icon: Clock },
   { value: 'radio', label: 'Radio', icon: CircleDot },

@@ -49,7 +49,8 @@ import {
   Zap,
   GripVertical,
   Image as ImageIcon,
-  MapPin
+  MapPin,
+  Phone
 } from 'lucide-react';
 import AutoSaveButton from './common/AutoSaveButton';
 import ConfirmModal from './common/ConfirmModal';
@@ -509,7 +510,7 @@ function InfoGridSteppedSplitter({ columns, columnWidths, onChange, disabled }: 
 }
 
 export interface FieldTypeOptionItem {
-  value: 'label' | 'text' | 'number' | 'date' | 'time' | 'checkbox' | 'radio' | 'signature' | 'photo' | 'subtable' | 'likert_scale' | 'rating' | 'select' | 'image' | 'location';
+  value: FormFieldISO['type'];
   label: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string; style?: React.CSSProperties }>;
 }
@@ -544,6 +545,7 @@ export const getFormSnapshot = (data: {
 export const FIELD_TYPE_OPTIONS: FieldTypeOptionItem[] = [
   { value: 'text', label: 'Text', icon: FileText },
   { value: 'number', label: 'Number', icon: Hash },
+  { value: 'phone', label: 'Phone', icon: Phone },
   { value: 'date', label: 'Date', icon: Calendar },
   { value: 'time', label: 'Time', icon: Clock },
   { value: 'radio', label: 'Radio', icon: CircleDot },
@@ -559,8 +561,8 @@ export const FIELD_TYPE_OPTIONS: FieldTypeOptionItem[] = [
 ];
 
 interface FieldTypeDropdownProps {
-  value: 'label' | 'text' | 'number' | 'date' | 'time' | 'checkbox' | 'radio' | 'signature' | 'photo' | 'rating' | 'subtable' | 'likert_scale' | 'select' | 'image' | 'location';
-  onChange: (newType: 'label' | 'text' | 'number' | 'date' | 'time' | 'checkbox' | 'radio' | 'signature' | 'photo' | 'rating' | 'subtable' | 'likert_scale' | 'select' | 'image' | 'location') => void;
+  value: FormFieldISO['type'];
+  onChange: (newType: FormFieldISO['type']) => void;
   disabled?: boolean;
   compact?: boolean;
 }
@@ -5077,8 +5079,8 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                       </div>
                                     )}
 
-                                    {/* Text field placeholder editable box */}
-                                    {f.type === 'text' && (
+                                    {/* Text / Phone field placeholder editable box */}
+                                    {(f.type === 'text' || f.type === 'phone') && (
                                       <div style={{ marginTop: '4px', width: '100%' }}>
                                         <input
                                           type="text"
@@ -5090,7 +5092,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                             setActiveFieldId(f.id);
                                           }}
                                           onChange={(e) => handleUpdateField(block.id, f.id, { placeholder: e.target.value })}
-                                          placeholder="Gõ placeholder..."
+                                          placeholder={f.type === 'phone' ? 'Ví dụ: 0901 234 567' : 'Gõ placeholder...'}
                                           style={{
                                             width: '100%',
                                             padding: '3px 6px',
@@ -6155,7 +6157,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                                     }
                                                     return (
                                                       <td key={col.id} style={{ border: '1px solid #e2e8f0', padding: '4px 6px', height: '28px', color: '#94a3b8', fontStyle: 'italic', fontSize: '0.68rem', textAlign: cellAlign as any }}>
-                                                        {col.type === 'number' ? '0' : col.type === 'date' ? (col.dateMode === 'range' ? 'Từ ngày ~ Đến ngày' : 'Ngày') : col.type === 'time' ? 'Giờ' : 'Nhập chữ...'}
+                                                        {col.type === 'number' ? '0' : col.type === 'phone' ? 'Số điện thoại' : col.type === 'date' ? (col.dateMode === 'range' ? 'Từ ngày ~ Đến ngày' : 'Ngày') : col.type === 'time' ? 'Giờ' : 'Nhập chữ...'}
                                                       </td>
                                                     );
                                                   })}
@@ -7800,7 +7802,11 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                                             )}
                                                           </div>
                                                         );
-                                                      })() : (
+                                                      })() : col.type === 'phone' ? (
+                                                        <span style={{ color: '#cbd5e1', fontSize: '0.7rem', display: 'block', textAlign: 'left', width: '100%' }}>
+                                                          {col.placeholder || '0901 234 567'}
+                                                        </span>
+                                                      ) : (
                                                         <span style={{ color: '#cbd5e1', fontSize: '0.7rem', display: 'block', textAlign: 'left', width: '100%' }}>Nhập chữ...</span>
                                                       )}
                                                     </div>
@@ -9709,6 +9715,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                 >
                                   <option value="static_text">Nhãn</option>
                                   <option value="text">Chữ</option>
+                                  <option value="phone">Điện thoại</option>
                                   <option value="number">Số</option>
                                   <option value="date">Ngày</option>
                                   <option value="time">Giờ</option>
@@ -10939,6 +10946,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                   style={{ flex: 1.0, padding: '0.2rem 0.3rem', fontSize: '0.75rem', borderRadius: '4px', border: '1px solid var(--neutral-border)' }}
                                 >
                                   <option value="text">Chữ</option>
+                                  <option value="phone">Điện thoại</option>
                                   <option value="number">Số</option>
                                   <option value="checkbox">Checkbox</option>
                                   <option value="radio">Radio</option>
@@ -11320,7 +11328,7 @@ export default function FormBuilder({ formName, initialData, onSave, onClose, li
                                   </div>
                                 </div>
                               )}
-                              {(col.type === 'text' || col.type === 'number') && (
+                              {(col.type === 'text' || col.type === 'number' || col.type === 'phone') && (
                                 <div style={{ marginTop: '0.25rem', paddingTop: '0.25rem', borderTop: '1px dashed var(--neutral-border)', display: 'flex', gap: '4px' }}>
                                   <input
                                     type="text"

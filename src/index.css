@@ -163,6 +163,8 @@ p {
 
 input[type="text"],
 input[type="number"],
+input[type="tel"],
+input[type="email"],
 textarea,
 select {
   width: 100%;
@@ -179,6 +181,8 @@ select {
 
 input[type="text"]:focus,
 input[type="number"]:focus,
+input[type="tel"]:focus,
+input[type="email"]:focus,
 textarea:focus,
 select:focus {
   outline: none;
@@ -719,6 +723,41 @@ table.print-table--horizontal td {
 .dashboard-more-trigger.is-open,
 .dashboard-more-trigger:focus-visible {
   opacity: 1;
+}
+
+.master-sticky-add-row {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: var(--neutral-card);
+  border-top: 1px solid var(--neutral-border);
+  margin-top: -1px;
+  transition: box-shadow 0.14s ease;
+}
+
+.master-sticky-add-row.is-stuck {
+  box-shadow: 0 -6px 14px -4px rgba(15, 23, 42, 0.08);
+}
+
+.master-sticky-add-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.65rem 1rem;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  margin: 0;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.master-sticky-add-btn:hover {
+  background: #f8fafc;
+  color: var(--primary);
 }
 
 .dashboard-fill-btn {

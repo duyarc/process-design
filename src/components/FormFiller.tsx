@@ -76,7 +76,9 @@ import {
   formatIsoNumber,
   calculateTableColumnSummary,
   buildTableSummaryTypes,
-  getEffectiveFirstSumColIdx
+  getEffectiveFirstSumColIdx,
+  isValidPhoneNumber,
+  sanitizePhoneInput
 } from '../utils/formUtils';
 import { renderFormattedText, stripMarkdownTokens } from '../utils/textFormatter';
 import { useAuth } from '../context/AuthContext';
@@ -2519,7 +2521,35 @@ function FormFillerInner({
                                                   }}
                                                   style={{ width: '100%', border: 'none', padding: '4px 6px', background: '#f8fafc', fontSize: '0.78rem', textAlign: cellAlign as any, outline: 'none', boxSizing: 'border-box' }}
                                                 />
-                                              ) : (
+                                              ) : col.type === 'phone' ? (() => {
+                                                const cellPhone = row[col.id] || '';
+                                                const isInvalidSubPhone = Boolean(cellPhone.trim() && !isValidPhoneNumber(cellPhone));
+                                                return (
+                                                  <input
+                                                    type="tel"
+                                                    inputMode="tel"
+                                                    autoComplete="tel"
+                                                    value={cellPhone}
+                                                    disabled={effectiveReadOnly}
+                                                    title={isInvalidSubPhone ? 'Số điện thoại không hợp lệ (7–15 chữ số)' : undefined}
+                                                    onChange={(e) => {
+                                                      const sanitized = sanitizePhoneInput(e.target.value);
+                                                      const newRows = rows.map((r, i) => i === rowIdx ? { ...r, [col.id]: sanitized } : r);
+                                                      updateRows(newRows);
+                                                    }}
+                                                    style={{
+                                                      width: '100%',
+                                                      border: isInvalidSubPhone ? '1px solid var(--danger)' : 'none',
+                                                      padding: '4px 6px',
+                                                      background: '#f8fafc',
+                                                      fontSize: '0.78rem',
+                                                      textAlign: cellAlign as any,
+                                                      outline: 'none',
+                                                      boxSizing: 'border-box'
+                                                    }}
+                                                  />
+                                                );
+                                              })() : (
                                                 <input
                                                   type={col.type === 'number' ? 'number' : col.type === 'time' ? 'time' : 'text'}
                                                   value={row[col.id] || ''}
@@ -2610,7 +2640,31 @@ function FormFillerInner({
                               </span>
                             )}
                           </div>
-                        ) : (
+                        ) : field.type === 'phone' ? (() => {
+                          const isInvalidPhone = Boolean(value.trim() && !isValidPhoneNumber(value));
+                          return (
+                            <div style={{ width: '100%' }}>
+                              <input
+                                type="tel"
+                                inputMode="tel"
+                                autoComplete="tel"
+                                value={value}
+                                onChange={(e) => setFormValues(prev => ({ ...prev, [field.id]: sanitizePhoneInput(e.target.value) }))}
+                                placeholder={field.placeholder || 'Nhập số điện thoại...'}
+                                disabled={effectiveReadOnly}
+                                style={{
+                                  ...inputStyle,
+                                  ...(isInvalidPhone ? { borderColor: 'var(--danger)' } : {})
+                                }}
+                              />
+                              {isInvalidPhone && (
+                                <div style={{ fontSize: '0.72rem', color: 'var(--danger)', marginTop: '0.2rem' }}>
+                                  Số điện thoại không hợp lệ (7–15 chữ số)
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })() : (
                           <AutoResizingTextarea
                             value={value}
                             placeholder={field.placeholder}
@@ -2702,7 +2756,34 @@ function FormFillerInner({
                                 placeholder={`Nhập số (${field.unit || ''})...`}
                                 style={{ width: '100%', padding: '0.45rem 0.5rem', fontSize: '0.82rem', border: '1px solid var(--neutral-border)', borderRadius: '4px' }}
                               />
-                            ) : field.type === 'time' ? (
+                            ) : field.type === 'phone' ? (() => {
+                              const isInvalidPhone = Boolean(value.trim() && !isValidPhoneNumber(value));
+                              return (
+                                <div style={{ width: '100%' }}>
+                                  <input
+                                    type="tel"
+                                    inputMode="tel"
+                                    autoComplete="tel"
+                                    value={value}
+                                    disabled={effectiveReadOnly}
+                                    onChange={(e) => setFormValues(prev => ({ ...prev, [field.id]: sanitizePhoneInput(e.target.value) }))}
+                                    placeholder={field.placeholder || 'Nhập số điện thoại...'}
+                                    style={{
+                                      width: '100%',
+                                      padding: '0.45rem 0.5rem',
+                                      fontSize: '0.82rem',
+                                      border: `1px solid ${isInvalidPhone ? 'var(--danger)' : 'var(--neutral-border)'}`,
+                                      borderRadius: '4px'
+                                    }}
+                                  />
+                                  {isInvalidPhone && (
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--danger)', marginTop: '0.2rem' }}>
+                                      Số điện thoại không hợp lệ (7–15 chữ số)
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })() : field.type === 'time' ? (
                               field.timeMode === 'dual' ? (() => {
                                 const parts = (value || '').split(' - ');
                                 const sTime = parts[0] || '';
@@ -3643,6 +3724,35 @@ function FormFillerInner({
                                             </span>
                                           )}
                                         </div>
+                                      );
+                                    })() : col.type === 'phone' ? (() => {
+                                      const isInvalidPhone = Boolean(cellValue.trim() && !isValidPhoneNumber(cellValue));
+                                      if (effectiveReadOnly) {
+                                        return (
+                                          <span style={{ fontSize: '0.82rem', color: '#0f172a' }}>
+                                            {cellValue || '—'}
+                                          </span>
+                                        );
+                                      }
+                                      return (
+                                        <input
+                                          type="tel"
+                                          inputMode="tel"
+                                          autoComplete="tel"
+                                          value={cellValue}
+                                          placeholder={stripMarkdownTokens(cellPlaceholder) || '0901 234 567'}
+                                          title={isInvalidPhone ? 'Số điện thoại không hợp lệ (7–15 chữ số)' : undefined}
+                                          onChange={(e) => handleTableCellChangeWithAutoAppend(block, row.id, col.id, sanitizePhoneInput(e.target.value), thisGroupHeaderId)}
+                                          style={{
+                                            width: '100%',
+                                            padding: '0.35rem 0.45rem',
+                                            fontSize: '0.8rem',
+                                            border: `1px solid ${isInvalidPhone ? 'var(--danger)' : '#e2e8f0'}`,
+                                            borderRadius: '4px',
+                                            textAlign: 'left',
+                                            backgroundColor: '#f8fafc'
+                                          }}
+                                        />
                                       );
                                     })() : (
                                       <AutoResizingTextarea 

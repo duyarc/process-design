@@ -174,7 +174,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [masterFilterMeta, setMasterFilterMeta] = useState<{ label: string; options: string[] } | null>(null);
   const [masterActiveListName, setMasterActiveListName] = useState<string | null>(null);
   const [masterSelectFilter, setMasterSelectFilter] = useState<string>('ALL');
-  const [masterDataCreateTick, setMasterDataCreateTick] = useState<number>(0);
   const [internalContractsTick, setInternalContractsTick] = useState<number>(0);
   const [contractStatusFilter, setContractStatusFilter] = useState<'ALL' | ContractRecordStatus>('ALL');
   const [newContractModalState, setNewContractModalState] = useState<{
@@ -1534,19 +1533,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </button>
               ) : viewMode === 'contracts' && (
                 (contractsSubView === 'documents' && canCreateContract) ||
-                (contractsSubView === 'templates' && canDesignContracts && Boolean(onOpenContractBuilder)) ||
-                (contractsSubView === 'master-data' && canDesignContracts)
+                (contractsSubView === 'templates' && canDesignContracts && Boolean(onOpenContractBuilder))
               ) ? (
                 <button
                   type="button"
-                  className={contractsSubView === 'documents' || contractsSubView === 'master-data' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
+                  className={contractsSubView === 'documents' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
                   title="New"
                   aria-label="New"
                   onClick={() => {
                     if (contractsSubView === 'documents') {
                       setNewContractModalState({ isOpen: true });
-                    } else if (contractsSubView === 'master-data') {
-                      setMasterDataCreateTick(t => t + 1);
                     } else if (onOpenContractBuilder) {
                       onOpenContractBuilder();
                     }
@@ -1633,7 +1629,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
               onExternalSelectFilterChange={setMasterSelectFilter}
               onFilterMetaChange={setMasterFilterMeta}
               onActiveListNameChange={setMasterActiveListName}
-              createRecordTick={masterDataCreateTick}
               onTrashChanged={fetchTrashCount}
             />
           </Suspense>
