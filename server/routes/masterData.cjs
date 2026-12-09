@@ -16,8 +16,10 @@ const STARTER_MASTER_LISTS = [
       { id: 'f_org_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
       { id: 'f_org_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
       { id: 'f_org_address', key: 'address', label: 'Address', type: 'textarea', showInTable: true },
-      { id: 'f_org_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text' },
-      { id: 'f_org_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text' }
+      { id: 'f_org_phone', key: 'phone', label: 'Phone', type: 'phone' },
+      { id: 'f_org_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text', placeholder: 'e.g. 0071001234567' },
+      { id: 'f_org_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text', placeholder: 'e.g. Ngân hàng TMCP Quân Đội (MBBank)' },
+      { id: 'f_org_bank_branch', key: 'bank_branch', label: 'Bank Branch', type: 'text', placeholder: 'e.g. Sài Gòn' }
     ]
   },
   {
@@ -32,11 +34,15 @@ const STARTER_MASTER_LISTS = [
       { id: 'f_ppl_pos', key: 'position', label: 'Position', type: 'text', showInTable: true },
       { id: 'f_ppl_phone', key: 'phone', label: 'Phone', type: 'phone', showInTable: true },
       { id: 'f_ppl_email', key: 'email', label: 'Email', type: 'email' },
+      { id: 'f_ppl_dob', key: 'date_of_birth', label: 'Date of Birth', type: 'date' },
       { id: 'f_ppl_id_num', key: 'id_number', label: 'ID / Passport No.', type: 'text' },
       { id: 'f_ppl_id_date', key: 'id_issued_date', label: 'ID Issue Date', type: 'date' },
       { id: 'f_ppl_id_by', key: 'id_issued_by', label: 'ID Issued By', type: 'text' },
       { id: 'f_ppl_tax', key: 'tax_code', label: 'Personal Tax ID', type: 'text' },
       { id: 'f_ppl_addr', key: 'address', label: 'Address', type: 'textarea' },
+      { id: 'f_ppl_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text', placeholder: 'e.g. 0071001234567' },
+      { id: 'f_ppl_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text', placeholder: 'e.g. Ngân hàng TMCP Quân Đội (MBBank)' },
+      { id: 'f_ppl_bank_branch', key: 'bank_branch', label: 'Bank Branch', type: 'text', placeholder: 'e.g. Sài Gòn' },
       { id: 'f_ppl_auth', key: 'authorization', label: 'Authorization', type: 'textarea', placeholder: '(Theo Giấy ủy quyền số ... ngày ...)' }
     ]
   }
