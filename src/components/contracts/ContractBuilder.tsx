@@ -27,6 +27,7 @@ import type {
   ContractFieldDef,
   ContractMasterSlot,
   ContractPageSetup,
+  ContractSlotRoleScope,
   ContractTemplate,
   ContractTemplateRevision,
   ContractTemplateVersionSummary,
@@ -84,12 +85,17 @@ import {
   findBracketPlaceholdersInText,
   generateNextChildTemplateId,
   generateNextTemplateId,
+  generateUniqueContractKey,
+  getSlotRolePreset,
   importDocxToHtml,
   isValidTemplatePrefix,
+  matchesSlotRoleScope,
   reconcileStaleFieldKeys,
   renameContractFieldCascade,
   resolveContractChipValue,
-  sanitizeTemplatePrefix
+  sanitizeTemplatePrefix,
+  type MasterChipRolePreset,
+  type NavigatorChipItem
 } from '../../utils/contractUtils';
 import {
   extractPreviousDocSnapshot,
@@ -280,6 +286,14 @@ export default function ContractBuilder({
     flushBeforeAction
   } = autoSave;
   const [highlightedChipKey, setHighlightedChipKey] = useState<string | null>(null);
+  const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
 
   // Drawers & Popovers
   const [fieldsDrawerOpen, setFieldsDrawerOpen] = useState<boolean>(true);
@@ -960,7 +974,8 @@ export default function ContractBuilder({
           id: `slot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           label: payload.ensureSlot.label,
           listCode: payload.ensureSlot.listCode,
-          defaultRecordId: null
+          defaultRecordId: null,
+          roleScope: 'all'
         };
         setMasterSlots(prev => [...prev, newSlot]);
         resolvedSlotId = newSlot.id;
@@ -1775,6 +1790,301 @@ export default function ContractBuilder({
     markDirty();
   }, [editor, chipPopoverState.pos, markDirty]);
 
+  const handleSelectChipSlotPreset = useCallback((preset: MasterChipRolePreset) => {
+    const attrs = chipPopoverState.attrs;
+    const chipPos = chipPopoverState.pos;
+    if (!editor || chipPos === null || !attrs || attrs.source !== 'master' || !attrs.slotId) return;
+
+    const currentSlot = masterSlots.find(s => s.id === attrs.slotId);
+    if (!currentSlot) return;
+
+    const listCodeLower = currentSlot.listCode.toLowerCase();
+    if (listCodeLower !== 'people' && listCodeLower !== 'organizations') return;
+
+    const currentList = masterLists.find(l => l.code.toLowerCase() === listCodeLower);
+    const currentPreset = getSlotRolePreset(currentSlot, masterSlots);
+
+    let currentSlotChipCount = 0;
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'mergeField' && node.attrs.source === 'master' && node.attrs.slotId === currentSlot.id) {
+        currentSlotChipCount++;
+      }
+    });
+
+    let targetLabel = currentList?.name || currentSlot.label;
+    let targetScope: ContractSlotRoleScope = 'all';
+    let targetParentSlotId: string | null = null;
+
+    if (listCodeLower === 'people') {
+      if (preset === 'company') {
+        targetLabel = 'Company Rep';
+        targetScope = 'internal';
+        targetParentSlotId =
+          masterSlots.find(s => s.listCode.toLowerCase() === 'organizations' && s.roleScope === 'internal')?.id ?? null;
+      } else if (preset === 'partner') {
+        targetLabel = 'Partner Rep';
+        targetScope = 'external';
+        targetParentSlotId =
+          masterSlots.find(s => s.listCode.toLowerCase() === 'organizations' && s.roleScope === 'external')?.id ?? null;
+      } else if (preset === 'individual') {
+        targetLabel = 'Individual';
+        targetScope = 'external';
+        targetParentSlotId = null;
+      } else {
+        targetLabel = currentList?.name || 'People';
+        targetScope = 'all';
+        targetParentSlotId = null;
+      }
+    } else {
+      if (preset === 'company') {
+        targetLabel = 'Company';
+        targetScope = 'internal';
+        targetParentSlotId = null;
+      } else if (preset === 'partner') {
+        targetLabel = 'Partner';
+        targetScope = 'external';
+        targetParentSlotId = null;
+      } else {
+        targetLabel = currentList?.name || 'Organizations';
+        targetScope = 'all';
+        targetParentSlotId = null;
+      }
+    }
+
+    const buildChipLabel = (slotLabel: string, fieldKey: string, fallbackChipLabel: string) => {
+      const mField = currentList?.fields.find(f => f.key === fieldKey);
+      let fieldLabel = mField?.label || '';
+      if (!fieldLabel) {
+        const dotIdx = fallbackChipLabel.indexOf('·');
+        fieldLabel = dotIdx >= 0 ? fallbackChipLabel.slice(dotIdx + 1).trim() : fallbackChipLabel;
+      }
+      return `${slotLabel} · ${fieldLabel}`;
+    };
+
+    const resolveValidDefault = (slot: ContractMasterSlot, nextScope: ContractSlotRoleScope) => {
+      if (!slot.defaultRecordId) return null;
+      const listRecs = recordsByListCode[listCodeLower] || [];
+      const rec = listRecs.find(r => r.id === slot.defaultRecordId);
+      if (!rec) return null;
+      return matchesSlotRoleScope(rec, currentSlot.listCode, nextScope, recordsByListCode) ? slot.defaultRecordId : null;
+    };
+
+    const existingTarget =
+      preset !== 'all'
+        ? masterSlots.find(
+            s =>
+              s.id !== currentSlot.id &&
+              s.listCode.toLowerCase() === listCodeLower &&
+              getSlotRolePreset(s, masterSlots) === preset
+          )
+        : undefined;
+
+    const autoLinkPeopleSlots = (
+      slotsArr: ContractMasterSlot[],
+      orgSlotId: string,
+      orgPreset: 'company' | 'partner'
+    ) =>
+      slotsArr.map(s => {
+        if (s.listCode.toLowerCase() !== 'people' || s.parentSlotId) return s;
+        return getSlotRolePreset(s, slotsArr) === orgPreset ? { ...s, parentSlotId: orgSlotId } : s;
+      });
+
+    const isWholeSlotConvert = currentPreset === 'all' || preset === 'all' || currentSlotChipCount <= 1;
+
+    if (isWholeSlotConvert) {
+      if (existingTarget) {
+        const tr = editor.state.tr;
+        let changed = false;
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'mergeField' && node.attrs.source === 'master' && node.attrs.slotId === currentSlot.id) {
+            tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              slotId: existingTarget.id,
+              label: buildChipLabel(existingTarget.label, String(node.attrs.fieldKey || ''), String(node.attrs.label || ''))
+            });
+            changed = true;
+          }
+        });
+        if (changed) editor.view.dispatch(tr);
+
+        setMasterSlots(prev => prev.filter(s => s.id !== currentSlot.id));
+        const nextPopoverLabel = buildChipLabel(existingTarget.label, attrs.fieldKey, attrs.label);
+        setChipPopoverState(prev =>
+          prev.attrs ? { ...prev, attrs: { ...prev.attrs, slotId: existingTarget.id, label: nextPopoverLabel } } : prev
+        );
+      } else {
+        const nextDefaultId = resolveValidDefault(currentSlot, targetScope);
+        setMasterSlots(prev => {
+          let updated = prev.map(s =>
+            s.id === currentSlot.id
+              ? {
+                  ...s,
+                  label: targetLabel,
+                  roleScope: targetScope,
+                  parentSlotId: targetParentSlotId,
+                  defaultRecordId: nextDefaultId
+                }
+              : s
+          );
+          if (listCodeLower === 'organizations' && (preset === 'company' || preset === 'partner')) {
+            updated = autoLinkPeopleSlots(updated, currentSlot.id, preset);
+          }
+          return updated;
+        });
+
+        const tr = editor.state.tr;
+        let changed = false;
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === 'mergeField' && node.attrs.source === 'master' && node.attrs.slotId === currentSlot.id) {
+            tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              label: buildChipLabel(targetLabel, String(node.attrs.fieldKey || ''), String(node.attrs.label || ''))
+            });
+            changed = true;
+          }
+        });
+        if (changed) editor.view.dispatch(tr);
+
+        const nextPopoverLabel = buildChipLabel(targetLabel, attrs.fieldKey, attrs.label);
+        setChipPopoverState(prev =>
+          prev.attrs ? { ...prev, attrs: { ...prev.attrs, label: nextPopoverLabel } } : prev
+        );
+      }
+    } else if (preset !== currentPreset) {
+      let targetSlot = existingTarget;
+      if (!targetSlot) {
+        const createdSlot: ContractMasterSlot = {
+          id: `slot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          label: targetLabel,
+          listCode: currentSlot.listCode,
+          defaultRecordId: null,
+          roleScope: targetScope,
+          parentSlotId: targetParentSlotId
+        };
+        targetSlot = createdSlot;
+        setMasterSlots(prev => {
+          let next = [...prev, createdSlot];
+          if (listCodeLower === 'organizations' && (preset === 'company' || preset === 'partner')) {
+            next = autoLinkPeopleSlots(next, createdSlot.id, preset);
+          }
+          return next;
+        });
+      }
+
+      const targetNode = editor.state.doc.nodeAt(chipPos);
+      const nextChipLabel = buildChipLabel(targetSlot.label, attrs.fieldKey, attrs.label);
+      if (targetNode && targetNode.type.name === 'mergeField') {
+        const tr = editor.state.tr.setNodeMarkup(chipPos, undefined, {
+          ...targetNode.attrs,
+          slotId: targetSlot.id,
+          label: nextChipLabel
+        });
+        editor.view.dispatch(tr);
+      }
+      setChipPopoverState(prev =>
+        prev.attrs ? { ...prev, attrs: { ...prev.attrs, slotId: targetSlot!.id, label: nextChipLabel } } : prev
+      );
+    }
+
+    markDirty();
+    setDocTick(t => t + 1);
+  }, [editor, chipPopoverState.attrs, chipPopoverState.pos, masterSlots, masterLists, recordsByListCode, markDirty]);
+
+  const handleSelectNavChip = useCallback((item: NavigatorChipItem) => {
+    setActiveNavKey(item.navKey);
+    setHighlightedChipKey(item.highlightKey);
+
+    const el = document.querySelector(item.selector) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'auto', block: 'center' });
+    }
+
+    if (!isReadOnly && editor) {
+      requestAnimationFrame(() => {
+        let foundPos: number | null = null;
+        let foundAttrs: MergeChipAttrs | null = null;
+        let foundMarks: MergeChipMarks = { bold: false, italic: false, underline: false };
+
+        editor.state.doc.descendants((node, pos) => {
+          if (foundPos !== null) return false;
+          if (node.type.name === 'mergeField') {
+            const matched = item.chip.chipId
+              ? String(node.attrs.chipId || '') === item.chip.chipId
+              : node.attrs.source === item.chip.source &&
+                String(node.attrs.slotId || '') === String(item.chip.slotId || '') &&
+                String(node.attrs.fieldKey || '') === item.chip.fieldKey;
+            if (matched) {
+              foundPos = pos;
+              foundAttrs = {
+                chipId: String(node.attrs.chipId || ''),
+                source: node.attrs.source || 'field',
+                slotId: node.attrs.slotId || undefined,
+                fieldKey: String(node.attrs.fieldKey || ''),
+                label: String(node.attrs.label || node.attrs.fieldKey || 'Field'),
+                textTransform: node.attrs.textTransform || 'normal',
+                dateFormat: node.attrs.dateFormat || 'dd/mm/yyyy',
+                originalText: node.attrs.originalText ? String(node.attrs.originalText) : undefined
+              };
+              foundMarks = {
+                bold: node.marks.some(m => m.type.name === 'bold'),
+                italic: node.marks.some(m => m.type.name === 'italic'),
+                underline: node.marks.some(m => m.type.name === 'underline')
+              };
+              return false;
+            }
+          }
+          return true;
+        });
+
+        const freshEl = (document.querySelector(item.selector) as HTMLElement | null) || el;
+        if (freshEl && foundPos !== null && foundAttrs) {
+          setSelectionBubble(null);
+          setChipPopoverState({
+            isOpen: true,
+            anchorRect: freshEl.getBoundingClientRect(),
+            attrs: foundAttrs,
+            marks: foundMarks,
+            pos: foundPos
+          });
+        }
+      });
+    }
+
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedChipKey(null);
+      highlightTimerRef.current = null;
+    }, 2200);
+  }, [editor, isReadOnly]);
+
+  const handleUpdateSlot = useCallback((slotId: string, patch: Partial<ContractMasterSlot>) => {
+    const cleanNewLabel = typeof patch.label === 'string' ? patch.label.trim() : '';
+    const prevSlot = masterSlots.find(s => s.id === slotId);
+    setMasterSlots(prev =>
+      prev.map(s =>
+        s.id === slotId ? { ...s, ...patch, ...(cleanNewLabel ? { label: cleanNewLabel } : {}) } : s
+      )
+    );
+    if (editor && cleanNewLabel && prevSlot && cleanNewLabel !== prevSlot.label) {
+      const tr = editor.state.tr;
+      let changed = false;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'mergeField' && node.attrs.source === 'master' && node.attrs.slotId === slotId) {
+          const curLbl = String(node.attrs.label || '');
+          const dotIdx = curLbl.indexOf('·');
+          const suffix = dotIdx >= 0 ? curLbl.slice(dotIdx + 1).trim() : curLbl;
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: `${cleanNewLabel} · ${suffix}` });
+          changed = true;
+        }
+      });
+      if (changed) {
+        editor.view.dispatch(tr);
+        setDocTick(t => t + 1);
+      }
+    }
+    markDirty();
+  }, [editor, masterSlots, markDirty]);
+
   const editorContextValue = useMemo(() => ({
     previewMode,
     highlightedChipKey,
@@ -1784,6 +2094,7 @@ export default function ContractBuilder({
       if (isReadOnly) return;
       const pos = typeof getPos === 'function' ? getPos() : undefined;
       setSelectionBubble(null);
+      setActiveNavKey(attrs.chipId ? `chip:${attrs.chipId}` : null);
       setChipPopoverState({
         isOpen: true,
         anchorRect: rect,
@@ -2681,63 +2992,18 @@ export default function ContractBuilder({
         );
       })()}
 
-      {/* Main Split Workspace: Docked 340px Left Rail + Fluid A4 Canvas */}
+      {/* Main Split Workspace: Docked 210px Pure Document Navigator + Fluid A4 Canvas */}
       <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
         <ContractFieldsDrawer
           isOpen={fieldsDrawerOpen && hasContent && !previewMode && !loading}
-          readOnly={status !== 'DRAFT'}
           masterLists={masterLists}
-          recordsByListCode={recordsByListCode}
           masterSlots={masterSlots}
           fields={fields}
           autoFields={autoFields}
           usedChips={usedChips}
           unmappedPlaceholders={unmappedPlaceholders}
-          onAddSlot={(list) => {
-            setMasterSlots(prev => [
-              ...prev,
-              {
-                id: `slot_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                label: list.name,
-                listCode: list.code,
-                defaultRecordId: null
-              }
-            ]);
-            markDirty();
-          }}
-          onUpdateSlot={(slotId, patch) => {
-            setMasterSlots(prev => prev.map(s => (s.id === slotId ? { ...s, ...patch } : s)));
-            markDirty();
-          }}
-          onRemoveSlot={(slotId) => {
-            setMasterSlots(prev => prev.filter(s => s.id !== slotId));
-            markDirty();
-          }}
-          onMoveField={(index, delta) => {
-            const targetIdx = index + delta;
-            if (targetIdx < 0 || targetIdx >= fields.length) return;
-            setFields(prev => {
-              const next = [...prev];
-              const [moved] = next.splice(index, 1);
-              next.splice(targetIdx, 0, moved);
-              return next;
-            });
-            markDirty();
-          }}
-          onDeleteField={(fieldId) => {
-            setFields(prev => prev.filter(f => f.id !== fieldId));
-            markDirty();
-          }}
-          onDeleteAutoField={(autoId) => {
-            setAutoFields(prev => prev.filter(a => a.id !== autoId));
-            markDirty();
-          }}
-          onFocusChip={(matchKey) => {
-            setHighlightedChipKey(matchKey);
-            const el = document.querySelector(`[data-field-key="${CSS.escape(matchKey)}"]`);
-            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            setTimeout(() => setHighlightedChipKey(null), 2200);
-          }}
+          activeNavKey={activeNavKey}
+          onSelectChip={handleSelectNavChip}
           onJumpToPlaceholder={(phText) => {
             const idx = placeholderMatches.findIndex(m => m.text === phText);
             if (idx >= 0) jumpToRadarIndex(idx, true);
@@ -3043,6 +3309,14 @@ export default function ContractBuilder({
           });
         }}
         onPick={handlePickerInsert}
+        onDeleteField={(fieldId) => {
+          setFields(prev => prev.filter(f => f.id !== fieldId));
+          markDirty();
+        }}
+        onDeleteAutoField={(autoId) => {
+          setAutoFields(prev => prev.filter(a => a.id !== autoId));
+          markDirty();
+        }}
       />
 
       {/* Inline Chip Popover */}
@@ -3053,21 +3327,23 @@ export default function ContractBuilder({
         chipMarks={chipPopoverState.marks}
         masterLists={masterLists}
         masterSlots={masterSlots}
+        recordsByListCode={recordsByListCode}
         fields={fields}
         autoFields={autoFields}
         numericVars={previewComputedContext.numericVars}
         numberingRule={numberingRule}
         isChildTemplate={Boolean(parentTemplateId)}
         parentPreviewNumber={parentContractMeta ? formatDocumentNumber(parentContractMeta.numberingRule) : undefined}
-        onClose={() =>
+        onClose={() => {
+          setActiveNavKey(null);
           setChipPopoverState({
             isOpen: false,
             anchorRect: null,
             attrs: null,
             marks: { bold: false, italic: false, underline: false },
             pos: null
-          })
-        }
+          });
+        }}
         onUpdateChipAttrs={(patch) => {
           if (!editor || chipPopoverState.pos === null || !chipPopoverState.attrs) return;
           const nextAttrs = { ...chipPopoverState.attrs, ...patch };
@@ -3130,6 +3406,39 @@ export default function ContractBuilder({
           setNumberingRule(rule);
           markDirty();
         }}
+        onCreateNumberingField={(label) => {
+          const cleanLabel = label.trim();
+          if (!cleanLabel) return null;
+          const existing = fields.find(
+            f =>
+              f.label.trim().toLowerCase() === cleanLabel.toLowerCase() ||
+              f.key.toLowerCase() === cleanLabel.toLowerCase()
+          );
+          if (existing) return existing;
+          const reserved = [
+            'seq',
+            'yyyy',
+            'yy',
+            'mm',
+            'dd',
+            'parent_no',
+            ...fields.map(f => f.key),
+            ...autoFields.map(a => a.key)
+          ];
+          const key = generateUniqueContractKey(cleanLabel, reserved);
+          const created: ContractFieldDef = {
+            id: `cf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            key,
+            label: cleanLabel,
+            type: 'text',
+            required: true
+          };
+          setFields(prev => [...prev, created]);
+          markDirty();
+          return created;
+        }}
+        onSelectSlotPreset={handleSelectChipSlotPreset}
+        onUpdateSlot={handleUpdateSlot}
         onReplaceChip={() => {
           if (!editor || chipPopoverState.pos === null || !chipPopoverState.anchorRect) return;
           const pos = chipPopoverState.pos;
@@ -3161,7 +3470,25 @@ export default function ContractBuilder({
         onRemoveChip={() => {
           if (!editor || chipPopoverState.pos === null) return;
           const pos = chipPopoverState.pos;
+          const removedSlotId =
+            chipPopoverState.attrs?.source === 'master' ? chipPopoverState.attrs.slotId : undefined;
           editor.chain().focus().deleteRange({ from: pos, to: pos + 1 }).run();
+          if (removedSlotId) {
+            let remaining = 0;
+            editor.state.doc.descendants((node) => {
+              if (
+                node.type.name === 'mergeField' &&
+                node.attrs.source === 'master' &&
+                node.attrs.slotId === removedSlotId
+              ) {
+                remaining++;
+              }
+            });
+            if (remaining === 0) {
+              setMasterSlots(prev => prev.filter(s => s.id !== removedSlotId));
+            }
+          }
+          setActiveNavKey(null);
           setChipPopoverState({
             isOpen: false,
             anchorRect: null,

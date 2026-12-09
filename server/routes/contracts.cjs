@@ -151,6 +151,44 @@ function computePeriodKey(resetCycle, date = new Date(), opts = {}) {
   return 'all';
 }
 
+const BUILTIN_NUMBERING_TOKEN_RE = /^(?:SEQ(?::\d+)?|YYYY|YY|MM|DD|PARENT_NO)$/i;
+const DYNAMIC_NUMBERING_TOKEN_RE = /\{([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)?)\}/g;
+
+function sanitizeNumberingTokenValue(raw) {
+  return String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+}
+
+function extractDynamicNumberingTokens(pattern) {
+  const src = String(pattern || '');
+  const seen = new Set();
+  const tokens = [];
+  for (const match of src.matchAll(DYNAMIC_NUMBERING_TOKEN_RE)) {
+    const raw = String(match[1] || '').trim();
+    if (!raw || BUILTIN_NUMBERING_TOKEN_RE.test(raw)) continue;
+    const dedupKey = raw.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx > 0) {
+      tokens.push({
+        raw,
+        kind: 'master',
+        listCode: raw.slice(0, dotIdx).toLowerCase(),
+        fieldKey: raw.slice(dotIdx + 1)
+      });
+    } else {
+      tokens.push({
+        raw,
+        kind: 'field',
+        fieldKey: raw
+      });
+    }
+  }
+  return tokens;
+}
+
 function formatDocNumberFromRule(rule, seq, date = new Date(), opts = {}) {
   const effective = rule && rule.pattern ? rule : DEFAULT_NUMBERING_RULE;
   const effectiveSeq = Number.isFinite(seq) && seq > 0 ? Number(seq) : Math.max(1, Number(effective.nextSeq) || 1);
@@ -159,6 +197,7 @@ function formatDocNumberFromRule(rule, seq, date = new Date(), opts = {}) {
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
   const parentNo = String(opts.parentDocumentNumber || '').trim() || '___';
+  const tokenValues = opts.tokenValues || null;
   return String(effective.pattern)
     .replace(/\{SEQ:(\d+)\}/gi, (_, widthStr) => {
       const width = Math.max(1, Math.min(8, parseInt(widthStr, 10) || 3));
@@ -169,7 +208,13 @@ function formatDocNumberFromRule(rule, seq, date = new Date(), opts = {}) {
     .replace(/\{YY\}/gi, yy)
     .replace(/\{MM\}/gi, mm)
     .replace(/\{DD\}/gi, dd)
-    .replace(/\{PARENT_NO\}/gi, parentNo);
+    .replace(/\{PARENT_NO\}/gi, parentNo)
+    .replace(DYNAMIC_NUMBERING_TOKEN_RE, (full, rawToken) => {
+      if (BUILTIN_NUMBERING_TOKEN_RE.test(rawToken)) return full;
+      const candidate = tokenValues ? (tokenValues[rawToken] ?? tokenValues[rawToken.toLowerCase()]) : '';
+      const clean = sanitizeNumberingTokenValue(candidate);
+      return clean || '___';
+    });
 }
 
 function applyIssuedNumberToChipMap(contentJson, resolvedMap, issuedDocNumber, parentDocNumber) {
@@ -2225,25 +2270,65 @@ function createContractsModule({
         }
       }
 
-      let finalDocNumber = '';
-      if (useManual && candidateManualNo) {
-        finalDocNumber = candidateManualNo;
-      } else {
-        const scopeKey = resolveSequenceScopeKey(tpl, rule);
-        const periodKey = computePeriodKey(rule.resetCycle || 'yearly', refDate, {
-          parentRecordId: effectiveParentRecordId,
-          parentDocumentNumber: finalParentNo
-        });
-        const seq = await allocateSequenceSeq(scopeKey, periodKey, rule.nextSeq || 1);
-        finalDocNumber = formatDocNumberFromRule(rule, seq, refDate, { parentDocumentNumber: finalParentNo });
-      }
-
       const finalFieldValues = body.fieldValues !== undefined
         ? body.fieldValues
         : parseJsonCol(curRecord.field_values, {});
       const finalSlotSelections = body.slotSelections !== undefined
         ? body.slotSelections
         : parseJsonCol(curRecord.slot_selections, {});
+      const masterSlotRecords =
+        body.masterSlotRecords && typeof body.masterSlotRecords === 'object'
+          ? body.masterSlotRecords
+          : {};
+
+      let finalDocNumber = '';
+      if (useManual && candidateManualNo) {
+        finalDocNumber = candidateManualNo;
+      } else {
+        const dynamicTokens = extractDynamicNumberingTokens(rule.pattern);
+        const tokenValues = {};
+        const missingTokens = [];
+        const slotRecs = Object.values(masterSlotRecords);
+
+        for (const tok of dynamicTokens) {
+          let rawVal = '';
+          if (tok.kind === 'master' && tok.listCode) {
+            const matched = slotRecs.find(
+              sr => sr && String(sr.listCode || '').toLowerCase() === tok.listCode
+            );
+            rawVal = matched?.data?.[tok.fieldKey] || '';
+          } else {
+            const explicit = finalFieldValues?.[tok.fieldKey];
+            const def = (tpl.fields || []).find(f => f.key === tok.fieldKey);
+            rawVal = explicit !== undefined ? String(explicit) : (def?.defaultValue || '');
+          }
+          const clean = sanitizeNumberingTokenValue(rawVal);
+          if (clean) {
+            tokenValues[tok.raw] = clean;
+            tokenValues[tok.raw.toLowerCase()] = clean;
+          } else {
+            missingTokens.push(tok.raw);
+          }
+        }
+
+        if (missingTokens.length > 0) {
+          return res.status(400).json({
+            error: `Missing required numbering value: ${missingTokens.join(', ')}.`
+          });
+        }
+
+        const scopeKey = resolveSequenceScopeKey(tpl, rule);
+        const periodKey = computePeriodKey(rule.resetCycle || 'yearly', refDate, {
+          parentRecordId: effectiveParentRecordId,
+          parentDocumentNumber: finalParentNo
+        });
+        const seq = await allocateSequenceSeq(scopeKey, periodKey, rule.nextSeq || 1);
+        finalDocNumber = formatDocNumberFromRule(rule, seq, refDate, {
+          parentDocumentNumber: finalParentNo,
+          tokenValues
+        });
+      }
+
       const finalTitle = body.title !== undefined
         ? (String(body.title).trim() || curRecord.title)
         : curRecord.title;

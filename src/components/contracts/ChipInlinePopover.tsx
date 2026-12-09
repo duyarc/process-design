@@ -1,47 +1,43 @@
-import { useState, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useRef, type CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
 import {
-  AlignLeft,
   ArrowLeftRight,
-  Asterisk,
-  Calendar,
-  Hash,
-  List,
-  Trash2,
-  Type
+  Trash2
 } from 'lucide-react';
 import type {
   ContractAutoFieldDef,
   ContractFieldDef,
-  ContractManualFieldType,
   DateDisplayFormat,
   MasterList,
+  MasterRecord,
   ContractMasterSlot,
   NumberingResetCycle,
   NumberingRule,
   TextTransformMode
 } from '../../types';
-import { formatDocumentNumber, sanitizeSeriesKey, validateNumberingPattern } from '../../utils/numberingUtils';
+import {
+  extractNumberingDynamicTokens,
+  formatDocumentNumber,
+  sanitizeSeriesKey,
+  validateNumberingPattern
+} from '../../utils/numberingUtils';
 import {
   evaluateSafeFormula,
+  filterSlotRecordsByRelation,
+  formatSlotRecordOptionLabel,
   generateUniqueContractKey,
+  getSlotRolePreset,
   insertFormulaTokenAtCursor,
-  validateFormulaExpression
+  matchesSlotRoleScope,
+  validateFormulaExpression,
+  type MasterChipRolePreset
 } from '../../utils/contractUtils';
 import { formatIsoNumber } from '../../utils/formUtils';
 import type { MergeChipAttrs, MergeChipMarks } from './tiptap/ContractEditorContext';
+import ContractFieldConfigControls from './ContractFieldConfigControls';
 
-const PATTERN_TOKENS = ['{SEQ:3}', '{SEQ}', '{YYYY}', '{YY}', '{MM}', '{DD}'];
+const DATE_PATTERN_TOKENS = ['{YYYY}', '{YY}', '{MM}', '{DD}'];
 const FORMULA_OPERATORS = ['+', '-', '*', '/', '(', ')'];
-
-const FIELD_TYPE_ITEMS: Array<{ value: ContractManualFieldType; label: string; icon: ReactNode }> = [
-  { value: 'text', label: 'Text', icon: <Type size={13} /> },
-  { value: 'currency', label: 'Currency', icon: <span style={{ fontSize: '0.78rem', fontWeight: 600, lineHeight: 1 }}>₫</span> },
-  { value: 'number', label: 'Number', icon: <Hash size={13} /> },
-  { value: 'date', label: 'Date', icon: <Calendar size={13} /> },
-  { value: 'textarea', label: 'Textarea', icon: <AlignLeft size={13} /> },
-  { value: 'select', label: 'Select', icon: <List size={13} /> }
-];
 
 const TEXT_CASE_ITEMS: Array<{ value: TextTransformMode; code: string; label: string }> = [
   { value: 'normal', code: 'Aa', label: 'Normal' },
@@ -56,6 +52,7 @@ interface ChipInlinePopoverProps {
   chipMarks: MergeChipMarks;
   masterLists: MasterList[];
   masterSlots: ContractMasterSlot[];
+  recordsByListCode?: Record<string, MasterRecord[]>;
   fields: ContractFieldDef[];
   autoFields: ContractAutoFieldDef[];
   numericVars: Record<string, number>;
@@ -69,6 +66,9 @@ interface ChipInlinePopoverProps {
   onUpdateAutoFieldDef: (key: string, patch: Partial<ContractAutoFieldDef>) => void;
   onRenameLabel: (newLabel: string) => void;
   onChangeNumbering: (rule: NumberingRule) => void;
+  onCreateNumberingField?: (label: string) => ContractFieldDef | null;
+  onSelectSlotPreset?: (preset: MasterChipRolePreset) => void;
+  onUpdateSlot?: (slotId: string, patch: Partial<ContractMasterSlot>) => void;
   onReplaceChip: () => void;
   onRemoveChip: () => void;
 }
@@ -83,6 +83,7 @@ export default function ChipInlinePopover({
   chipMarks,
   masterLists,
   masterSlots,
+  recordsByListCode,
   fields,
   autoFields,
   numericVars,
@@ -96,13 +97,21 @@ export default function ChipInlinePopover({
   onUpdateAutoFieldDef,
   onRenameLabel,
   onChangeNumbering,
+  onCreateNumberingField,
+  onSelectSlotPreset,
+  onUpdateSlot,
   onReplaceChip,
   onRemoveChip
 }: ChipInlinePopoverProps) {
   const exprInputRef = useRef<HTMLInputElement | null>(null);
+  const patternInputRef = useRef<HTMLInputElement | null>(null);
+  const patternSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const newPatternInputRef = useRef<HTMLInputElement | null>(null);
   const [textTransform, setTextTransform] = useState<TextTransformMode>('normal');
   const [dateFormat, setDateFormat] = useState<DateDisplayFormat>('dd/mm/yyyy');
   const [patternFocused, setPatternFocused] = useState(false);
+  const [addingPatternInput, setAddingPatternInput] = useState(false);
+  const [patternInputDraft, setPatternInputDraft] = useState('');
   const [exprFocused, setExprFocused] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [labelFocused, setLabelFocused] = useState(false);
@@ -123,6 +132,9 @@ export default function ChipInlinePopover({
     setTextTransform(chipAttrs.textTransform || 'normal');
     setDateFormat(chipAttrs.dateFormat || 'dd/mm/yyyy');
     setPatternFocused(false);
+    setAddingPatternInput(false);
+    setPatternInputDraft('');
+    patternSelectionRef.current = null;
     setExprFocused(false);
     setLabelDraft(currentLabel);
     setLabelFocused(false);
@@ -136,11 +148,11 @@ export default function ChipInlinePopover({
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !labelFocused) onClose();
+      if (e.key === 'Escape' && !labelFocused && !addingPatternInput) onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, labelFocused, onClose]);
+  }, [isOpen, labelFocused, addingPatternInput, onClose]);
 
   if (!isOpen || !anchorRect || !chipAttrs) return null;
 
@@ -179,18 +191,92 @@ export default function ChipInlinePopover({
     });
   };
 
+  const syncPatternSelection = () => {
+    const input = patternInputRef.current;
+    if (!input) return;
+    if (typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+      patternSelectionRef.current = { start: input.selectionStart, end: input.selectionEnd };
+    }
+  };
+
+  const insertPatternToken = (token: string) => {
+    const pattern = numberingRule.pattern || '';
+    const input = patternInputRef.current;
+    const hasLiveSelection =
+      input &&
+      document.activeElement === input &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number';
+    const rawStart = hasLiveSelection
+      ? (input.selectionStart as number)
+      : (patternSelectionRef.current?.start ?? pattern.length);
+    const rawEnd = hasLiveSelection
+      ? (input.selectionEnd as number)
+      : (patternSelectionRef.current?.end ?? pattern.length);
+    const start = Math.max(0, Math.min(pattern.length, rawStart));
+    const end = Math.max(start, Math.min(pattern.length, rawEnd));
+    const nextPattern = pattern.slice(0, start) + token + pattern.slice(end);
+    const nextCursor = start + token.length;
+    onChangeNumbering({ ...numberingRule, pattern: nextPattern });
+    patternSelectionRef.current = { start: nextCursor, end: nextCursor };
+    requestAnimationFrame(() => {
+      if (patternInputRef.current) {
+        patternInputRef.current.focus();
+        patternInputRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const commitNewPatternInput = () => {
+    const trimmed = patternInputDraft.trim();
+    setAddingPatternInput(false);
+    setPatternInputDraft('');
+    if (!trimmed || !onCreateNumberingField) {
+      requestAnimationFrame(() => patternInputRef.current?.focus());
+      return;
+    }
+    const created = onCreateNumberingField(trimmed);
+    if (created?.key) {
+      insertPatternToken(`{${created.key}}`);
+    } else {
+      requestAnimationFrame(() => patternInputRef.current?.focus());
+    }
+  };
+
   const width = 296;
   const top = Math.min(anchorRect.bottom + 6, Math.max(16, window.innerHeight - 260));
   const left = Math.max(12, Math.min(anchorRect.left, window.innerWidth - width - 12));
 
   const isNumericField = fieldDef?.type === 'number' || fieldDef?.type === 'currency';
   let isDateField = fieldDef?.type === 'date' || chipAttrs.source === 'auto_date';
-  if (chipAttrs.source === 'master' && chipAttrs.slotId) {
-    const slot = masterSlots.find(s => s.id === chipAttrs.slotId);
-    const list = slot ? masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) : undefined;
+  let isPhoneField = fieldDef?.type === 'phone';
+  const masterSlot =
+    chipAttrs.source === 'master' && chipAttrs.slotId
+      ? masterSlots.find(s => s.id === chipAttrs.slotId)
+      : undefined;
+  if (masterSlot) {
+    const list = masterLists.find(l => l.code.toLowerCase() === masterSlot.listCode.toLowerCase());
     const mField = list?.fields.find(f => f.key === chipAttrs.fieldKey);
     if (mField?.type === 'date') isDateField = true;
+    if (mField?.type === 'phone') isPhoneField = true;
   }
+  const slotListCode = masterSlot?.listCode.toLowerCase() || '';
+  const rolePresetItems: Array<{ value: Exclude<MasterChipRolePreset, 'all'>; label: string }> =
+    onSelectSlotPreset && masterSlot
+      ? slotListCode === 'people'
+        ? [
+            { value: 'company', label: 'Company' },
+            { value: 'partner', label: 'Partner' },
+            { value: 'individual', label: 'Individual' }
+          ]
+        : slotListCode === 'organizations'
+          ? [
+              { value: 'company', label: 'Company' },
+              { value: 'partner', label: 'Partner' }
+            ]
+          : []
+      : [];
+  const activeRolePreset = masterSlot ? getSlotRolePreset(masterSlot, masterSlots) : 'all';
 
   const numericVariables = [
     ...fields.filter(f => f.type === 'number' || f.type === 'currency'),
@@ -200,7 +286,8 @@ export default function ChipInlinePopover({
   const showTextTransform =
     (chipAttrs.source === 'master' || chipAttrs.source === 'field' || chipAttrs.source === 'currency_words') &&
     !isDateField &&
-    !isNumericField;
+    !isNumericField &&
+    !isPhoneField;
 
   const markButtonStyle = (active: boolean): CSSProperties => ({
     width: '24px',
@@ -218,6 +305,110 @@ export default function ChipInlinePopover({
     justifyContent: 'center',
     flexShrink: 0
   });
+
+  const chipFormatControls = (showTextTransform || isDateField) ? (
+    <>
+      {showTextTransform && (
+        <div
+          role="group"
+          aria-label="Text case"
+          style={{
+            background: 'var(--neutral-bg)',
+            padding: '2px',
+            borderRadius: '7px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '2px',
+            alignSelf: 'flex-start'
+          }}
+        >
+          {TEXT_CASE_ITEMS.map(item => {
+            const isActive = textTransform === item.value;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                title={item.label}
+                aria-label={item.label}
+                aria-pressed={isActive}
+                onClick={() => {
+                  setTextTransform(item.value);
+                  onUpdateChipAttrs({ textTransform: item.value });
+                }}
+                style={{
+                  height: '24px',
+                  padding: '0 0.6rem',
+                  borderRadius: '5px',
+                  border: 'none',
+                  background: isActive ? '#ffffff' : 'transparent',
+                  color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                  boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                  fontSize: '0.74rem',
+                  fontWeight: isActive ? 600 : 500,
+                  cursor: 'pointer',
+                  margin: 0
+                }}
+              >
+                {item.code}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {isDateField && (
+        <select
+          aria-label="Date Format"
+          value={dateFormat}
+          onChange={(e) => {
+            const next = e.target.value as DateDisplayFormat;
+            setDateFormat(next);
+            onUpdateChipAttrs({ dateFormat: next });
+          }}
+          style={{ height: '30px', fontSize: '0.78rem', padding: '0 0.45rem' }}
+        >
+          <option value="dd/mm/yyyy">DD/MM/YYYY</option>
+          <option value="vn_short">DD tháng MM năm YYYY</option>
+          <option value="vn_long">ngày DD tháng MM năm YYYY</option>
+          <option value="en_long">Month DD, YYYY</option>
+        </select>
+      )}
+    </>
+  ) : null;
+
+  const isMasterChip = chipAttrs.source === 'master';
+
+  const markControls = (
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
+      <button
+        type="button"
+        aria-label="Bold"
+        aria-pressed={chipMarks.bold}
+        onClick={() => onToggleMark('bold')}
+        style={{ ...markButtonStyle(chipMarks.bold), fontWeight: 700 }}
+      >
+        B
+      </button>
+      <button
+        type="button"
+        aria-label="Italic"
+        aria-pressed={chipMarks.italic}
+        onClick={() => onToggleMark('italic')}
+        style={{ ...markButtonStyle(chipMarks.italic), fontStyle: 'italic', fontFamily: 'serif' }}
+      >
+        I
+      </button>
+      <button
+        type="button"
+        aria-label="Underline"
+        aria-pressed={chipMarks.underline}
+        onClick={() => onToggleMark('underline')}
+        style={{ ...markButtonStyle(chipMarks.underline), textDecoration: 'underline' }}
+      >
+        U
+      </button>
+    </div>
+  );
 
   return ReactDOM.createPortal(
     <>
@@ -240,319 +431,185 @@ export default function ChipInlinePopover({
           gap: '0.55rem'
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.5rem',
-            paddingBottom: '0.5rem',
-            borderBottom: '1px solid var(--neutral-border)'
-          }}
-        >
-          {canRenameLabel ? (
-            <input
-              type="text"
-              aria-label="Field name"
-              value={labelDraft}
-              onChange={(e) => setLabelDraft(e.target.value)}
-              onFocus={() => setLabelFocused(true)}
-              onBlur={() => {
-                setLabelFocused(false);
-                commitLabelRename();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  e.currentTarget.blur();
-                } else if (e.key === 'Escape') {
-                  e.stopPropagation();
-                  setLabelDraft(currentLabel);
-                  e.currentTarget.blur();
-                }
-              }}
-              onMouseEnter={(e) => {
-                if (!labelFocused) e.currentTarget.style.borderColor = 'var(--neutral-border)';
-              }}
-              onMouseLeave={(e) => {
-                if (!labelFocused) e.currentTarget.style.borderColor = 'transparent';
-              }}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                width: '100%',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: 'var(--text-primary)',
-                padding: '0.16rem 0.32rem',
-                margin: '0 0 0 -0.32rem',
-                borderRadius: '5px',
-                border: labelFocused ? '1px solid var(--primary)' : '1px solid transparent',
-                background: labelFocused ? '#ffffff' : 'transparent',
-                boxShadow: 'none'
-              }}
-            />
-          ) : (
-            <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {chipAttrs.label}
-            </span>
-          )}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', flexShrink: 0 }}>
-            <button
-              type="button"
-              aria-label="Bold"
-              aria-pressed={chipMarks.bold}
-              onClick={() => onToggleMark('bold')}
-              style={{ ...markButtonStyle(chipMarks.bold), fontWeight: 700 }}
-            >
-              B
-            </button>
-            <button
-              type="button"
-              aria-label="Italic"
-              aria-pressed={chipMarks.italic}
-              onClick={() => onToggleMark('italic')}
-              style={{ ...markButtonStyle(chipMarks.italic), fontStyle: 'italic', fontFamily: 'serif' }}
-            >
-              I
-            </button>
-            <button
-              type="button"
-              aria-label="Underline"
-              aria-pressed={chipMarks.underline}
-              onClick={() => onToggleMark('underline')}
-              style={{ ...markButtonStyle(chipMarks.underline), textDecoration: 'underline' }}
-            >
-              U
-            </button>
+        {!isMasterChip && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.5rem',
+              paddingBottom: '0.5rem',
+              borderBottom: '1px solid var(--neutral-border)'
+            }}
+          >
+            {canRenameLabel ? (
+              <input
+                type="text"
+                aria-label="Field name"
+                value={labelDraft}
+                onChange={(e) => setLabelDraft(e.target.value)}
+                onFocus={() => setLabelFocused(true)}
+                onBlur={() => {
+                  setLabelFocused(false);
+                  commitLabelRename();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setLabelDraft(currentLabel);
+                    e.currentTarget.blur();
+                  }
+                }}
+                onMouseEnter={(e) => {
+                  if (!labelFocused) e.currentTarget.style.borderColor = 'var(--neutral-border)';
+                }}
+                onMouseLeave={(e) => {
+                  if (!labelFocused) e.currentTarget.style.borderColor = 'transparent';
+                }}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  width: '100%',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  padding: '0.16rem 0.32rem',
+                  margin: '0 0 0 -0.32rem',
+                  borderRadius: '5px',
+                  border: labelFocused ? '1px solid var(--primary)' : '1px solid transparent',
+                  background: labelFocused ? '#ffffff' : 'transparent',
+                  boxShadow: 'none'
+                }}
+              />
+            ) : (
+              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {chipAttrs.label}
+              </span>
+            )}
+            {markControls}
           </div>
-        </div>
+        )}
 
-        {/* Row 1: 6-Icon Type Segmented Tray + Required (*) Toggle */}
-        {fieldDef && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-            {!isBuiltinManualField ? (
+        {/* Shared Field Config Controls (Type + Required + Per-Chip Formatting + Options + Default) */}
+        {fieldDef ? (
+          <ContractFieldConfigControls
+            type={fieldDef.type}
+            required={Boolean(fieldDef.required)}
+            defaultValue={fieldDef.defaultValue || ''}
+            defaultToday={Boolean(fieldDef.defaultToday)}
+            optionsText={optionsDraft}
+            isBuiltinManualField={isBuiltinManualField}
+            betweenSlot={chipFormatControls}
+            onChangeType={(nextType) =>
+              onUpdateFieldDef(fieldDef.key, {
+                type: nextType,
+                ...(nextType !== 'date' ? { defaultToday: false } : {})
+              })
+            }
+            onToggleRequired={() => onUpdateFieldDef(fieldDef.key, { required: !fieldDef.required })}
+            onChangeDefaultValue={(val) => onUpdateFieldDef(fieldDef.key, { defaultValue: val })}
+            onToggleDefaultToday={() => onUpdateFieldDef(fieldDef.key, { defaultToday: !fieldDef.defaultToday })}
+            onChangeOptionsText={(val) => {
+              setOptionsDraft(val);
+              onUpdateFieldDef(fieldDef.key, {
+                options: val.split(',').map(s => s.trim()).filter(Boolean)
+              });
+            }}
+          />
+        ) : (
+          <>
+            {rolePresetItems.length > 0 && onSelectSlotPreset && (
               <div
                 role="group"
-                aria-label="Field type"
+                aria-label="Master role"
                 style={{
                   background: 'var(--neutral-bg)',
                   padding: '2px',
                   borderRadius: '7px',
-                  display: 'inline-flex',
+                  display: 'flex',
                   alignItems: 'center',
                   gap: '2px'
                 }}
               >
-                {FIELD_TYPE_ITEMS.map(item => {
-                  const isActive = fieldDef.type === item.value;
+                {rolePresetItems.map(item => {
+                  const isActive = activeRolePreset === item.value;
                   return (
                     <button
                       key={item.value}
                       type="button"
-                      title={item.label}
-                      aria-label={item.label}
                       aria-pressed={isActive}
-                      onClick={() =>
-                        onUpdateFieldDef(fieldDef.key, {
-                          type: item.value,
-                          ...(item.value !== 'date' ? { defaultToday: false } : {})
-                        })
-                      }
+                      onClick={() => onSelectSlotPreset(isActive ? 'all' : item.value)}
                       style={{
-                        width: '28px',
+                        flex: 1,
                         height: '24px',
+                        padding: '0 0.45rem',
                         borderRadius: '5px',
                         border: 'none',
                         background: isActive ? '#ffffff' : 'transparent',
                         color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
                         boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
+                        fontSize: '0.73rem',
+                        fontWeight: isActive ? 600 : 500,
                         cursor: 'pointer',
-                        padding: 0,
                         margin: 0
                       }}
                     >
-                      {item.icon}
+                      {item.label}
                     </button>
                   );
                 })}
               </div>
-            ) : (
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>Required</span>
             )}
-
-            <button
-              type="button"
-              aria-pressed={Boolean(fieldDef.required)}
-              aria-label={fieldDef.required ? 'Required' : 'Optional'}
-              title={fieldDef.required ? 'Required' : 'Optional'}
-              onClick={() => onUpdateFieldDef(fieldDef.key, { required: !fieldDef.required })}
-              style={{
-                width: '28px',
-                height: '28px',
-                borderRadius: '6px',
-                border: `1px solid ${fieldDef.required ? 'rgba(220, 38, 38, 0.3)' : 'var(--neutral-border)'}`,
-                background: fieldDef.required ? 'rgba(220, 38, 38, 0.08)' : 'transparent',
-                color: fieldDef.required ? 'var(--danger)' : 'var(--text-muted)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                padding: 0,
-                margin: 0,
-                flexShrink: 0
-              }}
-            >
-              <Asterisk size={13} />
-            </button>
-          </div>
-        )}
-
-        {/* Row 2: Segmented Text Case or Compact Date Format */}
-        {showTextTransform && (
-          <div
-            role="group"
-            aria-label="Text case"
-            style={{
-              background: 'var(--neutral-bg)',
-              padding: '2px',
-              borderRadius: '7px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '2px',
-              alignSelf: 'flex-start'
-            }}
-          >
-            {TEXT_CASE_ITEMS.map(item => {
-              const isActive = textTransform === item.value;
-              return (
-                <button
-                  key={item.value}
-                  type="button"
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-pressed={isActive}
-                  onClick={() => {
-                    setTextTransform(item.value);
-                    onUpdateChipAttrs({ textTransform: item.value });
-                  }}
-                  style={{
-                    height: '24px',
-                    padding: '0 0.6rem',
-                    borderRadius: '5px',
-                    border: 'none',
-                    background: isActive ? '#ffffff' : 'transparent',
-                    color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
-                    boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
-                    fontSize: '0.74rem',
-                    fontWeight: isActive ? 600 : 500,
-                    cursor: 'pointer',
-                    margin: 0
-                  }}
-                >
-                  {item.code}
-                </button>
+            {isMasterChip && masterSlot && onUpdateSlot && recordsByListCode && (() => {
+              const masterList =
+                masterLists.find(l => l.code.toLowerCase() === masterSlot.listCode.toLowerCase()) || null;
+              const recs = recordsByListCode[masterSlot.listCode.toLowerCase()] || [];
+              const defaultFilter = filterSlotRecordsByRelation(
+                masterSlot,
+                masterSlots,
+                {},
+                masterLists,
+                recordsByListCode
               );
-            })}
-          </div>
-        )}
-
-        {isDateField && (
-          <select
-            aria-label="Date Format"
-            value={dateFormat}
-            onChange={(e) => {
-              const next = e.target.value as DateDisplayFormat;
-              setDateFormat(next);
-              onUpdateChipAttrs({ dateFormat: next });
-            }}
-            style={{ height: '30px', fontSize: '0.78rem', padding: '0 0.45rem' }}
-          >
-            <option value="dd/mm/yyyy">DD/MM/YYYY</option>
-            <option value="vn_short">DD tháng MM năm YYYY</option>
-            <option value="vn_long">ngày DD tháng MM năm YYYY</option>
-            <option value="en_long">Month DD, YYYY</option>
-          </select>
-        )}
-
-        {/* Row 3: Select Options & Flat Default Value (+ Today for Date) */}
-        {fieldDef && !isBuiltinManualField && (
-          <>
-            {fieldDef.type === 'select' && (
-              <input
-                type="text"
-                aria-label="Options"
-                value={optionsDraft}
-                placeholder="Options: Option 1, Option 2..."
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setOptionsDraft(val);
-                  onUpdateFieldDef(fieldDef.key, {
-                    options: val.split(',').map(s => s.trim()).filter(Boolean)
-                  });
-                }}
-                style={{ height: '32px', fontSize: '0.79rem', padding: '0 0.5rem', boxSizing: 'border-box' }}
-              />
+              const defaultCandidates =
+                defaultFilter.parentSlot && !defaultFilter.parentSelectedId
+                  ? recs.filter(r =>
+                      matchesSlotRoleScope(r, masterSlot.listCode, masterSlot.roleScope, recordsByListCode)
+                    )
+                  : defaultFilter.records;
+              return (
+                <select
+                  aria-label={`Default record for ${masterSlot.label}`}
+                  value={masterSlot.defaultRecordId || ''}
+                  onChange={(e) => onUpdateSlot(masterSlot.id, { defaultRecordId: e.target.value || null })}
+                  style={{
+                    width: '100%',
+                    height: '30px',
+                    fontSize: '0.78rem',
+                    padding: '0 0.45rem',
+                    background: '#ffffff'
+                  }}
+                >
+                  <option value="">Default: None</option>
+                  {defaultCandidates.map(r => (
+                    <option key={r.id} value={r.id}>
+                      {formatSlotRecordOptionLabel(r, masterList)}
+                    </option>
+                  ))}
+                </select>
+              );
+            })()}
+            {isMasterChip ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                {markControls}
+                {chipFormatControls}
+              </div>
+            ) : (
+              chipFormatControls
             )}
-
-            <div style={{ position: 'relative' }}>
-              <input
-                type="text"
-                aria-label="Default Value"
-                value={fieldDef.defaultValue || ''}
-                disabled={fieldDef.type === 'date' && Boolean(fieldDef.defaultToday)}
-                placeholder={fieldDef.type === 'date' && fieldDef.defaultToday ? 'Today' : 'Optional'}
-                onChange={(e) => onUpdateFieldDef(fieldDef.key, { defaultValue: e.target.value })}
-                style={{
-                  height: '32px',
-                  boxSizing: 'border-box',
-                  fontSize: '0.79rem',
-                  padding: fieldDef.type === 'date' ? '0 3.4rem 0 0.5rem' : '0 3.5rem 0 0.5rem'
-                }}
-              />
-              {fieldDef.type === 'date' ? (
-                <button
-                  type="button"
-                  aria-pressed={Boolean(fieldDef.defaultToday)}
-                  onClick={() => onUpdateFieldDef(fieldDef.key, { defaultToday: !fieldDef.defaultToday })}
-                  style={{
-                    position: 'absolute',
-                    right: '5px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    fontSize: '0.68rem',
-                    fontWeight: 600,
-                    padding: '2px 6px',
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: fieldDef.defaultToday ? 'rgba(16, 163, 163, 0.12)' : 'var(--neutral-bg)',
-                    color: fieldDef.defaultToday ? 'var(--primary)' : 'var(--text-muted)',
-                    cursor: 'pointer',
-                    margin: 0
-                  }}
-                >
-                  Today
-                </button>
-              ) : (
-                <span
-                  style={{
-                    position: 'absolute',
-                    right: '8px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    fontSize: '0.68rem',
-                    color: 'var(--text-muted)',
-                    pointerEvents: 'none',
-                    userSelect: 'none'
-                  }}
-                >
-                  Default
-                </span>
-              )}
-            </div>
           </>
         )}
 
@@ -674,10 +731,51 @@ export default function ChipInlinePopover({
         {/* Inline Auto-Numbering Rule (PA 1) */}
         {chipAttrs.source === 'auto_number' && (() => {
           const patternError = validateNumberingPattern(numberingRule.pattern);
+          const sampleTokenValues: Record<string, string> = {};
+          for (const tok of extractNumberingDynamicTokens(numberingRule.pattern)) {
+            const matchedDef = fields.find(f => f.key === tok.fieldKey);
+            const sampleVal = (matchedDef?.defaultValue || '').trim() || tok.fieldKey.toUpperCase().slice(0, 10) || 'CODE';
+            sampleTokenValues[tok.raw] = sampleVal;
+            sampleTokenValues[tok.raw.toLowerCase()] = sampleVal;
+          }
           const previewNum = formatDocumentNumber(numberingRule, undefined, new Date(), {
-            parentDocumentNumber: parentPreviewNumber || '001/2026/HD'
+            parentDocumentNumber: parentPreviewNumber || '001/2026/HD',
+            tokenValues: sampleTokenValues
           });
-          const tokens = isChildTemplate ? [...PATTERN_TOKENS, '{PARENT_NO}'] : PATTERN_TOKENS;
+          const dynamicFieldTokens = fields
+            .filter(
+              f =>
+                f.key !== 'parent_document_number' &&
+                f.key !== 'parent_document_date' &&
+                f.key !== 'expiry_date' &&
+                f.type !== 'textarea'
+            )
+            .slice(0, 6)
+            .map(f => `{${f.key}}`);
+          const masterCodeTokens: string[] = [];
+          for (const slot of masterSlots) {
+            const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase());
+            if (!list) continue;
+            for (const mf of list.fields) {
+              if (
+                /(code|short|abbr|symbol|viet_tat)/i.test(mf.key) ||
+                /(code|short|abbr|viết tắt)/i.test(mf.label || '')
+              ) {
+                const tok = `{${list.code}.${mf.key}}`;
+                if (!masterCodeTokens.includes(tok)) masterCodeTokens.push(tok);
+              }
+              if (masterCodeTokens.length >= 4) break;
+            }
+            if (masterCodeTokens.length >= 4) break;
+          }
+          const baseSeqToken = isChildTemplate ? '{SEQ}' : '{SEQ:3}';
+          const tokens = [
+            baseSeqToken,
+            ...DATE_PATTERN_TOKENS,
+            ...(isChildTemplate ? ['{PARENT_NO}'] : []),
+            ...masterCodeTokens,
+            ...dynamicFieldTokens
+          ];
           const activeSeries = sanitizeSeriesKey(numberingRule.seriesKey);
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -689,22 +787,35 @@ export default function ChipInlinePopover({
                   </span>
                 </div>
                 <input
+                  ref={patternInputRef}
                   type="text"
                   value={numberingRule.pattern}
-                  onFocus={() => setPatternFocused(true)}
-                  onBlur={() => setPatternFocused(false)}
-                  onChange={(e) => onChangeNumbering({ ...numberingRule, pattern: e.target.value })}
+                  onFocus={() => {
+                    setPatternFocused(true);
+                    syncPatternSelection();
+                  }}
+                  onSelect={syncPatternSelection}
+                  onClick={syncPatternSelection}
+                  onKeyUp={syncPatternSelection}
+                  onBlur={() => {
+                    syncPatternSelection();
+                    setPatternFocused(false);
+                  }}
+                  onChange={(e) => {
+                    syncPatternSelection();
+                    onChangeNumbering({ ...numberingRule, pattern: e.target.value });
+                  }}
                   placeholder={isChildTemplate ? '{SEQ}' : '{SEQ:3}/{YYYY}/HD'}
                   style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem', fontFamily: 'monospace' }}
                 />
-                {patternFocused && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', marginTop: '0.3rem' }}>
+                {(patternFocused || addingPatternInput) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', marginTop: '0.3rem', alignItems: 'center' }}>
                     {tokens.map(tok => (
                       <button
                         key={tok}
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => onChangeNumbering({ ...numberingRule, pattern: `${numberingRule.pattern}${tok}` })}
+                        onClick={() => insertPatternToken(tok)}
                         style={{
                           fontSize: '0.7rem', padding: 0, border: 'none', background: 'transparent',
                           color: 'var(--text-muted)', cursor: 'pointer', fontFamily: 'monospace', margin: 0
@@ -715,6 +826,74 @@ export default function ChipInlinePopover({
                         {tok}
                       </button>
                     ))}
+                    {onCreateNumberingField && !addingPatternInput && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          syncPatternSelection();
+                          setAddingPatternInput(true);
+                          setPatternInputDraft('');
+                          requestAnimationFrame(() => newPatternInputRef.current?.focus());
+                        }}
+                        style={{
+                          fontSize: '0.7rem',
+                          fontWeight: 600,
+                          padding: 0,
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--primary)',
+                          cursor: 'pointer',
+                          margin: 0
+                        }}
+                      >
+                        + Input
+                      </button>
+                    )}
+                  </div>
+                )}
+                {addingPatternInput && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginTop: '0.35rem' }}>
+                    <input
+                      ref={newPatternInputRef}
+                      type="text"
+                      aria-label="Dynamic input label"
+                      value={patternInputDraft}
+                      onChange={(e) => setPatternInputDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitNewPatternInput();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setAddingPatternInput(false);
+                          setPatternInputDraft('');
+                          requestAnimationFrame(() => patternInputRef.current?.focus());
+                        }
+                      }}
+                      placeholder="Label (e.g. Mã đối tác)..."
+                      style={{ flex: 1, minWidth: 0, fontSize: '0.76rem', padding: '0.24rem 0.45rem' }}
+                    />
+                    <button
+                      type="button"
+                      disabled={!patternInputDraft.trim()}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={commitNewPatternInput}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: patternInputDraft.trim() ? 'var(--primary)' : 'var(--text-muted)',
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        cursor: patternInputDraft.trim() ? 'pointer' : 'default',
+                        padding: '0.15rem 0.25rem',
+                        margin: 0,
+                        flexShrink: 0
+                      }}
+                    >
+                      Add
+                    </button>
                   </div>
                 )}
                 {patternError && (

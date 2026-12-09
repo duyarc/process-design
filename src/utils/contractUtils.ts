@@ -3,6 +3,7 @@ import type {
   ContractFieldDef,
   ContractMasterSlot,
   ContractPageSetup,
+  ContractSlotRoleScope,
   ContractTemplate,
   DateDisplayFormat,
   MasterList,
@@ -11,8 +12,14 @@ import type {
   NumberingRule,
   TextTransformMode
 } from '../types';
-import { formatDocumentNumber, usesParentNumberToken } from './numberingUtils';
-import { formatIsoNumber } from './formUtils';
+import {
+  extractNumberingDynamicTokens,
+  formatDocumentNumber,
+  sanitizeNumberingTokenValue,
+  usesParentNumberToken,
+  type NumberingDynamicToken
+} from './numberingUtils';
+import { formatIsoNumber, isValidPhoneNumber } from './formUtils';
 import { formatDateBySetting } from './dateFormatUtils';
 
 export interface ExtractedMergeChip {
@@ -903,12 +910,18 @@ const CONTRACT_FIELD_ALIAS_MAP: Record<string, string[]> = {
   address: ['dia chi', 'tru so', 'dia chi dang ky', 'dia chi tru so', 'noi cu tru', 'address'],
   salutation: ['ong ba', 'danh xung', 'ong/ba', 'gioi tinh', 'salutation'],
   representative: ['nguoi dai dien', 'dai dien', 'dai dien theo phap luat', 'ho va ten', 'ten nguoi ky', 'representative'],
+  full_name: ['ho va ten', 'ho ten', 'nguoi dai dien', 'dai dien', 'nguoi ky', 'ten ca nhan', 'ca nhan', 'full name', 'representative'],
   position: ['chuc vu', 'chuc danh', 'vai tro', 'title', 'position', 'role'],
+  organization: ['to chuc', 'cong ty', 'doanh nghiep', 'don vi', 'organization', 'company'],
+  id_number: ['cccd', 'cmnd', 'can cuoc', 'chung minh', 'ho chieu', 'so giay to', 'id number', 'passport'],
+  id_issued_date: ['ngay cap cccd', 'ngay cap cmnd', 'ngay cap', 'id issue date'],
+  id_issued_by: ['noi cap cccd', 'noi cap cmnd', 'noi cap', 'id issued by'],
   phone: ['sdt', 'so dien thoai', 'dien thoai', 'di dong', 'hotline', 'tel', 'phone'],
   email: ['email', 'thu dien tu', 'hop thu', 'mail'],
   bank_account: ['stk', 'so tai khoan', 'tai khoan ngan hang', 'tai khoan so', 'bank account', 'account number'],
   bank_name: ['ngan hang', 'tai ngan hang', 'ten ngan hang', 'bank'],
   bank_branch: ['chi nhanh', 'phong giao dich', 'chi nhanh ngan hang', 'branch'],
+  org_type: ['loai to chuc', 'loai doi tac', 'phan loai', 'nhom doi tac', 'type'],
   partner_type: ['loai doi tac', 'phan loai', 'nhom doi tac'],
   service_name: ['ten dich vu', 'dich vu', 'ten goi', 'hang muc', 'san pham', 'phan mem', 'module'],
   unit_price: ['don gia', 'gia', 'phi', 'chi phi', 'muc phi', 'thanh tien', 'gia tri'],
@@ -965,9 +978,9 @@ export function rankMasterScopesByContext<T extends MasterScopeMeta>(params: {
     if (normCode.endsWith('ies')) cues.push(`${normCode.slice(0, -3)}y`);
     else if (normCode.endsWith('s')) cues.push(normCode.slice(0, -1));
 
-    if (normCode.includes('partner') || normLabel.includes('partner')) {
-      cues.push('ben b', 'ben mua', 'ben thue', 'khach hang', 'doi tac', 'nha cung cap', 'customer', 'client', 'vendor', 'supplier');
-    } else if (normCode.includes('compan') || normLabel.includes('compan')) {
+    if (normCode.includes('partner') || normLabel.includes('partner') || normLabel.includes('individual') || normLabel.includes('ben b')) {
+      cues.push('ben b', 'ben mua', 'ben thue', 'khach hang', 'doi tac', 'nha cung cap', 'ca nhan', 'customer', 'client', 'vendor', 'supplier');
+    } else if (normCode.includes('compan') || normLabel.includes('our ') || normLabel.includes('compan') || normLabel.includes('ben a')) {
       cues.push('ben a', 'ben ban', 'ben cung cap', 'ben cho thue', 'cong ty', 'chu dau tu');
     } else if (normCode.includes('service') || normLabel.includes('service')) {
       cues.push('dich vu', 'san pham', 'phan mem', 'module', 'goi dich vu', 'hang muc', 'phu luc');
@@ -1265,6 +1278,56 @@ export interface ResolveContractChipContext {
 }
 
 /**
+ * Resolves dynamic {field_key} and {listCode.fieldKey} tokens embedded inside NumberingRule.pattern.
+ */
+export function resolveNumberingTokenValues(
+  pattern: string | undefined | null,
+  ctx: {
+    masterSlots: ContractMasterSlot[];
+    recordsByListCode: Record<string, MasterRecord[]>;
+    slotSelections?: Record<string, string>;
+    fields: ContractFieldDef[];
+    fieldValues?: Record<string, string>;
+    allowSampleFallback?: boolean;
+  }
+): { tokenValues: Record<string, string>; missingTokens: NumberingDynamicToken[] } {
+  const tokens = extractNumberingDynamicTokens(pattern);
+  const tokenValues: Record<string, string> = {};
+  const missingTokens: NumberingDynamicToken[] = [];
+
+  for (const tok of tokens) {
+    let rawVal = '';
+    if (tok.kind === 'master' && tok.listCode) {
+      const slot = ctx.masterSlots.find(s => s.listCode.toLowerCase() === tok.listCode);
+      const recs = slot ? (ctx.recordsByListCode[slot.listCode.toLowerCase()] || []) : [];
+      const chosenId = slot && ctx.slotSelections ? ctx.slotSelections[slot.id] : undefined;
+      const explicitRec = chosenId ? recs.find(r => r.id === chosenId) : null;
+      const defaultRec = slot?.defaultRecordId ? recs.find(r => r.id === slot.defaultRecordId) : null;
+      const rec = explicitRec || defaultRec || (ctx.allowSampleFallback ? recs[0] : null);
+      rawVal = rec?.data?.[tok.fieldKey] || '';
+    } else {
+      const explicit = ctx.fieldValues?.[tok.fieldKey];
+      const def = ctx.fields.find(f => f.key === tok.fieldKey);
+      rawVal = explicit !== undefined ? String(explicit) : (def?.defaultValue || '');
+    }
+
+    const clean = sanitizeNumberingTokenValue(rawVal);
+    if (clean) {
+      tokenValues[tok.raw] = clean;
+      tokenValues[tok.raw.toLowerCase()] = clean;
+    } else if (ctx.allowSampleFallback) {
+      const sample = tok.fieldKey.toUpperCase().slice(0, 10) || 'CODE';
+      tokenValues[tok.raw] = sample;
+      tokenValues[tok.raw.toLowerCase()] = sample;
+    } else {
+      missingTokens.push(tok);
+    }
+  }
+
+  return { tokenValues, missingTokens };
+}
+
+/**
  * Shared pure resolver turning any mergeField chip into display/export prose text.
  * Used identically across ContractBuilder Preview, ContractFiller Live Preview, and .docx export.
  */
@@ -1296,11 +1359,20 @@ export function resolveContractChipValue(
             ? formatDocumentNumber(ctx.parentNumberingRule, undefined, refNow)
             : '001/2026/HD')
         : '');
+    const { tokenValues, missingTokens } = resolveNumberingTokenValues(ctx.numberingRule?.pattern, {
+      masterSlots: ctx.masterSlots,
+      recordsByListCode: ctx.recordsByListCode,
+      slotSelections: ctx.slotSelections,
+      fields: ctx.fields,
+      fieldValues: ctx.numericContext.manualValues,
+      allowSampleFallback: ctx.allowSampleFallback
+    });
     const formatted = formatDocumentNumber(ctx.numberingRule, ctx.previewSeq, refNow, {
-      parentDocumentNumber: effectiveParentNo
+      parentDocumentNumber: effectiveParentNo,
+      tokenValues
     });
     const text = applyTextTransform(formatted, attrs.textTransform);
-    if (usesParentNumberToken(ctx.numberingRule?.pattern) && !effectiveParentNo) {
+    if ((usesParentNumberToken(ctx.numberingRule?.pattern) && !effectiveParentNo) || missingTokens.length > 0) {
       return { text, isMissing: true };
     }
     return { text };
@@ -1316,7 +1388,14 @@ export function resolveContractChipValue(
     const chosenId = slot && ctx.slotSelections ? ctx.slotSelections[slot.id] : undefined;
     const explicitRec = chosenId ? recs.find(r => r.id === chosenId) : null;
     const defaultRec = slot?.defaultRecordId ? recs.find(r => r.id === slot.defaultRecordId) : null;
-    const rec = explicitRec || defaultRec || (ctx.allowSampleFallback ? recs[0] : null);
+    let sampleRec: MasterRecord | null = null;
+    if (!explicitRec && !defaultRec && ctx.allowSampleFallback && slot) {
+      const scopedRecs = recs.filter(r =>
+        matchesSlotRoleScope(r, slot.listCode, slot.roleScope, ctx.recordsByListCode)
+      );
+      sampleRec = scopedRecs[0] || recs[0] || null;
+    }
+    const rec = explicitRec || defaultRec || sampleRec;
     const list = slot ? ctx.masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) : undefined;
     const mField = list?.fields.find(f => f.key === attrs.fieldKey);
     const raw = rec?.data?.[attrs.fieldKey] || '';
@@ -1486,7 +1565,9 @@ export function sortContractMasterSlots(
  * active Formulas / Amount-in-Words chips, and excluding deleted Master Lists).
  */
 export function getActiveContractInputs(
-  template: Pick<ContractTemplate, 'contentJson' | 'masterSlots' | 'fields' | 'autoFields' | 'parentTemplateId'>,
+  template: Pick<ContractTemplate, 'contentJson' | 'masterSlots' | 'fields' | 'autoFields' | 'parentTemplateId'> & {
+    numberingRule?: NumberingRule;
+  },
   masterLists?: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[]
 ): {
   activeMasterSlots: ContractMasterSlot[];
@@ -1498,6 +1579,18 @@ export function getActiveContractInputs(
   const usedSlotIds = new Set<string>();
   const usedFieldKeys = new Set<string>();
   const activeAutoKeys = new Set<string>();
+
+  for (const tok of extractNumberingDynamicTokens(template.numberingRule?.pattern)) {
+    if (tok.kind === 'master' && tok.listCode) {
+      for (const slot of template.masterSlots || []) {
+        if (slot.listCode.toLowerCase() === tok.listCode) {
+          usedSlotIds.add(slot.id);
+        }
+      }
+    } else if (tok.kind === 'field') {
+      usedFieldKeys.add(tok.fieldKey);
+    }
+  }
 
   for (const chip of chips) {
     if (chip.source === 'master' && chip.slotId) {
@@ -1561,7 +1654,9 @@ export function getActiveContractInputs(
  * Validates required active Master Data slots and local Fields before issuing a contract.
  */
 export function validateRequiredContractInputs(
-  template: Pick<ContractTemplate, 'contentJson' | 'masterSlots' | 'fields' | 'autoFields' | 'parentTemplateId'>,
+  template: Pick<ContractTemplate, 'contentJson' | 'masterSlots' | 'fields' | 'autoFields' | 'parentTemplateId'> & {
+    numberingRule?: NumberingRule;
+  },
   slotSelections: Record<string, string>,
   fieldValues: Record<string, string>,
   options?: {
@@ -1573,6 +1668,7 @@ export function validateRequiredContractInputs(
   valid: boolean;
   missingSlotIds: string[];
   missingFieldKeys: string[];
+  invalidFieldKeys: string[];
   missingParent: boolean;
 } {
   const { activeMasterSlots, activeFields } = getActiveContractInputs(template, options?.masterLists);
@@ -1584,9 +1680,13 @@ export function validateRequiredContractInputs(
   }
 
   const missingFieldKeys: string[] = [];
+  const invalidFieldKeys: string[] = [];
   for (const f of activeFields) {
-    if (!f.required) continue;
     const raw = fieldValues[f.key] !== undefined ? String(fieldValues[f.key]) : (f.defaultValue || '');
+    if (f.type === 'phone' && raw.trim() && !isValidPhoneNumber(raw)) {
+      invalidFieldKeys.push(f.key);
+    }
+    if (!f.required) continue;
     if (f.type === 'date' && f.defaultToday && !raw.trim()) continue;
     if (!raw.trim()) missingFieldKeys.push(f.key);
   }
@@ -1596,9 +1696,10 @@ export function validateRequiredContractInputs(
   );
 
   return {
-    valid: missingSlotIds.length === 0 && missingFieldKeys.length === 0 && !missingParent,
+    valid: missingSlotIds.length === 0 && missingFieldKeys.length === 0 && invalidFieldKeys.length === 0 && !missingParent,
     missingSlotIds,
     missingFieldKeys,
+    invalidFieldKeys,
     missingParent
   };
 }
@@ -1637,53 +1738,174 @@ export function buildContractRecordTree<
   }));
 }
 
+const LEGACY_INTERNAL_LIST_CODES = new Set(['companies', 'signatories']);
+
 /**
- * Extracts a human-readable counterparty display title from selected Master Data slots.
+ * Determines whether a MasterRecord represents an internal Party A entity/person
+ * solely from organization `org_type === 'Internal'` or a linked `people.organization`.
+ */
+export function isRecordInternal(
+  record: MasterRecord,
+  listCode: string,
+  recordsByListCode: Record<string, MasterRecord[]>
+): boolean {
+  const code = (listCode || '').toLowerCase();
+  if (LEGACY_INTERNAL_LIST_CODES.has(code)) return true;
+  if (code === 'organizations') {
+    return (record.data?.org_type || '').trim().toLowerCase() === 'internal';
+  }
+  if (code === 'people') {
+    const orgId = (record.data?.organization || '').trim();
+    if (!orgId) return false;
+    const orgs = recordsByListCode['organizations'] || [];
+    const orgRec = orgs.find(r => r.id === orgId);
+    return (orgRec?.data?.org_type || '').trim().toLowerCase() === 'internal';
+  }
+  return false;
+}
+
+/**
+ * Checks whether a MasterRecord satisfies a slot's `roleScope` ('all' | 'internal' | 'external').
+ */
+export function matchesSlotRoleScope(
+  record: MasterRecord,
+  listCode: string,
+  roleScope: ContractSlotRoleScope | undefined,
+  recordsByListCode: Record<string, MasterRecord[]>
+): boolean {
+  if (!roleScope || roleScope === 'all') return true;
+  const internal = isRecordInternal(record, listCode, recordsByListCode);
+  return roleScope === 'internal' ? internal : !internal;
+}
+
+/**
+ * Extracts a human-readable counterparty display title from external Master Data slots
+ * (excluding internal `org_type === 'Internal'` entities/people and legacy `companies` / `signatories`),
+ * falling back to counterparty manual fields (e.g. individual NDAs using `name` / `person_name`).
  */
 export function extractCounterpartyName(
   masterSlots: ContractMasterSlot[],
   slotSelections: Record<string, string>,
-  recordsByListCode: Record<string, MasterRecord[]>
+  recordsByListCode: Record<string, MasterRecord[]>,
+  fields?: ContractFieldDef[],
+  fieldValues?: Record<string, string>
 ): string {
-  const ordered = [
-    ...masterSlots.filter(s => s.listCode.toLowerCase() === 'partners'),
-    ...masterSlots.filter(s => s.listCode.toLowerCase() === 'companies'),
-    ...masterSlots.filter(s => s.listCode.toLowerCase() !== 'partners' && s.listCode.toLowerCase() !== 'companies')
-  ];
+  const candidateSlots = masterSlots.filter(
+    s => s.roleScope !== 'internal' && !LEGACY_INTERNAL_LIST_CODES.has(s.listCode.toLowerCase())
+  );
+  const orgSlots = candidateSlots.filter(s => {
+    const c = s.listCode.toLowerCase();
+    return c === 'organizations' || c === 'partners';
+  });
+  const peopleSlots = candidateSlots.filter(s => s.listCode.toLowerCase() === 'people');
+  const otherSlots = candidateSlots.filter(s => {
+    const c = s.listCode.toLowerCase();
+    return c !== 'organizations' && c !== 'partners' && c !== 'people';
+  });
+  const ordered = [...orgSlots, ...peopleSlots, ...otherSlots];
   for (const slot of ordered) {
     const recs = recordsByListCode[slot.listCode.toLowerCase()] || [];
     const chosenId = (slotSelections[slot.id] || slot.defaultRecordId || '').trim();
     const rec = recs.find(r => r.id === chosenId);
-    if (rec?.title) return rec.title;
+    if (rec?.title && !isRecordInternal(rec, slot.listCode, recordsByListCode)) {
+      return rec.title;
+    }
   }
+
+  if (fields && fields.length > 0 && fieldValues) {
+    let bestRank = 99;
+    let bestVal = '';
+    for (const f of fields) {
+      if (f.type !== 'text' && f.type !== 'textarea') continue;
+      const val = String(fieldValues[f.key] ?? '').trim();
+      if (!val) continue;
+      const keyNorm = f.key.toLowerCase();
+      const labelNorm = normalizeSearchText(f.label || '');
+      if (
+        /^(a_|party_a|ben_a|company_|signator|en_signator|parent_|expiry_)/.test(keyNorm) ||
+        /\b(party a|ben a|notices|notice|thong bao)\b/.test(labelNorm) ||
+        /(^|_)(id|tax|mst|cccd|cmnd|phone|tel|sdt|email|address|dia_chi|date|ngay|position|chuc_vu|issued|noi_cap|ma|code)($|_)/.test(keyNorm)
+      ) {
+        continue;
+      }
+      let rank = 99;
+      if (
+        /(counterparty|partner|party_b|ben_b|customer|vendor|supplier|khach_hang|doi_tac)/.test(keyNorm) ||
+        /\b(counterparty|partner|party b|ben b|customer|vendor|supplier|khach hang|doi tac)\b/.test(labelNorm)
+      ) {
+        rank = 1;
+      } else if (
+        /^(person_name|individual_name|full_name|ho_ten|ho_va_ten|ten_ca_nhan|name)$/.test(keyNorm) ||
+        /^(name|full name|person name|individual name|ho ten|ho va ten|ten ca nhan)$/.test(labelNorm)
+      ) {
+        rank = 2;
+      } else if (/(name|ho_ten|ten)/.test(keyNorm) || /\b(name|ho ten|ten)\b/.test(labelNorm)) {
+        rank = 3;
+      }
+      if (rank < bestRank) {
+        bestRank = rank;
+        bestVal = val;
+        if (rank === 1) break;
+      }
+    }
+    if (bestVal) return bestVal;
+  }
+
   return '';
 }
 
 /**
- * Finds the first parent Master Data slot in activeMasterSlots referenced via a `relation` field on `slot`.
+ * Finds the parent Master Data slot in `activeMasterSlots` referenced via `slot.parentSlotId`
+ * (when explicitly configured) or an implicit same-scope `relation` field fallback.
  */
 export function findSlotParentRelation(
   slot: ContractMasterSlot,
   activeMasterSlots: ContractMasterSlot[],
   masterLists: (Pick<MasterList, 'code'> & { fields?: MasterList['fields'] })[]
 ): { parentSlot: ContractMasterSlot; relationFieldKey: string } | null {
+  if (slot.parentSlotId === null) return null;
   const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase());
   if (!list) return null;
-  for (const field of list.fields || []) {
-    if (field.type !== 'relation' || !field.targetListCode) continue;
-    const targetCode = field.targetListCode.toLowerCase();
-    const parentSlot = activeMasterSlots.find(
+  const relationFields = (list.fields || []).filter(f => f.type === 'relation' && f.targetListCode);
+  if (relationFields.length === 0) return null;
+
+  if (slot.parentSlotId) {
+    const explicitParent = activeMasterSlots.find(
+      s => s.id === slot.parentSlotId && s.id !== slot.id
+    );
+    if (explicitParent) {
+      const matchedField = relationFields.find(
+        f => f.targetListCode!.toLowerCase() === explicitParent.listCode.toLowerCase()
+      );
+      if (matchedField) {
+        return { parentSlot: explicitParent, relationFieldKey: matchedField.key };
+      }
+    }
+    return null;
+  }
+
+  for (const field of relationFields) {
+    const targetCode = field.targetListCode!.toLowerCase();
+    const candidates = activeMasterSlots.filter(
       s => s.id !== slot.id && s.listCode.toLowerCase() === targetCode
     );
-    if (parentSlot) {
-      return { parentSlot, relationFieldKey: field.key };
+    if (candidates.length === 0) continue;
+    if (slot.roleScope && slot.roleScope !== 'all') {
+      const exactScope = candidates.find(s => s.roleScope === slot.roleScope);
+      if (exactScope) return { parentSlot: exactScope, relationFieldKey: field.key };
+      const allScope = candidates.find(s => !s.roleScope || s.roleScope === 'all');
+      if (allScope) return { parentSlot: allScope, relationFieldKey: field.key };
+      continue;
+    }
+    if (candidates.length === 1) {
+      return { parentSlot: candidates[0], relationFieldKey: field.key };
     }
   }
   return null;
 }
 
 /**
- * Filters a slot's candidate MasterRecords by its parent slot's current selection when linked via a `relation` field.
+ * Filters a slot's candidate MasterRecords by its `roleScope` and parent slot's current selection when linked via a `relation` field.
  */
 export function filterSlotRecordsByRelation(
   slot: ContractMasterSlot,
@@ -1697,7 +1919,9 @@ export function filterSlotRecordsByRelation(
   relationFieldKey: string | null;
   parentSelectedId: string;
 } {
-  const allSlotRecs = recordsByListCode[slot.listCode.toLowerCase()] || [];
+  const allSlotRecs = (recordsByListCode[slot.listCode.toLowerCase()] || []).filter(r =>
+    matchesSlotRoleScope(r, slot.listCode, slot.roleScope, recordsByListCode)
+  );
   const rel = findSlotParentRelation(slot, activeMasterSlots, masterLists);
   if (!rel) {
     return { records: allSlotRecs, parentSlot: null, relationFieldKey: null, parentSelectedId: '' };
@@ -1752,7 +1976,11 @@ export function cascadeDependentSlotSelections(
       continue;
     }
     const allSlotRecs = recordsByListCode[slot.listCode.toLowerCase()] || [];
-    const matching = allSlotRecs.filter(r => (r.data?.[rel.relationFieldKey] || '').trim() === newRecordId);
+    const matching = allSlotRecs.filter(
+      r =>
+        (r.data?.[rel.relationFieldKey] || '').trim() === newRecordId &&
+        matchesSlotRoleScope(r, slot.listCode, slot.roleScope, recordsByListCode)
+    );
     const curVal = (next[slot.id] || '').trim();
     if (curVal && matching.some(r => r.id === curVal)) continue;
     next[slot.id] = matching.length === 1 ? matching[0].id : '';
@@ -1856,4 +2084,170 @@ export function formatStandardFooterCode(templateId: string, version?: string): 
   const rawVer = String(version || '').trim();
   const cleanVer = rawVer ? (rawVer.toLowerCase().startsWith('v') ? `v${rawVer.slice(1)}` : `v${rawVer}`) : '';
   return [cleanId, cleanVer].filter(Boolean).join(' · ');
+}
+
+export type MasterChipRolePreset = 'company' | 'partner' | 'individual' | 'all';
+
+/**
+ * Infers the semantic role preset (`company` | `partner` | `individual` | `all`)
+ * for an `organizations` or `people` ContractMasterSlot.
+ */
+export function getSlotRolePreset(
+  slot: ContractMasterSlot,
+  allSlots: ContractMasterSlot[]
+): MasterChipRolePreset {
+  const code = (slot.listCode || '').toLowerCase();
+  if (code === 'organizations') {
+    if (slot.roleScope === 'internal') return 'company';
+    if (slot.roleScope === 'external') return 'partner';
+    return 'all';
+  }
+  if (code === 'people') {
+    if (slot.parentSlotId) {
+      const parent = allSlots.find(s => s.id === slot.parentSlotId);
+      if (parent?.roleScope === 'internal') return 'company';
+      if (parent?.roleScope === 'external') return 'partner';
+    }
+    if (slot.roleScope === 'internal') return 'company';
+    if (slot.roleScope === 'external') {
+      if (slot.parentSlotId === null) {
+        const hasExternalOrgSlot = allSlots.some(
+          s => s.listCode.toLowerCase() === 'organizations' && s.roleScope === 'external'
+        );
+        if (hasExternalOrgSlot) return 'individual';
+        const normLabel = normalizeSearchText(slot.label || '');
+        return /\b(partner|doi tac|signatory|rep|dai dien)\b/.test(normLabel) ? 'partner' : 'individual';
+      }
+      return 'partner';
+    }
+    return 'all';
+  }
+  return 'all';
+}
+
+/**
+ * Partitions external `People` records for a detached `Individual` slot,
+ * placing org-less individuals first while preserving relative order in each group.
+ */
+export function sortPeopleForIndividualSlot(records: MasterRecord[]): {
+  independent: MasterRecord[];
+  externalOrg: MasterRecord[];
+  ordered: MasterRecord[];
+} {
+  const independent: MasterRecord[] = [];
+  const externalOrg: MasterRecord[] = [];
+  for (const r of records) {
+    if (!(r.data?.organization || '').trim()) {
+      independent.push(r);
+    } else {
+      externalOrg.push(r);
+    }
+  }
+  return {
+    independent,
+    externalOrg,
+    ordered: [...independent, ...externalOrg]
+  };
+}
+
+export interface NavigatorChipItem {
+  chip: ExtractedMergeChip;
+  navKey: string;
+  selector: string;
+  highlightKey: string;
+  fieldLabel: string;
+  fullLabel: string;
+}
+
+export type NavigatorRun =
+  | { kind: 'standalone'; item: NavigatorChipItem }
+  | {
+      kind: 'slot_group';
+      runKey: string;
+      slotId: string;
+      groupLabel: string;
+      items: NavigatorChipItem[];
+    };
+
+/**
+ * Groups placed contract chips into contiguous Master Slot runs preserving exact top-to-bottom document order.
+ */
+export function groupChipsIntoNavigatorRuns(
+  usedChips: ExtractedMergeChip[],
+  masterSlots: ContractMasterSlot[],
+  masterLists: MasterList[],
+  fields: ContractFieldDef[],
+  autoFields: ContractAutoFieldDef[]
+): NavigatorRun[] {
+  const runs: NavigatorRun[] = [];
+  const escapeCss = (val: string) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(val)
+      : val.replace(/["\\]/g, '\\$&');
+
+  usedChips.forEach((chip, idx) => {
+    const fallbackMatchKey = `${chip.source}:${chip.slotId || ''}:${chip.fieldKey}`;
+    const navKey = chip.chipId ? `chip:${chip.chipId}` : `chip_idx:${idx}:${fallbackMatchKey}`;
+    const selector = chip.chipId
+      ? `[data-chip-id="${escapeCss(chip.chipId)}"]`
+      : `[data-field-key="${escapeCss(fallbackMatchKey)}"]`;
+    const highlightKey = chip.chipId ? `chip:${chip.chipId}` : fallbackMatchKey;
+
+    if (chip.source === 'master') {
+      const slot = masterSlots.find(s => s.id === chip.slotId);
+      const list = slot
+        ? masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase())
+        : undefined;
+      const mField = list?.fields.find(f => f.key === chip.fieldKey);
+      const rawChipLabel = chip.label || chip.fieldKey;
+      const groupLabel =
+        slot?.label ||
+        (rawChipLabel.includes('·') ? rawChipLabel.split('·')[0].trim() : list?.name || 'Master Data');
+      const fieldLabel =
+        mField?.label ||
+        (rawChipLabel.includes('·')
+          ? rawChipLabel.split('·').slice(1).join('·').trim()
+          : rawChipLabel);
+      const item: NavigatorChipItem = {
+        chip,
+        navKey,
+        selector,
+        highlightKey,
+        fieldLabel,
+        fullLabel: `${groupLabel} · ${fieldLabel}`
+      };
+      const slotGroupId = chip.slotId || groupLabel;
+      const prevRun = runs[runs.length - 1];
+      if (prevRun && prevRun.kind === 'slot_group' && prevRun.slotId === slotGroupId) {
+        prevRun.items.push(item);
+      } else {
+        runs.push({
+          kind: 'slot_group',
+          runKey: `run_${idx}_${slotGroupId}`,
+          slotId: slotGroupId,
+          groupLabel,
+          items: [item]
+        });
+      }
+    } else {
+      const liveLabel =
+        chip.source === 'field'
+          ? fields.find(f => f.key === chip.fieldKey)?.label
+          : autoFields.find(a => a.key === chip.fieldKey)?.label;
+      const fieldLabel = liveLabel || chip.label || chip.fieldKey;
+      runs.push({
+        kind: 'standalone',
+        item: {
+          chip,
+          navKey,
+          selector,
+          highlightKey,
+          fieldLabel,
+          fullLabel: fieldLabel
+        }
+      });
+    }
+  });
+
+  return runs;
 }

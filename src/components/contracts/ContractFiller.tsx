@@ -33,10 +33,16 @@ import type {
 import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatDateBySetting } from '../../utils/dateFormatUtils';
+import { isValidPhoneNumber } from '../../utils/formUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { useUnsavedNavigationGuard } from '../../hooks/useUnsavedNavigationGuard';
 import { AUTO_SAVE_SKIPPED, useAutoSave, type AutoSaveContext } from '../../hooks/useAutoSave';
-import { formatDocumentNumber, usesParentNumberToken } from '../../utils/numberingUtils';
+import {
+  extractNumberingDynamicTokens,
+  formatDocumentNumber,
+  formatDynamicTokenLabel,
+  usesParentNumberToken
+} from '../../utils/numberingUtils';
 import {
   buildResolvedChipValuesMap,
   cascadeDependentSlotSelections,
@@ -45,7 +51,9 @@ import {
   extractCounterpartyName,
   extractMergeChipsFromDoc,
   getActiveContractInputs,
+  matchesSlotRoleScope,
   resolveContractChipValue,
+  resolveNumberingTokenValues,
   validateRequiredContractInputs
 } from '../../utils/contractUtils';
 import ConfirmModal from '../common/ConfirmModal';
@@ -316,7 +324,12 @@ export default function ContractFiller({
             if (!pRecId) continue;
             const candidate = allRecords.find(r => r.id === pRecId);
             const list = candidate ? masterLists.find(l => l.id === candidate.listId) : undefined;
-            if (list && list.code.toLowerCase() === mySlot.listCode.toLowerCase()) {
+            if (
+              candidate &&
+              list &&
+              list.code.toLowerCase() === mySlot.listCode.toLowerCase() &&
+              matchesSlotRoleScope(candidate, mySlot.listCode, mySlot.roleScope, recordsByListCode)
+            ) {
               next[mySlot.id] = pRecId;
               void pSlotId;
               break;
@@ -326,7 +339,7 @@ export default function ContractFiller({
         return next;
       });
     }
-  }, [allRecords, masterLists, markDirty]);
+  }, [allRecords, masterLists, recordsByListCode, markDirty]);
 
   // Load Contract Record or New Draft from Active Template
   useEffect(() => {
@@ -534,6 +547,13 @@ export default function ContractFiller({
               setParentDocumentDate(preselectedParent.documentDate || '');
 
               const listIdToCode = new Map(listsData.map(l => [l.id, l.code.toLowerCase()]));
+              const initRecordsByListCode: Record<string, MasterRecord[]> = {};
+              for (const r of recsData) {
+                const c = listIdToCode.get(r.listId);
+                if (!c) continue;
+                if (!initRecordsByListCode[c]) initRecordsByListCode[c] = [];
+                initRecordsByListCode[c].push(r);
+              }
               for (const mySlot of initActiveSlots) {
                 if (initSlots[mySlot.id]) continue;
                 if (preselectedParent.slotSelections?.[mySlot.id]) {
@@ -542,7 +562,11 @@ export default function ContractFiller({
                 }
                 for (const pRecId of Object.values(preselectedParent.slotSelections || {})) {
                   const rec = recsData.find(r => r.id === pRecId);
-                  if (rec && listIdToCode.get(rec.listId) === mySlot.listCode.toLowerCase()) {
+                  if (
+                    rec &&
+                    listIdToCode.get(rec.listId) === mySlot.listCode.toLowerCase() &&
+                    matchesSlotRoleScope(rec, mySlot.listCode, mySlot.roleScope, initRecordsByListCode)
+                  ) {
                     initSlots[mySlot.id] = pRecId;
                     break;
                   }
@@ -682,15 +706,53 @@ export default function ContractFiller({
     fieldValues.parent_document_number
   ]);
 
+  const numberingTokenResolution = useMemo(
+    () =>
+      resolveNumberingTokenValues(template?.numberingRule?.pattern, {
+        masterSlots: template?.masterSlots || [],
+        recordsByListCode,
+        slotSelections,
+        fields: template?.fields || [],
+        fieldValues,
+        allowSampleFallback: false
+      }),
+    [template?.numberingRule?.pattern, template?.masterSlots, recordsByListCode, slotSelections, template?.fields, fieldValues]
+  );
+
+  const numberingManualTokens = useMemo(() => {
+    const tokens = extractNumberingDynamicTokens(template?.numberingRule?.pattern);
+    const tplFields = template?.fields || [];
+    return tokens
+      .filter(tok => tok.kind === 'field')
+      .map(tok => {
+        const fDef = tplFields.find(f => f.key === tok.fieldKey);
+        return {
+          key: tok.fieldKey,
+          label: fDef?.label || formatDynamicTokenLabel(tok.fieldKey),
+          value: fieldValues[tok.fieldKey] ?? fDef?.defaultValue ?? '',
+          placeholder: fDef?.defaultValue || tok.fieldKey.toUpperCase()
+        };
+      });
+  }, [template?.numberingRule?.pattern, template?.fields, fieldValues]);
+
   const previewAutoNumber = useMemo(() => {
     const effParentNo =
       parentRecordId === '__external__'
         ? (fieldValues.parent_document_number || '')
         : parentDocumentNumber;
     return formatDocumentNumber(template?.numberingRule, nextPreviewSeq, parsedDocDate, {
-      parentDocumentNumber: effParentNo
+      parentDocumentNumber: effParentNo,
+      tokenValues: numberingTokenResolution.tokenValues
     });
-  }, [template?.numberingRule, nextPreviewSeq, parsedDocDate, parentRecordId, parentDocumentNumber, fieldValues.parent_document_number]);
+  }, [
+    template?.numberingRule,
+    nextPreviewSeq,
+    parsedDocDate,
+    parentRecordId,
+    parentDocumentNumber,
+    fieldValues.parent_document_number,
+    numberingTokenResolution.tokenValues
+  ]);
 
   const numericContext = useMemo(
     () =>
@@ -772,12 +834,20 @@ export default function ContractFiller({
 
   const navItems = useMemo<FillNavItem[]>(() => {
     if (!template) return [];
+    const effParentNo =
+      parentRecordId === '__external__'
+        ? (fieldValues.parent_document_number || '').trim()
+        : parentDocumentNumber.trim();
+    const isDocNoMissing =
+      !manualDocumentNumber &&
+      (numberingTokenResolution.missingTokens.length > 0 ||
+        (usesParentNumberToken(template.numberingRule?.pattern) && !effParentNo));
     const items: FillNavItem[] = [
       {
         key: 'doc:number',
         section: 'document',
         label: 'No.',
-        missing: false,
+        missing: isDocNoMissing,
         chipMatchKey: 'auto_number::document_number',
         navType: 'doc_number'
       },
@@ -819,14 +889,29 @@ export default function ContractFiller({
         key: `field:${f.key}`,
         section: 'details',
         label: f.label,
-        missing: Boolean(f.required && !isDateAuto && !raw.trim()),
+        missing: Boolean(
+          (f.required && !isDateAuto && !raw.trim()) ||
+          (f.type === 'phone' && raw.trim() && !isValidPhoneNumber(raw))
+        ),
         chipMatchKey: `field::${f.key}`,
         navType: 'field',
         fieldKey: f.key
       });
     }
     return items;
-  }, [template, documentDate, parentCandidateRecords.length, parentRecordId, activeMasterSlots, slotSelections, activeFields, fieldValues]);
+  }, [
+    template,
+    documentDate,
+    parentCandidateRecords.length,
+    parentRecordId,
+    parentDocumentNumber,
+    manualDocumentNumber,
+    numberingTokenResolution.missingTokens.length,
+    activeMasterSlots,
+    slotSelections,
+    activeFields,
+    fieldValues
+  ]);
 
   const tabOrderKeys = useMemo<string[]>(() => {
     if (!template) return [];
@@ -1005,7 +1090,7 @@ export default function ContractFiller({
 
   const buildSavePayload = () => {
     const counterparty = template
-      ? extractCounterpartyName(activeMasterSlots, slotSelections, recordsByListCode)
+      ? extractCounterpartyName(activeMasterSlots, slotSelections, recordsByListCode, activeFields, fieldValues)
       : '';
     const isRealParent = parentRecordId && parentRecordId !== '__external__';
     return {
@@ -1082,10 +1167,27 @@ export default function ContractFiller({
     if (!validation.valid) {
       if (validation.missingParent) {
         openFieldByNavKey('parent:contract');
+        setToast({ message: 'Please complete the highlighted required fields before issuing.', type: 'error' });
       } else if (validation.missingSlotIds.length > 0) {
         openFieldByNavKey(`slot:${validation.missingSlotIds[0]}`);
+        setToast({ message: 'Please complete the highlighted required fields before issuing.', type: 'error' });
       } else if (validation.missingFieldKeys.length > 0) {
         openFieldByNavKey(`field:${validation.missingFieldKeys[0]}`);
+        setToast({ message: 'Please complete the highlighted required fields before issuing.', type: 'error' });
+      } else if (validation.invalidFieldKeys.length > 0) {
+        openFieldByNavKey(`field:${validation.invalidFieldKeys[0]}`);
+        setToast({ message: 'Please enter a valid phone number (7–15 digits) before issuing.', type: 'error' });
+      }
+      return;
+    }
+
+    if (!manualDocumentNumber && numberingTokenResolution.missingTokens.length > 0) {
+      const firstMissing = numberingTokenResolution.missingTokens[0];
+      if (firstMissing.kind === 'master' && firstMissing.listCode) {
+        const slot = activeMasterSlots.find(s => s.listCode.toLowerCase() === firstMissing.listCode);
+        openFieldByNavKey(slot ? `slot:${slot.id}` : 'doc:number');
+      } else {
+        openFieldByNavKey('doc:number');
       }
       setToast({ message: 'Please complete the highlighted required fields before issuing.', type: 'error' });
       return;
@@ -2209,6 +2311,7 @@ export default function ContractFiller({
           documentNumber={documentNumber}
           manualDocumentNumber={manualDocumentNumber}
           previewAutoNumber={previewAutoNumber}
+          numberingManualTokens={numberingManualTokens}
           documentDate={documentDate}
           onChangeDocumentNumber={(val, manual) => {
             setDocumentNumber(val);

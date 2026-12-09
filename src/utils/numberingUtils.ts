@@ -75,14 +75,77 @@ export function getPeriodKey(
   return 'all';
 }
 
+export interface NumberingDynamicToken {
+  raw: string;
+  kind: 'master' | 'field';
+  listCode?: string;
+  fieldKey: string;
+}
+
+const BUILTIN_NUMBERING_TOKEN_RE = /^(?:SEQ(?::\d+)?|YYYY|YY|MM|DD|PARENT_NO)$/i;
+const DYNAMIC_NUMBERING_TOKEN_RE = /\{([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)?)\}/g;
+
 /**
- * Formats a document number using tokens: {SEQ:N}, {SEQ}, {YYYY}, {YY}, {MM}, {DD}, {PARENT_NO}.
+ * Strips line breaks/tabs and trims whitespace for values interpolated into a document number.
+ */
+export function sanitizeNumberingTokenValue(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Converts a snake_case or camelCase token key (e.g. "partner_code") into a readable label ("Partner Code").
+ */
+export function formatDynamicTokenLabel(fieldKey: string): string {
+  const spaced = String(fieldKey || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  if (!spaced) return 'Value';
+  return spaced.replace(/\b\w/g, ch => ch.toUpperCase());
+}
+
+/**
+ * Extracts unique non-built-in dynamic field tokens ({field_key} or {listCode.fieldKey}) from a numbering pattern.
+ */
+export function extractNumberingDynamicTokens(pattern?: string | null): NumberingDynamicToken[] {
+  const src = String(pattern || '');
+  const seen = new Set<string>();
+  const tokens: NumberingDynamicToken[] = [];
+  for (const match of src.matchAll(DYNAMIC_NUMBERING_TOKEN_RE)) {
+    const raw = (match[1] || '').trim();
+    if (!raw || BUILTIN_NUMBERING_TOKEN_RE.test(raw)) continue;
+    const dedupKey = raw.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx > 0) {
+      tokens.push({
+        raw,
+        kind: 'master',
+        listCode: raw.slice(0, dotIdx).toLowerCase(),
+        fieldKey: raw.slice(dotIdx + 1)
+      });
+    } else {
+      tokens.push({
+        raw,
+        kind: 'field',
+        fieldKey: raw
+      });
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Formats a document number using tokens: {SEQ:N}, {SEQ}, {YYYY}, {YY}, {MM}, {DD}, {PARENT_NO}, and dynamic {field} / {list.field} tokens.
  */
 export function formatDocumentNumber(
   rule: NumberingRule | undefined,
   seq?: number,
   date: Date = new Date(),
-  opts?: { parentDocumentNumber?: string | null }
+  opts?: { parentDocumentNumber?: string | null; tokenValues?: Record<string, string> }
 ): string {
   const effective = rule && rule.pattern ? rule : DEFAULT_NUMBERING_RULE;
   const effectiveSeq = Number.isFinite(seq) && (seq as number) > 0
@@ -94,6 +157,7 @@ export function formatDocumentNumber(
   const mm = String(date.getMonth() + 1).padStart(2, '0');
   const dd = String(date.getDate()).padStart(2, '0');
   const parentNo = (opts?.parentDocumentNumber || '').trim() || '___';
+  const tokenValues = opts?.tokenValues;
 
   return effective.pattern
     .replace(/\{SEQ:(\d+)\}/gi, (_, widthStr) => {
@@ -105,7 +169,15 @@ export function formatDocumentNumber(
     .replace(/\{YY\}/gi, yy)
     .replace(/\{MM\}/gi, mm)
     .replace(/\{DD\}/gi, dd)
-    .replace(/\{PARENT_NO\}/gi, parentNo);
+    .replace(/\{PARENT_NO\}/gi, parentNo)
+    .replace(DYNAMIC_NUMBERING_TOKEN_RE, (full, rawToken: string) => {
+      if (BUILTIN_NUMBERING_TOKEN_RE.test(rawToken)) return full;
+      const candidate =
+        tokenValues?.[rawToken] ??
+        tokenValues?.[rawToken.toLowerCase()];
+      const clean = sanitizeNumberingTokenValue(candidate);
+      return clean || '___';
+    });
 }
 
 /**

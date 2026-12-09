@@ -63,6 +63,7 @@ export default function MergeFieldNodeView({ node, getPos, selected }: NodeViewP
     const isHighlighted = Boolean(
       ctx.highlightedChipKey &&
       (ctx.highlightedChipKey === chipMatchKey ||
+        (attrs.chipId && ctx.highlightedChipKey === `chip:${attrs.chipId}`) ||
         (attrs.source === 'master' && attrs.slotId && ctx.highlightedChipKey === `slot:${attrs.slotId}`))
     );
     const isInteractive = Boolean(ctx.interactiveFillMode);
@@ -147,7 +148,13 @@ export default function MergeFieldNodeView({ node, getPos, selected }: NodeViewP
   }
 
   const chipMatchKey = `${attrs.source}:${attrs.slotId || ''}:${attrs.fieldKey}`;
-  const isHighlighted = Boolean(selected || (ctx.highlightedChipKey && ctx.highlightedChipKey === chipMatchKey));
+  const isHighlighted = Boolean(
+    selected ||
+    (ctx.highlightedChipKey &&
+      (ctx.highlightedChipKey === chipMatchKey ||
+        (attrs.chipId && ctx.highlightedChipKey === `chip:${attrs.chipId}`) ||
+        (attrs.source === 'master' && attrs.slotId && ctx.highlightedChipKey === `slot:${attrs.slotId}`)))
+  );
   const colors = getChipColors(attrs.source, isHighlighted);
 
   const prefix =
@@ -163,6 +170,7 @@ export default function MergeFieldNodeView({ node, getPos, selected }: NodeViewP
       as="span"
       data-chip-id={attrs.chipId}
       data-field-key={chipMatchKey}
+      data-slot-key={attrs.slotId ? `slot:${attrs.slotId}` : undefined}
       contentEditable={false}
       onClick={(e: React.MouseEvent<HTMLSpanElement>) => {
         e.preventDefault();

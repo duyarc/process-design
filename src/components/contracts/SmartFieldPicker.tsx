@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import ReactDOM from 'react-dom';
-import { Search, Plus, Hash, Calendar, Calculator, Type, Database, ArrowLeft, Check } from 'lucide-react';
+import { Search, Hash, Calendar, Type, Database, ArrowLeft, Check, X } from 'lucide-react';
 import type {
   ContractAutoFieldDef,
   ContractFieldDef,
@@ -12,6 +12,8 @@ import type {
   NumberingRule
 } from '../../types';
 import { formatDocumentNumber } from '../../utils/numberingUtils';
+import { sortMasterListsSmart } from '../../utils/masterDataUtils';
+import ContractFieldConfigControls from './ContractFieldConfigControls';
 import {
   formatContractDate,
   generateUniqueContractKey,
@@ -51,6 +53,8 @@ interface SmartFieldPickerProps {
   parentContract?: { templateId: string; name: string; numberingRule: NumberingRule } | null;
   onClose: () => void;
   onPick: (payload: SmartPickerInsertPayload) => void;
+  onDeleteField?: (fieldId: string) => void;
+  onDeleteAutoField?: (autoId: string) => void;
 }
 
 interface PickerItem {
@@ -59,15 +63,18 @@ interface PickerItem {
   sourceKind?: MergeFieldSource;
   scopeKey: string;
   listCode?: string;
+  slotId?: string;
   scopeLabel?: string;
   fieldKey: string;
   fieldLabel: string;
   aliases: string;
   isUsed: boolean;
+  isDateField?: boolean;
   schemaIndex: number;
   title: string;
   subtitle?: string;
   onSelect: () => void;
+  onDelete?: () => void;
 }
 
 interface ScoredPickerItem {
@@ -95,15 +102,18 @@ export default function SmartFieldPicker({
   numberingRule,
   parentContract = null,
   onClose,
-  onPick
+  onPick,
+  onDeleteField,
+  onDeleteAutoField
 }: SmartFieldPickerProps) {
   const [query, setQuery] = useState('');
   const [activeScope, setActiveScope] = useState<string>('fields');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [mode, setMode] = useState<'search' | 'create-field' | 'create-formula' | 'create-words'>('search');
 
-  // Sticky session scope preserved across openings
+  // Sticky session scope & per-table slot memory preserved across openings
   const lastUsedScopeRef = useRef<{ scopeKey: string; listCode?: string } | null>(null);
+  const lastUsedSlotByListRef = useRef<Record<string, string>>({});
   const prevOpenContextKeyRef = useRef<string | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -126,36 +136,89 @@ export default function SmartFieldPicker({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formulaExprRef = useRef<HTMLInputElement | null>(null);
 
+  const orderedMasterLists = useMemo(() => sortMasterListsSmart(masterLists), [masterLists]);
+
   const rawScopes = useMemo<MasterScopeMeta[]>(() => {
-    const scopes: MasterScopeMeta[] = [];
-    const listsByCode = new Map(masterLists.map(l => [l.code.toLowerCase(), l]));
-    const handledListCodes = new Set<string>();
-
-    for (const slot of masterSlots) {
-      const code = slot.listCode.toLowerCase();
-      if (!listsByCode.has(code)) continue;
-      handledListCodes.add(code);
-      scopes.push({
-        key: `slot:${slot.id}`,
-        code,
-        label: slot.label,
-        isExistingSlot: true
-      });
-    }
-
-    for (const list of masterLists) {
+    return orderedMasterLists.map(list => {
       const code = list.code.toLowerCase();
-      if (handledListCodes.has(code)) continue;
-      scopes.push({
+      return {
         key: `list:${code}`,
         code,
         label: list.name,
         isExistingSlot: false
+      };
+    });
+  }, [orderedMasterLists]);
+
+  const tableNearestScopeKey = useMemo(() => {
+    if (!nearestPrecedingScopeKey) return null;
+    if (nearestPrecedingScopeKey.startsWith('slot:')) {
+      const slot = masterSlots.find(s => s.id === nearestPrecedingScopeKey.slice(5));
+      return slot ? `list:${slot.listCode.toLowerCase()}` : null;
+    }
+    return nearestPrecedingScopeKey;
+  }, [nearestPrecedingScopeKey, masterSlots]);
+
+  const targetSlotByListCode = useMemo(() => {
+    const map = new Map<string, ContractMasterSlot>();
+    const nearSlot = nearestPrecedingScopeKey?.startsWith('slot:')
+      ? masterSlots.find(s => s.id === nearestPrecedingScopeKey.slice(5)) || null
+      : null;
+
+    for (const scope of rawScopes) {
+      const slotsForList = masterSlots.filter(s => s.listCode.toLowerCase() === scope.code);
+      if (slotsForList.length === 0) continue;
+      if (slotsForList.length === 1) {
+        map.set(scope.code, slotsForList[0]);
+        continue;
+      }
+
+      if (nearSlot) {
+        const directMatch = slotsForList.find(s => s.id === nearSlot.id);
+        if (directMatch) {
+          map.set(scope.code, directMatch);
+          continue;
+        }
+        const childLinkedMatch = slotsForList.find(s => s.parentSlotId === nearSlot.id);
+        if (childLinkedMatch) {
+          map.set(scope.code, childLinkedMatch);
+          continue;
+        }
+        if (nearSlot.roleScope && nearSlot.roleScope !== 'all') {
+          const sameScopeMatch = slotsForList.find(s => s.roleScope === nearSlot.roleScope);
+          if (sameScopeMatch) {
+            map.set(scope.code, sameScopeMatch);
+            continue;
+          }
+        }
+      }
+
+      const rememberedId = lastUsedSlotByListRef.current[scope.code];
+      const rememberedSlot = rememberedId ? slotsForList.find(s => s.id === rememberedId) : undefined;
+      if (rememberedSlot) {
+        map.set(scope.code, rememberedSlot);
+        continue;
+      }
+
+      const slotScopes: MasterScopeMeta[] = slotsForList.map(s => ({
+        key: `slot:${s.id}`,
+        code: scope.code,
+        label: s.label,
+        isExistingSlot: true
+      }));
+      const { rankedScopes: rankedSlots } = rankMasterScopesByContext({
+        sectionContext,
+        nearestPrecedingScopeKey: null,
+        lastUsedScopeKey: null,
+        scopes: slotScopes
       });
+      const bestKey = rankedSlots[0]?.key;
+      const bestSlot = bestKey ? slotsForList.find(s => `slot:${s.id}` === bestKey) : undefined;
+      map.set(scope.code, bestSlot || slotsForList[0]);
     }
 
-    return scopes;
-  }, [masterLists, masterSlots]);
+    return map;
+  }, [rawScopes, masterSlots, nearestPrecedingScopeKey, sectionContext]);
 
   const effectiveLastUsedScopeKey = useMemo(() => {
     const saved = lastUsedScopeRef.current;
@@ -171,48 +234,46 @@ export default function SmartFieldPicker({
   const { rankedScopes, preferredScopeKey } = useMemo(() => {
     return rankMasterScopesByContext({
       sectionContext,
-      nearestPrecedingScopeKey,
+      nearestPrecedingScopeKey: tableNearestScopeKey,
       lastUsedScopeKey: effectiveLastUsedScopeKey,
       scopes: rawScopes
     });
-  }, [sectionContext, nearestPrecedingScopeKey, effectiveLastUsedScopeKey, rawScopes]);
+  }, [sectionContext, tableNearestScopeKey, effectiveLastUsedScopeKey, rawScopes]);
 
   const allItems = useMemo<PickerItem[]>(() => {
     const items: PickerItem[] = [];
     const checkUsed = (key: string, altKey?: string) =>
       Boolean(usedChipKeys && (usedChipKeys.has(key) || (altKey && usedChipKeys.has(altKey))));
 
-    // 1. Master Data first, ordered by rankedScopes while preserving each table's original field order
+    // 1. Master Data first, fixed table tabs bound dynamically to the best matching slot
     const listsByCode = new Map(masterLists.map(l => [l.code.toLowerCase(), l]));
-    const slotById = new Map(masterSlots.map(s => [s.id, s]));
 
     for (const scope of rankedScopes) {
       const list = listsByCode.get(scope.code);
       if (!list) continue;
-      if (scope.isExistingSlot) {
-        const slotId = scope.key.replace(/^slot:/, '');
-        const slot = slotById.get(slotId);
-        if (!slot) continue;
+      const targetSlot = targetSlotByListCode.get(scope.code) || null;
+      if (targetSlot) {
         (list.fields as MasterFieldDef[]).forEach((f, fIdx) => {
           items.push({
-            id: `slot_${slot.id}_${f.key}`,
+            id: `slot_${targetSlot.id}_${f.key}`,
             group: 'Master Data',
             scopeKey: scope.key,
             listCode: scope.code,
-            scopeLabel: slot.label,
+            slotId: targetSlot.id,
+            scopeLabel: targetSlot.label,
             fieldKey: f.key,
             fieldLabel: f.label,
             aliases: getContractFieldAliases(f.key, f.label),
-            isUsed: checkUsed(`master:${slot.id}:${f.key}`, `master_list:${scope.code}:${f.key}`),
+            isUsed: checkUsed(`master:${targetSlot.id}:${f.key}`),
+            isDateField: f.type === 'date',
             schemaIndex: fIdx,
-            title: `${slot.label} · ${f.label}`,
-            subtitle: f.type,
+            title: `${targetSlot.label} · ${f.label}`,
             onSelect: () => {
               onPick({
                 source: 'master',
-                slotId: slot.id,
+                slotId: targetSlot.id,
                 fieldKey: f.key,
-                label: `${slot.label} · ${f.label}`
+                label: `${targetSlot.label} · ${f.label}`
               });
             }
           });
@@ -229,9 +290,9 @@ export default function SmartFieldPicker({
             fieldLabel: f.label,
             aliases: getContractFieldAliases(f.key, f.label),
             isUsed: checkUsed(`master_list:${scope.code}:${f.key}`),
+            isDateField: f.type === 'date',
             schemaIndex: fIdx,
             title: `${list.name} · ${f.label}`,
-            subtitle: f.type,
             onSelect: () => {
               onPick({
                 source: 'master',
@@ -323,9 +384,9 @@ export default function SmartFieldPicker({
       fieldLabel: expiryLabel,
       aliases: getContractFieldAliases(expiryKey, expiryLabel),
       isUsed: checkUsed(`field::${expiryKey}`),
+      isDateField: true,
       schemaIndex: 2,
       title: expiryLabel,
-      subtitle: 'date',
       onSelect: () => {
         const target: ContractFieldDef = expiryDef || {
           id: 'cf_expiry_date',
@@ -413,6 +474,7 @@ export default function SmartFieldPicker({
       .filter(af => af.kind !== 'auto_number' && af.kind !== 'auto_date')
       .forEach((af, idx) => {
         const src: MergeFieldSource = af.kind === 'formula' ? 'formula' : 'currency_words';
+        const used = checkUsed(`${src}::${af.key}`);
         items.push({
           id: `auto_${af.id}`,
           group: 'Auto Fields',
@@ -421,7 +483,7 @@ export default function SmartFieldPicker({
           fieldKey: af.key,
           fieldLabel: af.label,
           aliases: `${getContractFieldAliases(af.key, af.label)}|${getContractFieldAliases(af.kind, af.label)}`,
-          isUsed: checkUsed(`${src}::${af.key}`),
+          isUsed: used,
           schemaIndex: idx + 5,
           title: af.label,
           subtitle: af.kind === 'formula' ? `= ${af.expression || ''}` : `Words (${af.sourceKey || '—'})`,
@@ -431,7 +493,8 @@ export default function SmartFieldPicker({
               fieldKey: af.key,
               label: af.label
             });
-          }
+          },
+          ...(!used && onDeleteAutoField ? { onDelete: () => onDeleteAutoField(af.id) } : {})
         });
       });
 
@@ -443,6 +506,7 @@ export default function SmartFieldPicker({
           (!parentContract || (f.key !== 'parent_document_number' && f.key !== 'parent_document_date'))
       )
       .forEach((f, idx) => {
+      const used = checkUsed(`field::${f.key}`);
       items.push({
         id: `field_${f.id}`,
         group: 'Fields',
@@ -450,22 +514,23 @@ export default function SmartFieldPicker({
         fieldKey: f.key,
         fieldLabel: f.label,
         aliases: getContractFieldAliases(f.key, f.label),
-        isUsed: checkUsed(`field::${f.key}`),
+        isUsed: used,
+        isDateField: f.type === 'date',
         schemaIndex: 100 + idx,
         title: f.label,
-        subtitle: f.type,
         onSelect: () => {
           onPick({
             source: 'field',
             fieldKey: f.key,
             label: f.label
           });
-        }
+        },
+        ...(!used && onDeleteField ? { onDelete: () => onDeleteField(f.id) } : {})
       });
     });
 
     return items;
-  }, [masterLists, masterSlots, rankedScopes, fields, autoFields, numberingRule, parentContract, usedChipKeys, onPick]);
+  }, [masterLists, targetSlotByListCode, rankedScopes, fields, autoFields, numberingRule, parentContract, usedChipKeys, onPick, onDeleteField, onDeleteAutoField]);
 
   // Compute the highest-probability scope for the current placeholder/cursor context
   const bestOpenScope = useMemo(() => {
@@ -634,6 +699,9 @@ export default function SmartFieldPicker({
   const handlePickItem = useCallback((item: PickerItem) => {
     if (item.group === 'Master Data') {
       lastUsedScopeRef.current = { scopeKey: item.scopeKey, listCode: item.listCode };
+      if (item.listCode && item.slotId) {
+        lastUsedSlotByListRef.current[item.listCode] = item.slotId;
+      }
     }
     item.onSelect();
   }, []);
@@ -774,76 +842,114 @@ export default function SmartFieldPicker({
       (Boolean(promotedId) || isSearching)
     );
     return (
-      <button
+      <div
         key={item.id}
-        type="button"
         onMouseEnter={() => setHoveredId(item.id)}
         onMouseLeave={() => setHoveredId(prev => (prev === item.id ? null : prev))}
-        onClick={() => handlePickItem(item)}
         style={{
           width: '100%',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '0.5rem',
-          padding: '0.42rem 0.55rem',
-          border: 'none',
+          gap: '0.25rem',
           borderRadius: '6px',
-          background: isHovered || isQuickTarget ? 'var(--neutral-bg)' : 'transparent',
-          color: 'var(--text-primary)',
-          fontSize: '0.82rem',
-          textAlign: 'left',
-          cursor: 'pointer',
-          margin: 0
+          background: isHovered || isQuickTarget ? 'var(--neutral-bg)' : 'transparent'
         }}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isQuickTarget ? 600 : 400 }}>
-          {!isEntityScope && (
-            item.sourceKind === 'auto_date' ? (
-              <Calendar size={13} style={{ color: '#d97706', flexShrink: 0 }} />
-            ) : item.group === 'Auto Fields' ? (
-              <Hash size={13} style={{ color: '#d97706', flexShrink: 0 }} />
-            ) : item.group === 'Master Data' ? (
-              <Database size={13} style={{ color: '#4f46e5', flexShrink: 0 }} />
-            ) : item.subtitle === 'date' ? (
-              <Calendar size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-            ) : (
-              <Type size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-            )
-          )}
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {isEntityScope ? item.fieldLabel : item.title}
-          </span>
-        </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
-          {item.isUsed && (
-            <Check size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-label="Already used" />
-          )}
-          {item.subtitle && (
-            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', maxWidth: '115px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {item.subtitle}
+        <button
+          type="button"
+          onClick={() => handlePickItem(item)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.5rem',
+            padding: '0.42rem 0.55rem',
+            border: 'none',
+            borderRadius: '6px',
+            background: 'transparent',
+            color: 'var(--text-primary)',
+            fontSize: '0.82rem',
+            textAlign: 'left',
+            cursor: 'pointer',
+            margin: 0
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: isQuickTarget ? 600 : 400 }}>
+            {!isEntityScope && (
+              item.sourceKind === 'auto_date' ? (
+                <Calendar size={13} style={{ color: '#d97706', flexShrink: 0 }} />
+              ) : item.group === 'Auto Fields' ? (
+                <Hash size={13} style={{ color: '#d97706', flexShrink: 0 }} />
+              ) : item.group === 'Master Data' ? (
+                <Database size={13} style={{ color: '#4f46e5', flexShrink: 0 }} />
+              ) : item.isDateField ? (
+                <Calendar size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+              ) : (
+                <Type size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+              )
+            )}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {isEntityScope ? item.fieldLabel : item.title}
             </span>
-          )}
-          {isQuickTarget && (
-            <kbd
-              title="Tab, Space, or Enter"
-              style={{
-                fontSize: '0.66rem',
-                fontFamily: 'monospace',
-                color: 'var(--text-muted)',
-                background: '#ffffff',
-                border: '1px solid var(--neutral-border)',
-                borderRadius: '4px',
-                padding: '1px 5px',
-                lineHeight: 1.3,
-                flexShrink: 0
-              }}
-            >
-              Tab
-            </kbd>
-          )}
-        </span>
-      </button>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+            {item.isUsed && (
+              <Check size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-label="Already used" />
+            )}
+            {item.subtitle && (
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', maxWidth: '115px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {item.subtitle}
+              </span>
+            )}
+            {isQuickTarget && (
+              <kbd
+                title="Tab, Space, or Enter"
+                style={{
+                  fontSize: '0.66rem',
+                  fontFamily: 'monospace',
+                  color: 'var(--text-muted)',
+                  background: '#ffffff',
+                  border: '1px solid var(--neutral-border)',
+                  borderRadius: '4px',
+                  padding: '1px 5px',
+                  lineHeight: 1.3,
+                  flexShrink: 0
+                }}
+              >
+                Tab
+              </kbd>
+            )}
+          </span>
+        </button>
+        {item.onDelete && isHovered && (
+          <button
+            type="button"
+            title="Delete"
+            aria-label="Delete"
+            onClick={(e) => {
+              e.stopPropagation();
+              item.onDelete!();
+            }}
+            style={{
+              background: 'transparent',
+              border: 'none',
+              padding: '0.25rem 0.4rem 0.25rem 0.15rem',
+              margin: 0,
+              cursor: 'pointer',
+              color: 'var(--text-muted)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              flexShrink: 0
+            }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
     );
   };
 
@@ -878,7 +984,7 @@ export default function SmartFieldPicker({
                 ref={inputRef}
                 type="text"
                 value={query}
-                placeholder="Search fields (e.g. partners, mst, ngay)..."
+                placeholder="Search fields..."
                 onChange={(e) => setQuery(e.target.value)}
                 style={{
                   border: 'none',
@@ -962,140 +1068,121 @@ export default function SmartFieldPicker({
               )}
             </div>
 
-            {/* Bottom Quick-Create Footer */}
-            <div style={{ borderTop: '1px solid var(--neutral-border)', background: '#fafbfc', padding: '0.35rem', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewLabel(quickLabelSuggestion);
-                  setMode('create-field');
-                }}
-                style={{
-                  width: '100%', display: 'flex', alignItems: 'center', gap: '0.45rem',
-                  padding: '0.42rem 0.55rem', border: 'none', borderRadius: '6px',
-                  background: 'transparent', color: 'var(--primary)', fontSize: '0.81rem',
-                  fontWeight: 600, cursor: 'pointer', textAlign: 'left', margin: 0
-                }}
-                onMouseEnter={e => { e.currentTarget.style.background = '#f0fdfa'; }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-              >
-                <Plus size={14} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  Create field "{quickLabelSuggestion}"
-                </span>
-              </button>
-              <div style={{ display: 'flex', gap: '4px' }}>
+            {/* Bottom 1-Row Quick-Create Footer */}
+            <div style={{ borderTop: '1px solid var(--neutral-border)', background: '#fafbfc', padding: '0.28rem 0.4rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              {isSearching && visibleItems.length === 0 ? (
                 <button
                   type="button"
-                  onClick={() => setMode('create-formula')}
-                  style={{
-                    flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem',
-                    padding: '0.35rem 0.4rem', border: 'none', borderRadius: '6px',
-                    background: 'transparent', color: 'var(--text-secondary)', fontSize: '0.75rem',
-                    fontWeight: 500, cursor: 'pointer', margin: 0
+                  onClick={() => {
+                    setNewLabel(quickLabelSuggestion);
+                    setMode('create-field');
                   }}
-                  onMouseEnter={e => { e.currentTarget.style.background = '#eef2f6'; }}
+                  style={{
+                    width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    height: '28px', padding: '0 0.5rem', border: 'none', borderRadius: '6px',
+                    background: 'transparent', color: 'var(--primary)', fontSize: '0.78rem',
+                    fontWeight: 600, cursor: 'pointer', margin: 0
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.background = '#f0fdfa'; }}
                   onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
                 >
-                  <Calculator size={12} />
-                  <span>+ Formula</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    + Create &ldquo;{quickLabelSuggestion}&rdquo;
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('create-words')}
-                  style={{
-                    flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem',
-                    padding: '0.35rem 0.4rem', border: 'none', borderRadius: '6px',
-                    background: 'transparent', color: 'var(--text-secondary)', fontSize: '0.75rem',
-                    fontWeight: 500, cursor: 'pointer', margin: 0
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.background = '#eef2f6'; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-                >
-                  <Type size={12} />
-                  <span>+ Amount in Words</span>
-                </button>
-              </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewLabel(quickLabelSuggestion);
+                      setMode('create-field');
+                    }}
+                    style={{
+                      flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      height: '28px', padding: '0 0.4rem', border: 'none', borderRadius: '6px',
+                      background: 'transparent', color: 'var(--primary)', fontSize: '0.76rem',
+                      fontWeight: 600, cursor: 'pointer', margin: 0, whiteSpace: 'nowrap'
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.background = '#f0fdfa'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                  >
+                    + Field
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('create-formula')}
+                    style={{
+                      flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      height: '28px', padding: '0 0.4rem', border: 'none', borderRadius: '6px',
+                      background: 'transparent', color: 'var(--text-secondary)', fontSize: '0.75rem',
+                      fontWeight: 500, cursor: 'pointer', margin: 0, whiteSpace: 'nowrap'
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.background = '#eef2f6'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                  >
+                    + Formula
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('create-words')}
+                    style={{
+                      flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      height: '28px', padding: '0 0.4rem', border: 'none', borderRadius: '6px',
+                      background: 'transparent', color: 'var(--text-secondary)', fontSize: '0.75rem',
+                      fontWeight: 500, cursor: 'pointer', margin: 0, whiteSpace: 'nowrap'
+                    }}
+                    onMouseEnter={e => { e.currentTarget.style.background = '#eef2f6'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
+                  >
+                    + Words
+                  </button>
+                </>
+              )}
             </div>
           </>
         ) : mode === 'create-field' ? (
-          <form onSubmit={handleCreateFieldSubmit} style={{ padding: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-              <button type="button" onClick={() => setMode('search')} style={{ background: 'transparent', border: 'none', padding: '2px', cursor: 'pointer', color: 'var(--text-secondary)', display: 'flex' }}>
+          <form onSubmit={handleCreateFieldSubmit} style={{ padding: '0.75rem 0.85rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', paddingBottom: '0.5rem', borderBottom: '1px solid var(--neutral-border)' }}>
+              <button
+                type="button"
+                aria-label="Back"
+                onClick={() => setMode('search')}
+                style={{ background: 'transparent', border: 'none', padding: '2px', cursor: 'pointer', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', margin: 0, flexShrink: 0 }}
+              >
                 <ArrowLeft size={14} />
               </button>
-              <span>New Field</span>
-            </div>
-
-            <div>
-              <label className="form-label" style={{ fontSize: '0.74rem', marginBottom: '0.2rem', display: 'block' }}>Label</label>
               <input
                 type="text"
+                aria-label="Field label"
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
+                placeholder="Field label..."
                 autoFocus
-                style={{ fontSize: '0.82rem', padding: '0.38rem 0.55rem' }}
+                style={{ flex: 1, minWidth: 0, height: '30px', fontSize: '0.84rem', fontWeight: 600, padding: '0.18rem 0.45rem' }}
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-              <div>
-                <label className="form-label" style={{ fontSize: '0.74rem', marginBottom: '0.2rem', display: 'block' }}>Type</label>
-                <select
-                  value={newType}
-                  onChange={(e) => setNewType(e.target.value as ContractManualFieldType)}
-                  style={{ fontSize: '0.8rem', padding: '0.38rem 0.45rem' }}
-                >
-                  <option value="text">Text</option>
-                  <option value="textarea">Long Text</option>
-                  <option value="number">Number</option>
-                  <option value="currency">Currency</option>
-                  <option value="date">Date</option>
-                  <option value="select">Select</option>
-                </select>
-              </div>
-              <div>
-                <label className="form-label" style={{ fontSize: '0.74rem', marginBottom: '0.2rem', display: 'block' }}>Default</label>
-                <input
-                  type="text"
-                  value={newDefaultVal}
-                  onChange={(e) => setNewDefaultVal(e.target.value)}
-                  disabled={newType === 'date' && newDefaultToday}
-                  placeholder={newType === 'date' && newDefaultToday ? 'Today' : 'Optional'}
-                  style={{ fontSize: '0.8rem', padding: '0.38rem 0.55rem' }}
-                />
-              </div>
-            </div>
+            <ContractFieldConfigControls
+              type={newType}
+              required={newRequired}
+              defaultValue={newDefaultVal}
+              defaultToday={newDefaultToday}
+              optionsText={newOptionsText}
+              onChangeType={(nextType) => {
+                setNewType(nextType);
+                if (nextType !== 'date') setNewDefaultToday(false);
+              }}
+              onToggleRequired={() => setNewRequired(r => !r)}
+              onChangeDefaultValue={setNewDefaultVal}
+              onToggleDefaultToday={() => setNewDefaultToday(t => !t)}
+              onChangeOptionsText={setNewOptionsText}
+            />
 
-            {newType === 'select' && (
-              <div>
-                <label className="form-label" style={{ fontSize: '0.74rem', marginBottom: '0.2rem', display: 'block' }}>Options</label>
-                <input
-                  type="text"
-                  value={newOptionsText}
-                  onChange={(e) => setNewOptionsText(e.target.value)}
-                  placeholder="Option A, Option B"
-                  style={{ fontSize: '0.8rem', padding: '0.38rem 0.55rem' }}
-                />
-              </div>
-            )}
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.9rem', fontSize: '0.77rem', color: 'var(--text-secondary)' }}>
-              {newType === 'date' && (
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', margin: 0 }}>
-                  <input type="checkbox" checked={newDefaultToday} onChange={(e) => setNewDefaultToday(e.target.checked)} style={{ width: 'auto', margin: 0 }} />
-                  <span>Default: Today</span>
-                </label>
-              )}
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', margin: 0 }}>
-                <input type="checkbox" checked={newRequired} onChange={(e) => setNewRequired(e.target.checked)} style={{ width: 'auto', margin: 0 }} />
-                <span>Required</span>
-              </label>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.4rem', marginTop: '0.15rem' }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setMode('search')} style={{ margin: 0 }}>Back</button>
-              <button type="submit" className="btn btn-primary btn-sm" style={{ margin: 0 }}>Insert</button>
+            <div style={{ borderTop: '1px solid var(--neutral-border)', paddingTop: '0.5rem', display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={!newLabel.trim()} style={{ margin: 0 }}>
+                Insert
+              </button>
             </div>
           </form>
         ) : mode === 'create-formula' ? (

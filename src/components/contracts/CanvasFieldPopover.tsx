@@ -11,10 +11,12 @@ import type {
 import {
   filterSlotRecordsByRelation,
   formatSlotRecordOptionLabel,
-  normalizeSearchText
+  normalizeSearchText,
+  sortPeopleForIndividualSlot
 } from '../../utils/contractUtils';
 import { FormattedNumberInput } from '../form/FormattedNumberInput';
 import DateInput from '../common/DateInput';
+import { isValidPhoneNumber, sanitizePhoneInput } from '../../utils/formUtils';
 
 export type CanvasPopoverTarget =
   | { kind: 'doc_number' }
@@ -35,6 +37,7 @@ interface CanvasFieldPopoverProps {
   documentNumber: string;
   manualDocumentNumber: boolean;
   previewAutoNumber: string;
+  numberingManualTokens?: Array<{ key: string; label: string; value: string; placeholder?: string }>;
   documentDate: string;
   onChangeDocumentNumber: (val: string, manual: boolean) => void;
   onChangeDocumentDate: (val: string) => void;
@@ -73,6 +76,7 @@ export default function CanvasFieldPopover({
   documentNumber,
   manualDocumentNumber,
   previewAutoNumber,
+  numberingManualTokens,
   documentDate,
   onChangeDocumentNumber,
   onChangeDocumentDate,
@@ -151,14 +155,44 @@ export default function CanvasFieldPopover({
     const list = masterLists.find(l => l.code.toLowerCase() === slot.listCode.toLowerCase()) || null;
     const filtered = filterSlotRecordsByRelation(slot, activeMasterSlots, slotSelections, masterLists, recordsByListCode);
     const curVal = slotSelections[slot.id] ?? slot.defaultRecordId ?? '';
+    const isDetachedExternalPeople =
+      slot.listCode.toLowerCase() === 'people' && !filtered.parentSlot && slot.roleScope === 'external';
+    const orgTitleById = new Map<string, string>(
+      (recordsByListCode['organizations'] || []).map(o => [o.id, o.title])
+    );
     const q = normalizeSearchText(slotQuery);
-    const items = q
-      ? filtered.records.filter(r => {
-          const optLabel = formatSlotRecordOptionLabel(r, list);
-          return normalizeSearchText(optLabel).includes(q);
-        })
-      : filtered.records;
-    return { slot, list, ...filtered, curVal, items };
+    const matchesQuery = (r: MasterRecord) => {
+      if (!q) return true;
+      const optLabel = formatSlotRecordOptionLabel(r, list);
+      if (normalizeSearchText(optLabel).includes(q)) return true;
+      const orgId = (r.data?.organization || '').trim();
+      const orgName = orgId ? (orgTitleById.get(orgId) || '') : '';
+      return Boolean(orgName && normalizeSearchText(orgName).includes(q));
+    };
+    const matched = filtered.records.filter(matchesQuery);
+    if (isDetachedExternalPeople) {
+      const partitioned = sortPeopleForIndividualSlot(matched);
+      return {
+        slot,
+        list,
+        ...filtered,
+        curVal,
+        items: partitioned.ordered,
+        splitIndex: partitioned.independent.length,
+        isDetachedExternalPeople: true,
+        orgTitleById
+      };
+    }
+    return {
+      slot,
+      list,
+      ...filtered,
+      curVal,
+      items: matched,
+      splitIndex: -1,
+      isDetachedExternalPeople: false,
+      orgTitleById
+    };
   }, [target, masterLists, activeMasterSlots, slotSelections, recordsByListCode, slotQuery]);
 
   useEffect(() => {
@@ -190,8 +224,9 @@ export default function CanvasFieldPopover({
 
   const renderSlotBody = () => {
     if (!slotData) return null;
-    const { slot, list, parentSlot, relationFieldKey, parentSelectedId, curVal, items } = slotData;
+    const { slot, list, parentSlot, relationFieldKey, parentSelectedId, curVal, items, splitIndex, isDetachedExternalPeople, orgTitleById } = slotData;
     const awaitingParent = Boolean(parentSlot && !parentSelectedId);
+    const showGroupDivider = isDetachedExternalPeople && splitIndex > 0 && splitIndex < items.length;
 
     return (
       <>
@@ -203,13 +238,20 @@ export default function CanvasFieldPopover({
             <button
               type="button"
               disabled={awaitingParent}
-              onClick={() =>
+              onClick={() => {
+                const initVals: Record<string, string> = {};
+                if (relationFieldKey && parentSelectedId) {
+                  initVals[relationFieldKey] = parentSelectedId;
+                } else if (slot.listCode.toLowerCase() === 'organizations') {
+                  if (slot.roleScope === 'internal') initVals.org_type = 'Internal';
+                  else if (slot.roleScope === 'external') initVals.org_type = 'Customer';
+                }
                 onOpenNewMasterRecord(
                   slot.id,
                   list,
-                  relationFieldKey && parentSelectedId ? { [relationFieldKey]: parentSelectedId } : undefined
-                )
-              }
+                  Object.keys(initVals).length > 0 ? initVals : undefined
+                );
+              }}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -306,44 +348,73 @@ export default function CanvasFieldPopover({
                 items.map((r, idx) => {
                   const selected = curVal === r.id;
                   const active = idx === slotActiveIdx;
-                  const label = formatSlotRecordOptionLabel(r, list);
+                  const orgId = (r.data?.organization || '').trim();
+                  const orgTitle = isDetachedExternalPeople && orgId ? (orgTitleById.get(orgId) || '') : '';
+                  const posText = (r.data?.position || '').trim();
+                  const externalSubtitle = orgTitle ? [posText, orgTitle].filter(Boolean).join(' · ') : '';
+                  const label = externalSubtitle ? r.title : formatSlotRecordOptionLabel(r, list);
                   return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onMouseEnter={() => setSlotActiveIdx(idx)}
-                      onClick={() => {
-                        onSelectSlotRecord(slot.id, r.id);
-                        if (stepTotal > 1) onStep(1);
-                        else onClose();
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '0.4rem',
-                        width: '100%',
-                        padding: '0.36rem 0.45rem',
-                        margin: 0,
-                        border: 'none',
-                        borderRadius: '6px',
-                        background: selected
-                          ? 'rgba(15, 118, 110, 0.08)'
-                          : active
-                            ? 'var(--neutral-bg)'
-                            : 'transparent',
-                        color: 'var(--text-primary)',
-                        fontSize: '0.79rem',
-                        fontWeight: selected ? 600 : 400,
-                        textAlign: 'left',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                        {label}
-                      </span>
-                      {selected && <Check size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />}
-                    </button>
+                    <React.Fragment key={r.id}>
+                      {showGroupDivider && idx === splitIndex && (
+                        <div
+                          style={{
+                            borderTop: '1px dashed var(--neutral-border)',
+                            margin: '0.22rem 0.25rem'
+                          }}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onMouseEnter={() => setSlotActiveIdx(idx)}
+                        onClick={() => {
+                          onSelectSlotRecord(slot.id, r.id);
+                          if (stepTotal > 1) onStep(1);
+                          else onClose();
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '0.4rem',
+                          width: '100%',
+                          padding: '0.36rem 0.45rem',
+                          margin: 0,
+                          border: 'none',
+                          borderRadius: '6px',
+                          background: selected
+                            ? 'rgba(15, 118, 110, 0.08)'
+                            : active
+                              ? 'var(--neutral-bg)'
+                              : 'transparent',
+                          color: 'var(--text-primary)',
+                          fontSize: '0.79rem',
+                          fontWeight: selected ? 600 : 400,
+                          textAlign: 'left',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        <span style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {label}
+                          </span>
+                          {externalSubtitle && (
+                            <span
+                              style={{
+                                fontSize: '0.71rem',
+                                fontWeight: 400,
+                                color: 'var(--text-muted)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {externalSubtitle}
+                            </span>
+                          )}
+                        </span>
+                        {selected && <Check size={13} style={{ color: 'var(--primary)', flexShrink: 0 }} />}
+                      </button>
+                    </React.Fragment>
                   );
                 })
               )}
@@ -394,7 +465,33 @@ export default function CanvasFieldPopover({
             onChange={(iso) => onChangeFieldValue(field.key, iso)}
             style={{ width: '100%', boxSizing: 'border-box', fontSize: '0.82rem', padding: '0.4rem 0.55rem' }}
           />
-        ) : (
+        ) : field.type === 'phone' ? (() => {
+          const isInvalidPhone = Boolean(val.trim() && !isValidPhoneNumber(val));
+          return (
+            <div>
+              <input
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                value={val}
+                onChange={(e) => onChangeFieldValue(field.key, sanitizePhoneInput(e.target.value))}
+                placeholder={field.defaultValue || 'e.g. 0901 234 567'}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  fontSize: '0.82rem',
+                  padding: '0.4rem 0.55rem',
+                  borderColor: isInvalidPhone ? 'var(--danger)' : undefined
+                }}
+              />
+              {isInvalidPhone && (
+                <div style={{ fontSize: '0.72rem', color: 'var(--danger)', marginTop: '0.25rem' }}>
+                  Invalid phone number (7–15 digits).
+                </div>
+              )}
+            </div>
+          );
+        })() : (
           <input
             type="text"
             value={val}
@@ -414,6 +511,30 @@ export default function CanvasFieldPopover({
           <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.42rem' }}>
             Document Number
           </div>
+          {!manualDocumentNumber && numberingManualTokens && numberingManualTokens.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.42rem', marginBottom: '0.5rem' }}>
+              {numberingManualTokens.map(tok => (
+                <div key={tok.key}>
+                  <label className="form-label" style={{ fontSize: '0.72rem', marginBottom: '0.18rem', display: 'block' }}>
+                    {tok.label} <span style={{ color: 'var(--danger)' }}>*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={tok.value}
+                    onChange={(e) => onChangeFieldValue(tok.key, e.target.value)}
+                    placeholder={tok.placeholder || ''}
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      height: '32px',
+                      fontSize: '0.8rem',
+                      padding: '0 0.55rem'
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           <div style={{ position: 'relative' }}>
             <input
               type="text"
