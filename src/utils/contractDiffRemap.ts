@@ -174,6 +174,8 @@ function linearizeDocJson(
           } else if (child.type === 'hardBreak') {
             hardBreaks.push({ flatPos: flatText.length, childIdx: cIdx });
             flatText += '\n';
+          } else if (child.type === 'docxTab') {
+            flatText += ' ';
           } else if (child.type === 'mergeField' && child.attrs && collectChips) {
             const origRaw = String(child.attrs.originalText || '').replace(/\r?\n/g, ' ').trim();
             const chipText = origRaw && origRaw.length <= 120 ? origRaw : CHIP_SENTINEL;

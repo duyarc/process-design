@@ -214,7 +214,7 @@ interface TiptapMark {
 }
 
 interface FlattenedInline {
-  kind: 'text' | 'mergeField' | 'hardBreak';
+  kind: 'text' | 'mergeField' | 'hardBreak' | 'tab';
   text?: string;
   attrs?: MergeChipAttrs;
   marks: TiptapMark[];
@@ -247,7 +247,7 @@ function extractOriginalParagraphPlainText(pEl: Element): string {
         for (let k = 0; k < ch.children.length; k++) {
           const rn = ch.children[k];
           if (rn.localName === 't') out += rn.textContent || '';
-          else if (rn.localName === 'tab') out += '    ';
+          else if (rn.localName === 'tab') out += '\t';
           else if (rn.localName === 'br') {
             const brType = rn.getAttributeNS(W_NS, 'type') ?? rn.getAttribute('w:type') ?? '';
             if (brType.toLowerCase() !== 'page') out += '\n';
@@ -322,6 +322,8 @@ function flattenParagraphContent(nodes: any[]): FlattenedInline[] {
         items.push({ kind: 'text', text: String(child.text || ''), marks });
       } else if (child.type === 'hardBreak') {
         items.push({ kind: 'hardBreak', marks });
+      } else if (child.type === 'docxTab') {
+        items.push({ kind: 'tab', marks });
       } else if (child.type === 'mergeField' && child.attrs) {
         items.push({
           kind: 'mergeField',
@@ -340,6 +342,49 @@ function flattenParagraphContent(nodes: any[]): FlattenedInline[] {
     }
   });
   return items;
+}
+
+/**
+ * Checks whether an OOXML paragraph uses a hanging outdent (hanging > left) paired with
+ * a leading <w:tab/> that was stripped for web display and must be restored on DOCX export.
+ */
+function needsRestoredLeadingTab(pEl: Element, inlines: FlattenedInline[]): boolean {
+  if (inlines[0]?.kind === 'tab') return false;
+  const pPr = firstChildW(pEl, 'pPr');
+  const ind = firstChildW(pPr, 'ind');
+  if (!ind) return false;
+  const leftRaw =
+    ind.getAttributeNS(W_NS, 'left') ??
+    ind.getAttribute('w:left') ??
+    ind.getAttributeNS(W_NS, 'start') ??
+    ind.getAttribute('w:start');
+  const hangRaw = ind.getAttributeNS(W_NS, 'hanging') ?? ind.getAttribute('w:hanging');
+  const left = Number(leftRaw || '0') || 0;
+  const hanging = Number(hangRaw || '0') || 0;
+  if (hanging <= left) return false;
+
+  const inspectContainer = (container: Element): boolean | null => {
+    for (let i = 0; i < container.children.length; i++) {
+      const ch = container.children[i];
+      if (ch.localName === 'pPr' || ch.localName === 'del') continue;
+      if (ch.localName === 'r') {
+        for (let k = 0; k < ch.children.length; k++) {
+          const rn = ch.children[k];
+          if (rn.localName === 'tab') return true;
+          if (rn.localName === 't' && (rn.textContent || '').length > 0) return false;
+          if (rn.localName === 'br') return false;
+        }
+      } else if (ch.localName === 'sdt') {
+        const res = inspectContainer(firstChildW(ch, 'sdtContent') || ch);
+        if (res !== null) return res;
+      } else if (ch.localName === 'hyperlink' || ch.localName === 'ins' || ch.localName === 'smartTag') {
+        const res = inspectContainer(ch);
+        if (res !== null) return res;
+      }
+    }
+    return null;
+  };
+  return inspectContainer(pEl) === true;
 }
 
 /**
@@ -367,6 +412,7 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
 
     const resolvedParts = inlines.map(it => {
       if (it.kind === 'hardBreak') return { ...it, resolvedText: '\n' };
+      if (it.kind === 'tab') return { ...it, resolvedText: '\t' };
       if (it.kind === 'mergeField' && it.attrs) {
         return { ...it, resolvedText: resolveChip(it.attrs).text };
       }
@@ -377,10 +423,11 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
     const origPlainText = extractOriginalParagraphPlainText(pEl);
 
     // Leave untouched paragraphs 100% byte-identical
-    if (!hasChip && newPlainText === origPlainText) {
+    if (!hasChip && newPlainText.replace(/[\t ]+/g, ' ').trim() === origPlainText.replace(/[\t ]+/g, ' ').trim()) {
       continue;
     }
 
+    const restoreLeadingTab = needsRestoredLeadingTab(pEl, inlines);
     const baseRPr = findFirstRunPr(pEl);
 
     // Preserve any run that solely carries a hard page break (<w:br w:type="page"/>)
@@ -388,7 +435,9 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
     const nodesToRemove: Element[] = [];
     for (let i = 0; i < pEl.children.length; i++) {
       const ch = pEl.children[i];
-      if (
+      if (ch.localName === 'del') {
+        nodesToRemove.push(ch);
+      } else if (
         ch.localName === 'r' ||
         ch.localName === 'hyperlink' ||
         ch.localName === 'sdt' ||
@@ -409,10 +458,22 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
     for (const rem of nodesToRemove) pEl.removeChild(rem);
     for (const pb of preservedPageBreakRuns) pEl.removeChild(pb);
 
+    if (restoreLeadingTab) {
+      const tabRun = xmlDoc.createElementNS(W_NS, 'w:r');
+      tabRun.appendChild(xmlDoc.createElementNS(W_NS, 'w:tab'));
+      pEl.appendChild(tabRun);
+    }
+
     for (const part of resolvedParts) {
       if (part.kind === 'hardBreak') {
         const r = xmlDoc.createElementNS(W_NS, 'w:r');
         r.appendChild(xmlDoc.createElementNS(W_NS, 'w:br'));
+        pEl.appendChild(r);
+        continue;
+      }
+      if (part.kind === 'tab') {
+        const r = xmlDoc.createElementNS(W_NS, 'w:r');
+        r.appendChild(xmlDoc.createElementNS(W_NS, 'w:tab'));
         pEl.appendChild(r);
         continue;
       }

@@ -53,6 +53,7 @@ import {
   ContractDocumentExtension,
   DocSectionExtension,
   DocxBlockAttributesExtension,
+  DocxTabExtension,
   DocxTextStyleMark,
   DocxTable,
   DocxTableCell,
@@ -376,6 +377,7 @@ export default function ContractBuilder({
       Underline,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       DocxBlockAttributesExtension,
+      DocxTabExtension,
       DocxTextStyleMark,
       DocxTable.configure({ resizable: false }),
       TableRow,
@@ -1772,7 +1774,7 @@ export default function ContractBuilder({
   };
 
   const handleToggleChipMark = useCallback((markName: 'bold' | 'italic' | 'underline') => {
-    if (!editor || chipPopoverState.pos === null) return;
+    if (isReadOnly || !editor || chipPopoverState.pos === null) return;
     const pos = chipPopoverState.pos;
     const node = editor.state.doc.nodeAt(pos);
     if (!node || node.type.name !== 'mergeField') return;
@@ -1788,12 +1790,12 @@ export default function ContractBuilder({
       marks: { ...prev.marks, [markName]: !hasMark }
     }));
     markDirty();
-  }, [editor, chipPopoverState.pos, markDirty]);
+  }, [isReadOnly, editor, chipPopoverState.pos, markDirty]);
 
   const handleSelectChipSlotPreset = useCallback((preset: MasterChipRolePreset) => {
     const attrs = chipPopoverState.attrs;
     const chipPos = chipPopoverState.pos;
-    if (!editor || chipPos === null || !attrs || attrs.source !== 'master' || !attrs.slotId) return;
+    if (isReadOnly || !editor || chipPos === null || !attrs || attrs.source !== 'master' || !attrs.slotId) return;
 
     const currentSlot = masterSlots.find(s => s.id === attrs.slotId);
     if (!currentSlot) return;
@@ -1988,7 +1990,7 @@ export default function ContractBuilder({
 
     markDirty();
     setDocTick(t => t + 1);
-  }, [editor, chipPopoverState.attrs, chipPopoverState.pos, masterSlots, masterLists, recordsByListCode, markDirty]);
+  }, [isReadOnly, editor, chipPopoverState.attrs, chipPopoverState.pos, masterSlots, masterLists, recordsByListCode, markDirty]);
 
   const handleSelectNavChip = useCallback((item: NavigatorChipItem) => {
     setActiveNavKey(item.navKey);
@@ -1999,7 +2001,7 @@ export default function ContractBuilder({
       el.scrollIntoView({ behavior: 'auto', block: 'center' });
     }
 
-    if (!isReadOnly && editor) {
+    if (!previewMode && editor) {
       requestAnimationFrame(() => {
         let foundPos: number | null = null;
         let foundAttrs: MergeChipAttrs | null = null;
@@ -2055,9 +2057,10 @@ export default function ContractBuilder({
       setHighlightedChipKey(null);
       highlightTimerRef.current = null;
     }, 2200);
-  }, [editor, isReadOnly]);
+  }, [editor, previewMode]);
 
   const handleUpdateSlot = useCallback((slotId: string, patch: Partial<ContractMasterSlot>) => {
+    if (isReadOnly) return;
     const cleanNewLabel = typeof patch.label === 'string' ? patch.label.trim() : '';
     const prevSlot = masterSlots.find(s => s.id === slotId);
     setMasterSlots(prev =>
@@ -2083,7 +2086,7 @@ export default function ContractBuilder({
       }
     }
     markDirty();
-  }, [editor, masterSlots, markDirty]);
+  }, [isReadOnly, editor, masterSlots, markDirty]);
 
   const editorContextValue = useMemo(() => ({
     previewMode,
@@ -2091,7 +2094,7 @@ export default function ContractBuilder({
     hardBreakLayouts,
     resolveChipPreview,
     onChipClick: (attrs: MergeChipAttrs, getPos: () => number | undefined, rect: DOMRect, marks: MergeChipMarks) => {
-      if (isReadOnly) return;
+      if (previewMode) return;
       const pos = typeof getPos === 'function' ? getPos() : undefined;
       setSelectionBubble(null);
       setActiveNavKey(attrs.chipId ? `chip:${attrs.chipId}` : null);
@@ -2103,7 +2106,7 @@ export default function ContractBuilder({
         pos: pos ?? null
       });
     }
-  }), [previewMode, highlightedChipKey, hardBreakLayouts, resolveChipPreview, isReadOnly]);
+  }), [previewMode, highlightedChipKey, hardBreakLayouts, resolveChipPreview]);
 
   const standardFooterOverride = useMemo(
     () =>
@@ -3321,7 +3324,8 @@ export default function ContractBuilder({
 
       {/* Inline Chip Popover */}
       <ChipInlinePopover
-        isOpen={chipPopoverState.isOpen}
+        isOpen={chipPopoverState.isOpen && !previewMode}
+        readOnly={isReadOnly}
         anchorRect={chipPopoverState.anchorRect}
         chipAttrs={chipPopoverState.attrs}
         chipMarks={chipPopoverState.marks}
@@ -3345,7 +3349,7 @@ export default function ContractBuilder({
           });
         }}
         onUpdateChipAttrs={(patch) => {
-          if (!editor || chipPopoverState.pos === null || !chipPopoverState.attrs) return;
+          if (isReadOnly || !editor || chipPopoverState.pos === null || !chipPopoverState.attrs) return;
           const nextAttrs = { ...chipPopoverState.attrs, ...patch };
           editor.chain().setNodeSelection(chipPopoverState.pos).updateAttributes('mergeField', nextAttrs).run();
           setChipPopoverState(prev => ({ ...prev, attrs: nextAttrs }));
@@ -3353,14 +3357,17 @@ export default function ContractBuilder({
         }}
         onToggleMark={handleToggleChipMark}
         onUpdateFieldDef={(key, patch) => {
+          if (isReadOnly) return;
           setFields(prev => prev.map(f => (f.key === key ? { ...f, ...patch } : f)));
           markDirty();
         }}
         onUpdateAutoFieldDef={(key, patch) => {
+          if (isReadOnly) return;
           setAutoFields(prev => prev.map(a => (a.key === key ? { ...a, ...patch } : a)));
           markDirty();
         }}
         onRenameLabel={(newLabel) => {
+          if (isReadOnly) return;
           const clean = newLabel.trim();
           if (!clean || !editor || !chipPopoverState.attrs) return;
           const { source, fieldKey } = chipPopoverState.attrs;
@@ -3403,10 +3410,12 @@ export default function ContractBuilder({
           setDocTick(t => t + 1);
         }}
         onChangeNumbering={(rule) => {
+          if (isReadOnly) return;
           setNumberingRule(rule);
           markDirty();
         }}
         onCreateNumberingField={(label) => {
+          if (isReadOnly) return null;
           const cleanLabel = label.trim();
           if (!cleanLabel) return null;
           const existing = fields.find(
@@ -3440,7 +3449,7 @@ export default function ContractBuilder({
         onSelectSlotPreset={handleSelectChipSlotPreset}
         onUpdateSlot={handleUpdateSlot}
         onReplaceChip={() => {
-          if (!editor || chipPopoverState.pos === null || !chipPopoverState.anchorRect) return;
+          if (isReadOnly || !editor || chipPopoverState.pos === null || !chipPopoverState.anchorRect) return;
           const pos = chipPopoverState.pos;
           const rect = chipPopoverState.anchorRect;
           const origText = chipPopoverState.attrs?.originalText || '';
@@ -3468,7 +3477,7 @@ export default function ContractBuilder({
           });
         }}
         onRemoveChip={() => {
-          if (!editor || chipPopoverState.pos === null) return;
+          if (isReadOnly || !editor || chipPopoverState.pos === null) return;
           const pos = chipPopoverState.pos;
           const removedSlotId =
             chipPopoverState.attrs?.source === 'master' ? chipPopoverState.attrs.slotId : undefined;

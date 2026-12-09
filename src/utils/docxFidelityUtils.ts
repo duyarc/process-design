@@ -34,6 +34,8 @@ interface NumberingLevelSpec {
   numFmt: string;
   lvlText: string;
   start: number;
+  indentLeftPt?: number;
+  firstLinePt?: number;
 }
 
 function escapeHtml(text: string): string {
@@ -410,13 +412,28 @@ function getStyleChain(styleId: string | null | undefined, styles: Map<string, P
   return chain;
 }
 
+function parseLvlInd(lvlEl: Element): { indentLeftPt?: number; firstLinePt?: number } {
+  const ind = firstChildW(firstChildW(lvlEl, 'pPr'), 'ind');
+  if (!ind) return {};
+  const out: { indentLeftPt?: number; firstLinePt?: number } = {};
+  const left = getWAttr(ind, 'left') || getWAttr(ind, 'start');
+  const fl = getWAttr(ind, 'firstLine');
+  const hang = getWAttr(ind, 'hanging');
+  if (left && !isNaN(Number(left))) out.indentLeftPt = twipsToPt(Number(left));
+  if (fl && !isNaN(Number(fl))) out.firstLinePt = twipsToPt(Number(fl));
+  if (hang && !isNaN(Number(hang))) out.firstLinePt = -twipsToPt(Number(hang));
+  return out;
+}
+
 function parseNumberingXml(xmlText: string | null): {
   numToAbstract: Map<string, string>;
   abstractLevels: Map<string, Map<number, NumberingLevelSpec>>;
+  numLevelOverrides: Map<string, Map<number, Partial<NumberingLevelSpec>>>;
 } {
   const numToAbstract = new Map<string, string>();
   const abstractLevels = new Map<string, Map<number, NumberingLevelSpec>>();
-  if (!xmlText) return { numToAbstract, abstractLevels };
+  const numLevelOverrides = new Map<string, Map<number, Partial<NumberingLevelSpec>>>();
+  if (!xmlText) return { numToAbstract, abstractLevels, numLevelOverrides };
 
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
   for (const abs of directChildrenW(doc.documentElement, 'abstractNum')) {
@@ -428,7 +445,7 @@ function parseNumberingXml(xmlText: string | null): {
       const numFmt = getWAttr(firstChildW(lvl, 'numFmt'), 'val') || 'decimal';
       const lvlText = getWAttr(firstChildW(lvl, 'lvlText'), 'val') || `%${ilvl + 1}.`;
       const start = parseInt(getWAttr(firstChildW(lvl, 'start'), 'val') || '1', 10) || 1;
-      lvlMap.set(ilvl, { numFmt, lvlText, start });
+      lvlMap.set(ilvl, { numFmt, lvlText, start, ...parseLvlInd(lvl) });
     }
     abstractLevels.set(absId, lvlMap);
   }
@@ -436,10 +453,29 @@ function parseNumberingXml(xmlText: string | null): {
   for (const numEl of directChildrenW(doc.documentElement, 'num')) {
     const numId = getWAttr(numEl, 'numId');
     const absId = getWAttr(firstChildW(numEl, 'abstractNumId'), 'val');
-    if (numId && absId) numToAbstract.set(numId, absId);
+    if (numId && absId) {
+      numToAbstract.set(numId, absId);
+      const overrideMap = new Map<number, Partial<NumberingLevelSpec>>();
+      for (const ov of directChildrenW(numEl, 'lvlOverride')) {
+        const ilvl = parseInt(getWAttr(ov, 'ilvl') || '0', 10);
+        const startOv = getWAttr(firstChildW(ov, 'startOverride'), 'val');
+        const ovLvl = firstChildW(ov, 'lvl');
+        const patch: Partial<NumberingLevelSpec> = ovLvl
+          ? {
+              numFmt: getWAttr(firstChildW(ovLvl, 'numFmt'), 'val') || undefined,
+              lvlText: getWAttr(firstChildW(ovLvl, 'lvlText'), 'val') || undefined,
+              start: parseInt(getWAttr(firstChildW(ovLvl, 'start'), 'val') || '', 10) || undefined,
+              ...parseLvlInd(ovLvl)
+            }
+          : {};
+        if (startOv && !isNaN(Number(startOv))) patch.start = Number(startOv);
+        overrideMap.set(ilvl, patch);
+      }
+      if (overrideMap.size > 0) numLevelOverrides.set(numId, overrideMap);
+    }
   }
 
-  return { numToAbstract, abstractLevels };
+  return { numToAbstract, abstractLevels, numLevelOverrides };
 }
 
 function readBorderNode(el: Element | null | undefined): BorderSpec | null {
@@ -606,7 +642,7 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
     if (!body) throw new Error('Missing w:body');
 
     const { styles, defaultFontName, defaultFontSizePt, defaultLineHeight } = parseStylesXml(stylesXml);
-    const { numToAbstract, abstractLevels } = parseNumberingXml(numberingXml);
+    const { numToAbstract, abstractLevels, numLevelOverrides } = parseNumberingXml(numberingXml);
     const mediaCache = new Map<string, string>();
     const hfPartCache = new Map<string, string>();
 
@@ -671,7 +707,9 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
     // Track numbering counters cleanly per (numId + level)
     const numCounters = new Map<string, number>();
 
-    const nextNumberLabel = (pPrList: Array<Element | null | undefined>): string | null => {
+    const nextNumberLabel = (
+      pPrList: Array<Element | null | undefined>
+    ): { label: string; indentLeftPt?: number; firstLinePt?: number } | null => {
       let numId: string | null = null;
       let ilvl = 0;
       for (const pPr of pPrList) {
@@ -686,7 +724,18 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
 
       const absId = numToAbstract.get(numId);
       const lvlMap = absId ? abstractLevels.get(absId) : undefined;
-      const spec = lvlMap?.get(ilvl);
+      const ovMap = numLevelOverrides.get(numId);
+      const baseSpec = lvlMap?.get(ilvl);
+      const ovSpec = ovMap?.get(ilvl);
+      const spec: NumberingLevelSpec | undefined = baseSpec || ovSpec
+        ? {
+            numFmt: ovSpec?.numFmt ?? baseSpec?.numFmt ?? 'decimal',
+            lvlText: ovSpec?.lvlText ?? baseSpec?.lvlText ?? `%${ilvl + 1}.`,
+            start: ovSpec?.start ?? baseSpec?.start ?? 1,
+            indentLeftPt: ovSpec?.indentLeftPt ?? baseSpec?.indentLeftPt,
+            firstLinePt: ovSpec?.firstLinePt ?? baseSpec?.firstLinePt
+          }
+        : undefined;
 
       // Reset deeper levels
       for (const k of Array.from(numCounters.keys())) {
@@ -702,19 +751,54 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
       const nextVal = (numCounters.get(key) ?? startVal - 1) + 1;
       numCounters.set(key, nextVal);
 
-      if (!spec) return `${nextVal}.`;
-      if (spec.numFmt === 'bullet') return '•';
+      if (!spec) return { label: `${nextVal}.` };
+      if (spec.numFmt === 'bullet') {
+        const rawBullet = (spec.lvlText || '').trim();
+        const label = rawBullet && !/[\uE000-\uF8FF]/.test(rawBullet) ? rawBullet : '•';
+        return { label, indentLeftPt: spec.indentLeftPt, firstLinePt: spec.firstLinePt };
+      }
 
       let formatted = spec.lvlText || `%${ilvl + 1}.`;
       for (let d = 0; d <= ilvl; d++) {
-        const lvSpec = lvlMap?.get(d);
-        const lvVal = numCounters.get(`${numId}:${d}`) ?? lvSpec?.start ?? 1;
+        const dBase = lvlMap?.get(d);
+        const dOv = ovMap?.get(d);
+        const lvVal = numCounters.get(`${numId}:${d}`) ?? dOv?.start ?? dBase?.start ?? 1;
+        const lvFmt = dOv?.numFmt ?? dBase?.numFmt ?? 'decimal';
         const token = `%${d + 1}`;
         if (formatted.includes(token)) {
-          formatted = formatted.replace(token, formatCounter(lvVal, lvSpec?.numFmt || 'decimal'));
+          formatted = formatted.replace(token, formatCounter(lvVal, lvFmt));
         }
       }
-      return formatted.trim() || `${nextVal}.`;
+      return {
+        label: formatted.trim() || `${nextVal}.`,
+        indentLeftPt: spec.indentLeftPt,
+        firstLinePt: spec.firstLinePt
+      };
+    };
+
+    const startsWithLeadingTab = (pEl: Element): boolean => {
+      const inspectContainer = (container: Element): boolean | null => {
+        for (let i = 0; i < container.children.length; i++) {
+          const ch = container.children[i];
+          if (ch.localName === 'pPr' || ch.localName === 'del') continue;
+          if (ch.localName === 'r') {
+            for (let k = 0; k < ch.children.length; k++) {
+              const rn = ch.children[k];
+              if (rn.localName === 'tab') return true;
+              if (rn.localName === 't' && (rn.textContent || '').length > 0) return false;
+              if (rn.localName === 'br') return false;
+            }
+          } else if (ch.localName === 'sdt') {
+            const res = inspectContainer(firstChildW(ch, 'sdtContent') || ch);
+            if (res !== null) return res;
+          } else if (ch.localName === 'hyperlink' || ch.localName === 'ins' || ch.localName === 'smartTag') {
+            const res = inspectContainer(ch);
+            if (res !== null) return res;
+          }
+        }
+        return null;
+      };
+      return inspectContainer(pEl) === true;
     };
 
     const formatRunHtml = (
@@ -757,14 +841,18 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
       else if (styleName === 'heading 2') tag = 'h2';
       else if (styleName === 'heading 3') tag = 'h3';
 
-      // Alignment
+      const numInfo = nextNumberLabel(pPrChain);
+      const numLabel = numInfo?.label || null;
+
+      // Alignment & Spacing & Indentation (seed indents from numbering level before style/direct pPr overrides)
       let jc: string | null = null;
       let marginTopPt: number | null = null;
       let marginBottomPt: number | null = inTableCell ? 2 : null;
       let lineHeight: number | null = null;
-      let indentLeftPt: number | null = null;
-      let firstLinePt: number | null = null;
+      let indentLeftPt: number | null = typeof numInfo?.indentLeftPt === 'number' ? numInfo.indentLeftPt : null;
+      let firstLinePt: number | null = typeof numInfo?.firstLinePt === 'number' ? numInfo.firstLinePt : null;
       let pageBreakBefore = false;
+      const tabPosMap = new Map<number, true>();
 
       for (const pPr of pPrChain) {
         if (!pPr) continue;
@@ -797,17 +885,49 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
           if (fl && !isNaN(Number(fl))) firstLinePt = twipsToPt(Number(fl));
           if (hang && !isNaN(Number(hang))) firstLinePt = -twipsToPt(Number(hang));
         }
+
+        const tabsEl = firstChildW(pPr, 'tabs');
+        if (tabsEl) {
+          for (const t of directChildrenW(tabsEl, 'tab')) {
+            const val = (getWAttr(t, 'val') || 'left').toLowerCase();
+            const pos = parseInt(getWAttr(t, 'pos') || '', 10);
+            if (isNaN(pos)) continue;
+            if (val === 'clear') tabPosMap.delete(pos);
+            else if (val !== 'bar') tabPosMap.set(pos, true);
+          }
+        }
       }
 
-      const numLabel = nextNumberLabel(pPrChain);
-      if (numLabel && !indentLeftPt) {
+      if (numLabel && indentLeftPt === null) {
         indentLeftPt = 18;
+      }
+      if (indentLeftPt !== null && indentLeftPt < 0) {
+        indentLeftPt = 0;
+      }
+
+      const allTabStopsPt = Array.from(tabPosMap.keys()).sort((a, b) => a - b).map(twipsToPt);
+      const positiveStopsAttr = allTabStopsPt.filter(p => p > 0).join(',');
+
+      let consumeFirstLeadingTab = false;
+      const effLeft = indentLeftPt ?? 0;
+      if (firstLinePt !== null && effLeft + firstLinePt < 0) {
+        const startPosPt = effLeft + firstLinePt;
+        if (startsWithLeadingTab(pEl)) {
+          const nextStopPt =
+            allTabStopsPt.find(s => s > startPosPt + 0.5) ?? Math.ceil((startPosPt + 0.5) / 36) * 36;
+          const resolvedStartPt = Math.max(0, nextStopPt);
+          firstLinePt = Math.round((resolvedStartPt - effLeft) * 10) / 10;
+          consumeFirstLeadingTab = true;
+        } else {
+          firstLinePt = effLeft > 0 ? -effLeft : 0;
+        }
       }
 
       // Walk runs & hyperlinks inside <w:p>
       let beforeHtml = pageBreakBefore ? '<div data-page-break="true"></div>' : '';
       let afterHtml = '';
       const segments: string[] = [];
+      let seenVisibleInline = false;
 
       const processRun = (rEl: Element, insideHyperlink = false) => {
         const rPrDirect = firstChildW(rEl, 'rPr');
@@ -830,9 +950,21 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
         for (let cIdx = 0; cIdx < rEl.children.length; cIdx++) {
           const node = rEl.children[cIdx];
           if (node.localName === 't' || node.localName === 'delText') {
-            if (node.localName === 't') runBuffer += node.textContent || '';
+            if (node.localName === 't') {
+              const txt = node.textContent || '';
+              if (txt.length > 0) seenVisibleInline = true;
+              runBuffer += txt;
+            }
           } else if (node.localName === 'tab') {
-            runBuffer += '    ';
+            if (consumeFirstLeadingTab && !seenVisibleInline) {
+              consumeFirstLeadingTab = false;
+              continue;
+            }
+            flushRunText();
+            seenVisibleInline = true;
+            segments.push(
+              `<span data-docx-tab="true"${positiveStopsAttr ? ` data-tab-stops="${positiveStopsAttr}"` : ''}>&#8203;</span>`
+            );
           } else if (node.localName === 'br') {
             const brType = (getWAttr(node, 'type') || '').toLowerCase();
             if (brType === 'page') {
@@ -844,6 +976,7 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
               }
             } else {
               flushRunText();
+              seenVisibleInline = true;
               segments.push('<br />');
             }
           }
@@ -868,6 +1001,15 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
       };
 
       walkInlineContainer(pEl, false);
+
+      // Strip trailing tab spacers at paragraph end so trailing Word tabs do not cause phantom line wraps
+      while (segments.length > 0 && segments[segments.length - 1].startsWith('<span data-docx-tab="true"')) {
+        segments.pop();
+      }
+
+      if (segments.length === 0 && !beforeHtml && !afterHtml && firstChildW(firstChildW(pPrDirect, 'rPr'), 'del')) {
+        return '';
+      }
 
       const innerContent = segments.join('');
       if (!innerContent && afterHtml === '' && beforeHtml) {

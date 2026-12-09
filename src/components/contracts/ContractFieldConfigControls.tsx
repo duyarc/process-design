@@ -28,6 +28,7 @@ export interface ContractFieldConfigControlsProps {
   defaultToday?: boolean;
   optionsText: string;
   isBuiltinManualField?: boolean;
+  readOnly?: boolean;
   betweenSlot?: ReactNode;
   onChangeType: (nextType: ContractManualFieldType) => void;
   onToggleRequired: () => void;
@@ -47,6 +48,7 @@ export default function ContractFieldConfigControls({
   defaultToday = false,
   optionsText,
   isBuiltinManualField = false,
+  readOnly = false,
   betweenSlot,
   onChangeType,
   onToggleRequired,
@@ -80,7 +82,7 @@ export default function ContractFieldConfigControls({
                   title={item.label}
                   aria-label={item.label}
                   aria-pressed={isActive}
-                  onClick={() => onChangeType(item.value)}
+                  onClick={readOnly ? undefined : () => onChangeType(item.value)}
                   style={{
                     width: '26px',
                     height: '24px',
@@ -92,7 +94,7 @@ export default function ContractFieldConfigControls({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    cursor: 'pointer',
+                    cursor: readOnly ? 'default' : 'pointer',
                     padding: 0,
                     margin: 0
                   }}
@@ -111,7 +113,7 @@ export default function ContractFieldConfigControls({
           aria-pressed={required}
           aria-label={required ? 'Required' : 'Optional'}
           title={required ? 'Required' : 'Optional'}
-          onClick={onToggleRequired}
+          onClick={readOnly ? undefined : onToggleRequired}
           style={{
             width: '28px',
             height: '28px',
@@ -122,7 +124,7 @@ export default function ContractFieldConfigControls({
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            cursor: 'pointer',
+            cursor: readOnly ? 'default' : 'pointer',
             padding: 0,
             margin: 0,
             flexShrink: 0
@@ -141,10 +143,18 @@ export default function ContractFieldConfigControls({
             <input
               type="text"
               aria-label="Options"
+              readOnly={readOnly}
               value={optionsText}
-              placeholder="Options: Option 1, Option 2..."
-              onChange={(e) => onChangeOptionsText(e.target.value)}
-              style={{ width: '100%', height: '32px', fontSize: '0.79rem', padding: '0 0.5rem', boxSizing: 'border-box' }}
+              placeholder={readOnly ? 'None' : 'Options: Option 1, Option 2...'}
+              onChange={readOnly ? undefined : (e) => onChangeOptionsText(e.target.value)}
+              style={{
+                width: '100%',
+                height: '32px',
+                fontSize: '0.79rem',
+                padding: '0 0.5rem',
+                boxSizing: 'border-box',
+                ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
+              }}
             />
           )}
 
@@ -153,25 +163,30 @@ export default function ContractFieldConfigControls({
               type={type === 'phone' ? 'tel' : 'text'}
               inputMode={type === 'phone' ? 'tel' : undefined}
               aria-label="Default Value"
+              readOnly={readOnly}
               value={defaultValue}
-              disabled={type === 'date' && defaultToday}
-              placeholder={type === 'date' && defaultToday ? 'Today' : 'Optional'}
-              onChange={(e) =>
-                onChangeDefaultValue(type === 'phone' ? sanitizePhoneInput(e.target.value) : e.target.value)
+              disabled={!readOnly && type === 'date' && defaultToday}
+              placeholder={type === 'date' && defaultToday ? 'Today' : readOnly ? 'None' : 'Optional'}
+              onChange={
+                readOnly
+                  ? undefined
+                  : (e) =>
+                      onChangeDefaultValue(type === 'phone' ? sanitizePhoneInput(e.target.value) : e.target.value)
               }
               style={{
                 width: '100%',
                 height: '32px',
                 boxSizing: 'border-box',
                 fontSize: '0.79rem',
-                padding: type === 'date' ? '0 3.4rem 0 0.5rem' : '0 3.5rem 0 0.5rem'
+                padding: type === 'date' ? '0 3.4rem 0 0.5rem' : '0 3.5rem 0 0.5rem',
+                ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
               }}
             />
             {type === 'date' ? (
               <button
                 type="button"
                 aria-pressed={defaultToday}
-                onClick={onToggleDefaultToday}
+                onClick={readOnly ? undefined : onToggleDefaultToday}
                 style={{
                   position: 'absolute',
                   right: '5px',
@@ -184,7 +199,7 @@ export default function ContractFieldConfigControls({
                   border: 'none',
                   background: defaultToday ? 'rgba(16, 163, 163, 0.12)' : 'var(--neutral-bg)',
                   color: defaultToday ? 'var(--primary)' : 'var(--text-muted)',
-                  cursor: 'pointer',
+                  cursor: readOnly ? 'default' : 'pointer',
                   margin: 0
                 }}
               >

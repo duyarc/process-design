@@ -321,10 +321,13 @@ export const DocxBlockAttributesExtension = Extension.create({
               const n = parseFloat(raw);
               return isNaN(n) ? null : n;
             },
-            renderHTML: attrs =>
-              typeof attrs.firstLinePt === 'number' && attrs.firstLinePt !== 0
-                ? { 'data-fi': String(attrs.firstLinePt), style: `text-indent: ${attrs.firstLinePt}pt` }
-                : {}
+            renderHTML: attrs => {
+              if (typeof attrs.firstLinePt !== 'number' || attrs.firstLinePt === 0) return {};
+              const il = typeof attrs.indentLeftPt === 'number' && attrs.indentLeftPt > 0 ? attrs.indentLeftPt : 0;
+              const clampedFi = attrs.firstLinePt < -il ? -il : attrs.firstLinePt;
+              if (clampedFi === 0) return {};
+              return { 'data-fi': String(clampedFi), style: `text-indent: ${clampedFi}pt` };
+            }
           },
           listPrefix: {
             default: null,
@@ -638,6 +641,137 @@ export const A4PaginationExtension = Extension.create({
   }
 });
 
+const docxTabAlignPluginKey = new PluginKey('docxTabAlign');
+const DOCX_PT_TO_PX = 96 / 72;
+
+/**
+ * Inline Word tab-stop node that measures paragraph tab stops in DOM coordinates
+ * so label/colon columns align cleanly without collapsing to single spaces.
+ */
+export const DocxTabExtension = Node.create({
+  name: 'docxTab',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: false,
+
+  addAttributes() {
+    return {
+      stops: {
+        default: '',
+        parseHTML: el => el.getAttribute('data-tab-stops') || '',
+        renderHTML: attrs => (attrs.stops ? { 'data-tab-stops': String(attrs.stops) } : {})
+      }
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'span[data-docx-tab]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'span',
+      mergeAttributes(HTMLAttributes, {
+        'data-docx-tab': 'true',
+        class: 'docx-tab-stop',
+        contenteditable: 'false'
+      }),
+      '\u200B'
+    ];
+  },
+
+  renderText() {
+    return '\t';
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: docxTabAlignPluginKey,
+        view(editorView) {
+          let rafId = 0;
+
+          const alignTabs = () => {
+            rafId = 0;
+            const root = editorView.dom;
+            if (!root || !root.isConnected) return;
+            const tabs = root.querySelectorAll<HTMLElement>('span[data-docx-tab="true"]');
+            if (tabs.length === 0) return;
+
+            const byBlock = new Map<HTMLElement, HTMLElement[]>();
+            tabs.forEach(tabEl => {
+              const block = tabEl.closest('p, h1, h2, h3, td, th') as HTMLElement | null;
+              if (!block) return;
+              const arr = byBlock.get(block);
+              if (arr) arr.push(tabEl);
+              else byBlock.set(block, [tabEl]);
+            });
+
+            byBlock.forEach((blockTabs, block) => {
+              const blockRect = block.getBoundingClientRect();
+              if (blockRect.width <= 0) return;
+              const cs = window.getComputedStyle(block);
+              const padRight = parseFloat(cs.paddingRight || '0') || 0;
+              const originX = blockRect.left;
+              const contentRight = blockRect.right - padRight;
+
+              for (const tabEl of blockTabs) {
+                const rawStopsAttr = tabEl.getAttribute('data-tab-stops') || '';
+                const rawStopsPx = rawStopsAttr
+                  ? rawStopsAttr
+                      .split(',')
+                      .map(v => parseFloat(v) * DOCX_PT_TO_PX)
+                      .filter(n => Number.isFinite(n) && n > 0)
+                  : [];
+
+                const tabLeft = tabEl.getBoundingClientRect().left;
+                const relX = Math.max(0, tabLeft - originX);
+                const targetX =
+                  rawStopsPx.find(s => s >= relX + 8) ?? Math.ceil((relX + 8) / 48) * 48;
+                const maxAvail = Math.max(8, contentRight - tabLeft - 8);
+                const widthPx = Math.round(Math.max(8, Math.min(targetX - relX, maxAvail)));
+                const nextWidth = `${widthPx}px`;
+                if (tabEl.style.width !== nextWidth) {
+                  tabEl.style.width = nextWidth;
+                }
+              }
+            });
+          };
+
+          const scheduleAlign = () => {
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(alignTabs);
+          };
+
+          scheduleAlign();
+          if (typeof document !== 'undefined' && document.fonts?.ready) {
+            document.fonts.ready.then(scheduleAlign).catch(() => {});
+          }
+
+          let ro: ResizeObserver | null = null;
+          if (typeof ResizeObserver !== 'undefined') {
+            ro = new ResizeObserver(scheduleAlign);
+            ro.observe(editorView.dom);
+          }
+
+          return {
+            update(view, prevState) {
+              if (view.state.doc !== prevState.doc) {
+                scheduleAlign();
+              }
+            },
+            destroy() {
+              if (rafId) cancelAnimationFrame(rafId);
+              ro?.disconnect();
+            }
+          };
+        }
+      })
+    ];
+  }
+});
+
 /**
  * Shared CSS rules for centered multi-section A4/Landscape Word fidelity rendering across Builder & Filler.
  */
@@ -680,6 +814,13 @@ export const CONTRACT_CANVAS_CSS = `
   .contract-canvas-stage .ProseMirror p[data-docx-num]::before {
     content: attr(data-docx-num) " ";
     font-weight: inherit;
+  }
+  .contract-canvas-stage .ProseMirror span[data-docx-tab="true"] {
+    display: inline-block;
+    width: 24px;
+    height: 1px;
+    vertical-align: baseline;
+    pointer-events: none;
   }
   .contract-canvas-stage .ProseMirror h1,
   .contract-canvas-stage .ProseMirror h2,

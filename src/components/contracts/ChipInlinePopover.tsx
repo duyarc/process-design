@@ -59,6 +59,7 @@ interface ChipInlinePopoverProps {
   numberingRule: NumberingRule;
   isChildTemplate?: boolean;
   parentPreviewNumber?: string;
+  readOnly?: boolean;
   onClose: () => void;
   onUpdateChipAttrs: (patch: Partial<MergeChipAttrs>) => void;
   onToggleMark: (mark: 'bold' | 'italic' | 'underline') => void;
@@ -90,6 +91,7 @@ export default function ChipInlinePopover({
   numberingRule,
   isChildTemplate = false,
   parentPreviewNumber,
+  readOnly = false,
   onClose,
   onUpdateChipAttrs,
   onToggleMark,
@@ -157,8 +159,9 @@ export default function ChipInlinePopover({
   if (!isOpen || !anchorRect || !chipAttrs) return null;
 
   const canRenameLabel =
-    (chipAttrs.source === 'field' && Boolean(fieldDef) && !isBuiltinManualField) ||
-    ((chipAttrs.source === 'formula' || chipAttrs.source === 'currency_words') && Boolean(autoDef));
+    !readOnly &&
+    ((chipAttrs.source === 'field' && Boolean(fieldDef) && !isBuiltinManualField) ||
+      ((chipAttrs.source === 'formula' || chipAttrs.source === 'currency_words') && Boolean(autoDef)));
 
   const commitLabelRename = () => {
     const trimmed = labelDraft.trim();
@@ -297,7 +300,7 @@ export default function ChipInlinePopover({
     background: active ? 'var(--neutral-bg)' : 'transparent',
     color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
     fontSize: '0.76rem',
-    cursor: 'pointer',
+    cursor: readOnly ? 'default' : 'pointer',
     margin: 0,
     padding: 0,
     display: 'inline-flex',
@@ -331,10 +334,14 @@ export default function ChipInlinePopover({
                 title={item.label}
                 aria-label={item.label}
                 aria-pressed={isActive}
-                onClick={() => {
-                  setTextTransform(item.value);
-                  onUpdateChipAttrs({ textTransform: item.value });
-                }}
+                onClick={
+                  readOnly
+                    ? undefined
+                    : () => {
+                        setTextTransform(item.value);
+                        onUpdateChipAttrs({ textTransform: item.value });
+                      }
+                }
                 style={{
                   height: '24px',
                   padding: '0 0.6rem',
@@ -345,7 +352,7 @@ export default function ChipInlinePopover({
                   boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
                   fontSize: '0.74rem',
                   fontWeight: isActive ? 600 : 500,
-                  cursor: 'pointer',
+                  cursor: readOnly ? 'default' : 'pointer',
                   margin: 0
                 }}
               >
@@ -359,13 +366,30 @@ export default function ChipInlinePopover({
       {isDateField && (
         <select
           aria-label="Date Format"
+          disabled={readOnly}
           value={dateFormat}
-          onChange={(e) => {
-            const next = e.target.value as DateDisplayFormat;
-            setDateFormat(next);
-            onUpdateChipAttrs({ dateFormat: next });
+          onChange={
+            readOnly
+              ? undefined
+              : (e) => {
+                  const next = e.target.value as DateDisplayFormat;
+                  setDateFormat(next);
+                  onUpdateChipAttrs({ dateFormat: next });
+                }
+          }
+          style={{
+            height: '30px',
+            fontSize: '0.78rem',
+            padding: '0 0.45rem',
+            ...(readOnly
+              ? {
+                  background: 'var(--neutral-bg)',
+                  color: 'var(--text-primary)',
+                  opacity: 1,
+                  cursor: 'default'
+                }
+              : {})
           }}
-          style={{ height: '30px', fontSize: '0.78rem', padding: '0 0.45rem' }}
         >
           <option value="dd/mm/yyyy">DD/MM/YYYY</option>
           <option value="vn_short">DD tháng MM năm YYYY</option>
@@ -384,7 +408,7 @@ export default function ChipInlinePopover({
         type="button"
         aria-label="Bold"
         aria-pressed={chipMarks.bold}
-        onClick={() => onToggleMark('bold')}
+        onClick={readOnly ? undefined : () => onToggleMark('bold')}
         style={{ ...markButtonStyle(chipMarks.bold), fontWeight: 700 }}
       >
         B
@@ -393,7 +417,7 @@ export default function ChipInlinePopover({
         type="button"
         aria-label="Italic"
         aria-pressed={chipMarks.italic}
-        onClick={() => onToggleMark('italic')}
+        onClick={readOnly ? undefined : () => onToggleMark('italic')}
         style={{ ...markButtonStyle(chipMarks.italic), fontStyle: 'italic', fontFamily: 'serif' }}
       >
         I
@@ -402,7 +426,7 @@ export default function ChipInlinePopover({
         type="button"
         aria-label="Underline"
         aria-pressed={chipMarks.underline}
-        onClick={() => onToggleMark('underline')}
+        onClick={readOnly ? undefined : () => onToggleMark('underline')}
         style={{ ...markButtonStyle(chipMarks.underline), textDecoration: 'underline' }}
       >
         U
@@ -502,6 +526,7 @@ export default function ChipInlinePopover({
             defaultToday={Boolean(fieldDef.defaultToday)}
             optionsText={optionsDraft}
             isBuiltinManualField={isBuiltinManualField}
+            readOnly={readOnly}
             betweenSlot={chipFormatControls}
             onChangeType={(nextType) =>
               onUpdateFieldDef(fieldDef.key, {
@@ -541,7 +566,7 @@ export default function ChipInlinePopover({
                       key={item.value}
                       type="button"
                       aria-pressed={isActive}
-                      onClick={() => onSelectSlotPreset(isActive ? 'all' : item.value)}
+                      onClick={readOnly ? undefined : () => onSelectSlotPreset(isActive ? 'all' : item.value)}
                       style={{
                         flex: 1,
                         height: '24px',
@@ -553,7 +578,7 @@ export default function ChipInlinePopover({
                         boxShadow: isActive ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
                         fontSize: '0.73rem',
                         fontWeight: isActive ? 600 : 500,
-                        cursor: 'pointer',
+                        cursor: readOnly ? 'default' : 'pointer',
                         margin: 0
                       }}
                     >
@@ -563,10 +588,37 @@ export default function ChipInlinePopover({
                 })}
               </div>
             )}
-            {isMasterChip && masterSlot && onUpdateSlot && recordsByListCode && (() => {
+            {isMasterChip && masterSlot && recordsByListCode && (readOnly || onUpdateSlot) && (() => {
               const masterList =
                 masterLists.find(l => l.code.toLowerCase() === masterSlot.listCode.toLowerCase()) || null;
               const recs = recordsByListCode[masterSlot.listCode.toLowerCase()] || [];
+              if (readOnly) {
+                const selectedRec = masterSlot.defaultRecordId
+                  ? recs.find(r => r.id === masterSlot.defaultRecordId) || null
+                  : null;
+                const defaultLabel = selectedRec ? formatSlotRecordOptionLabel(selectedRec, masterList) : '';
+                return (
+                  <div
+                    aria-label={`Default record for ${masterSlot.label}`}
+                    style={{
+                      width: '100%',
+                      minHeight: '30px',
+                      fontSize: '0.78rem',
+                      padding: '0.32rem 0.5rem',
+                      borderRadius: '6px',
+                      border: '1px solid var(--neutral-border)',
+                      background: 'var(--neutral-bg)',
+                      color: defaultLabel ? 'var(--text-primary)' : 'var(--text-muted)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      boxSizing: 'border-box',
+                      userSelect: 'text'
+                    }}
+                  >
+                    {defaultLabel ? `Default: ${defaultLabel}` : 'Default: None'}
+                  </div>
+                );
+              }
               const defaultFilter = filterSlotRecordsByRelation(
                 masterSlot,
                 masterSlots,
@@ -584,7 +636,7 @@ export default function ChipInlinePopover({
                 <select
                   aria-label={`Default record for ${masterSlot.label}`}
                   value={masterSlot.defaultRecordId || ''}
-                  onChange={(e) => onUpdateSlot(masterSlot.id, { defaultRecordId: e.target.value || null })}
+                  onChange={(e) => onUpdateSlot?.(masterSlot.id, { defaultRecordId: e.target.value || null })}
                   style={{
                     width: '100%',
                     height: '30px',
@@ -634,15 +686,21 @@ export default function ChipInlinePopover({
               <input
                 ref={exprInputRef}
                 type="text"
+                readOnly={readOnly}
                 value={expr}
-                onFocus={() => setExprFocused(true)}
-                onBlur={() => setExprFocused(false)}
-                onChange={(e) => onUpdateAutoFieldDef(autoDef.key, { expression: e.target.value })}
+                onFocus={readOnly ? undefined : () => setExprFocused(true)}
+                onBlur={readOnly ? undefined : () => setExprFocused(false)}
+                onChange={readOnly ? undefined : (e) => onUpdateAutoFieldDef(autoDef.key, { expression: e.target.value })}
                 placeholder="e.g. area_ha * unit_price * 12"
-                style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem', fontFamily: 'monospace' }}
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.35rem 0.5rem',
+                  fontFamily: 'monospace',
+                  ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
+                }}
               />
 
-              {numericVariables.length > 0 ? (
+              {!readOnly && (numericVariables.length > 0 ? (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '0.35rem' }}>
                   {numericVariables.map(v => (
                     <button
@@ -673,9 +731,9 @@ export default function ChipInlinePopover({
                 <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.3rem' }}>
                   No number/currency fields yet
                 </div>
-              )}
+              ))}
 
-              {exprFocused && (
+              {!readOnly && exprFocused && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginTop: '0.3rem' }}>
                   {FORMULA_OPERATORS.map(op => (
                     <button
@@ -715,16 +773,32 @@ export default function ChipInlinePopover({
         {chipAttrs.source === 'currency_words' && autoDef && (
           <div>
             <label className="form-label" style={{ fontSize: '0.73rem', marginBottom: '0.2rem', display: 'block' }}>Source Amount Field</label>
-            <select
-              value={autoDef.sourceKey || ''}
-              onChange={(e) => onUpdateAutoFieldDef(autoDef.key, { sourceKey: e.target.value })}
-              style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem' }}
-            >
-              <option value="">— Select —</option>
-              {numericVariables.map(v => (
-                <option key={v.key} value={v.key}>{v.label}</option>
-              ))}
-            </select>
+            {readOnly ? (
+              <div
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.35rem 0.5rem',
+                  borderRadius: '6px',
+                  border: '1px solid var(--neutral-border)',
+                  background: 'var(--neutral-bg)',
+                  color: 'var(--text-primary)',
+                  userSelect: 'text'
+                }}
+              >
+                {numericVariables.find(v => v.key === autoDef.sourceKey)?.label || '—'}
+              </div>
+            ) : (
+              <select
+                value={autoDef.sourceKey || ''}
+                onChange={(e) => onUpdateAutoFieldDef(autoDef.key, { sourceKey: e.target.value })}
+                style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem' }}
+              >
+                <option value="">— Select —</option>
+                {numericVariables.map(v => (
+                  <option key={v.key} value={v.key}>{v.label}</option>
+                ))}
+              </select>
+            )}
           </div>
         )}
 
@@ -789,26 +863,44 @@ export default function ChipInlinePopover({
                 <input
                   ref={patternInputRef}
                   type="text"
+                  readOnly={readOnly}
                   value={numberingRule.pattern}
-                  onFocus={() => {
-                    setPatternFocused(true);
-                    syncPatternSelection();
-                  }}
-                  onSelect={syncPatternSelection}
-                  onClick={syncPatternSelection}
-                  onKeyUp={syncPatternSelection}
-                  onBlur={() => {
-                    syncPatternSelection();
-                    setPatternFocused(false);
-                  }}
-                  onChange={(e) => {
-                    syncPatternSelection();
-                    onChangeNumbering({ ...numberingRule, pattern: e.target.value });
-                  }}
+                  onFocus={
+                    readOnly
+                      ? undefined
+                      : () => {
+                          setPatternFocused(true);
+                          syncPatternSelection();
+                        }
+                  }
+                  onSelect={readOnly ? undefined : syncPatternSelection}
+                  onClick={readOnly ? undefined : syncPatternSelection}
+                  onKeyUp={readOnly ? undefined : syncPatternSelection}
+                  onBlur={
+                    readOnly
+                      ? undefined
+                      : () => {
+                          syncPatternSelection();
+                          setPatternFocused(false);
+                        }
+                  }
+                  onChange={
+                    readOnly
+                      ? undefined
+                      : (e) => {
+                          syncPatternSelection();
+                          onChangeNumbering({ ...numberingRule, pattern: e.target.value });
+                        }
+                  }
                   placeholder={isChildTemplate ? '{SEQ}' : '{SEQ:3}/{YYYY}/HD'}
-                  style={{ fontSize: '0.8rem', padding: '0.35rem 0.5rem', fontFamily: 'monospace' }}
+                  style={{
+                    fontSize: '0.8rem',
+                    padding: '0.35rem 0.5rem',
+                    fontFamily: 'monospace',
+                    ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
+                  }}
                 />
-                {(patternFocused || addingPatternInput) && (
+                {!readOnly && (patternFocused || addingPatternInput) && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', marginTop: '0.3rem', alignItems: 'center' }}>
                     {tokens.map(tok => (
                       <button
@@ -905,9 +997,21 @@ export default function ChipInlinePopover({
                 <div>
                   <label className="form-label" style={{ fontSize: '0.73rem', marginBottom: '0.2rem', display: 'block' }}>Reset</label>
                   <select
+                    disabled={readOnly}
                     value={numberingRule.resetCycle}
-                    onChange={(e) => onChangeNumbering({ ...numberingRule, resetCycle: e.target.value as NumberingResetCycle })}
-                    style={{ fontSize: '0.78rem', padding: '0.32rem 0.45rem' }}
+                    onChange={readOnly ? undefined : (e) => onChangeNumbering({ ...numberingRule, resetCycle: e.target.value as NumberingResetCycle })}
+                    style={{
+                      fontSize: '0.78rem',
+                      padding: '0.32rem 0.45rem',
+                      ...(readOnly
+                        ? {
+                            background: 'var(--neutral-bg)',
+                            color: 'var(--text-primary)',
+                            opacity: 1,
+                            cursor: 'default'
+                          }
+                        : {})
+                    }}
                   >
                     {(isChildTemplate || numberingRule.resetCycle === 'per_parent') && (
                       <option value="per_parent">Per parent</option>
@@ -922,9 +1026,14 @@ export default function ChipInlinePopover({
                   <input
                     type="number"
                     min={1}
+                    readOnly={readOnly}
                     value={numberingRule.nextSeq ?? 1}
-                    onChange={(e) => onChangeNumbering({ ...numberingRule, nextSeq: Math.max(1, parseInt(e.target.value, 10) || 1) })}
-                    style={{ fontSize: '0.8rem', padding: '0.32rem 0.45rem' }}
+                    onChange={readOnly ? undefined : (e) => onChangeNumbering({ ...numberingRule, nextSeq: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '0.32rem 0.45rem',
+                      ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
+                    }}
                   />
                 </div>
               </div>
@@ -933,43 +1042,51 @@ export default function ChipInlinePopover({
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem', gap: '0.5rem' }}>
                     <label className="form-label" style={{ fontSize: '0.73rem', margin: 0 }}>Series</label>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
-                      {(['PL', 'BB'] as const).map(code => {
-                        const isActive = activeSeries === code;
-                        return (
-                          <button
-                            key={code}
-                            type="button"
-                            onClick={() => onChangeNumbering({ ...numberingRule, seriesKey: code })}
-                            style={{
-                              border: 'none',
-                              background: 'transparent',
-                              fontFamily: 'monospace',
-                              fontSize: '0.72rem',
-                              fontWeight: isActive ? 600 : 500,
-                              color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
-                              cursor: 'pointer',
-                              padding: 0,
-                              margin: 0
-                            }}
-                            onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; }}
-                            onMouseLeave={e => {
-                              e.currentTarget.style.color = isActive ? 'var(--text-primary)' : 'var(--text-muted)';
-                            }}
-                          >
-                            {code}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {!readOnly && (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
+                        {(['PL', 'BB'] as const).map(code => {
+                          const isActive = activeSeries === code;
+                          return (
+                            <button
+                              key={code}
+                              type="button"
+                              onClick={() => onChangeNumbering({ ...numberingRule, seriesKey: code })}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                fontFamily: 'monospace',
+                                fontSize: '0.72rem',
+                                fontWeight: isActive ? 600 : 500,
+                                color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                                cursor: 'pointer',
+                                padding: 0,
+                                margin: 0
+                              }}
+                              onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-primary)'; }}
+                              onMouseLeave={e => {
+                                e.currentTarget.style.color = isActive ? 'var(--text-primary)' : 'var(--text-muted)';
+                              }}
+                            >
+                              {code}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                   <input
                     type="text"
+                    readOnly={readOnly}
                     value={numberingRule.seriesKey || ''}
-                    onChange={(e) => onChangeNumbering({ ...numberingRule, seriesKey: sanitizeSeriesKey(e.target.value) })}
+                    onChange={readOnly ? undefined : (e) => onChangeNumbering({ ...numberingRule, seriesKey: sanitizeSeriesKey(e.target.value) })}
                     placeholder="Own"
                     maxLength={12}
-                    style={{ fontSize: '0.8rem', padding: '0.32rem 0.5rem', fontFamily: 'monospace' }}
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '0.32rem 0.5rem',
+                      fontFamily: 'monospace',
+                      ...(readOnly ? { background: 'var(--neutral-bg)' } : {})
+                    }}
                   />
                 </div>
               )}
@@ -977,36 +1094,38 @@ export default function ChipInlinePopover({
           );
         })()}
 
-        <div style={{ borderTop: '1px solid var(--neutral-border)', paddingTop: '0.45rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={onReplaceChip}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-              border: 'none', background: 'transparent', color: 'var(--text-secondary)',
-              fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-primary)'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
-          >
-            <ArrowLeftRight size={13} />
-            <span>Replace</span>
-          </button>
-          <button
-            type="button"
-            onClick={onRemoveChip}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-              border: 'none', background: 'transparent', color: 'var(--text-muted)',
-              fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
-          >
-            <Trash2 size={13} />
-            <span>Remove</span>
-          </button>
-        </div>
+        {!readOnly && (
+          <div style={{ borderTop: '1px solid var(--neutral-border)', paddingTop: '0.45rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <button
+              type="button"
+              onClick={onReplaceChip}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                border: 'none', background: 'transparent', color: 'var(--text-secondary)',
+                fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-primary)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-secondary)'; }}
+            >
+              <ArrowLeftRight size={13} />
+              <span>Replace</span>
+            </button>
+            <button
+              type="button"
+              onClick={onRemoveChip}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                border: 'none', background: 'transparent', color: 'var(--text-muted)',
+                fontSize: '0.77rem', fontWeight: 500, cursor: 'pointer', padding: '0.2rem 0.25rem', margin: 0
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-muted)'; }}
+            >
+              <Trash2 size={13} />
+              <span>Remove</span>
+            </button>
+          </div>
+        )}
       </div>
     </>,
     document.body
