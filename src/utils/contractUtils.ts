@@ -1,8 +1,9 @@
 import type {
   ContractAutoFieldDef,
   ContractFieldDef,
-  ContractMasterSlot,
+   ContractMasterSlot,
   ContractPageSetup,
+  ContractPreviewData,
   ContractSlotRoleScope,
   ContractTemplate,
   DateDisplayFormat,
@@ -2251,4 +2252,74 @@ export function groupChipsIntoNavigatorRuns(
   });
 
   return runs;
+}
+
+/**
+ * Strips empty entries from ContractPreviewData so empty drafts normalize deterministically to `{}`.
+ */
+export function normalizeContractPreviewData(raw?: ContractPreviewData | null): ContractPreviewData {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: ContractPreviewData = {};
+  const docNum = typeof raw.documentNumber === 'string' ? raw.documentNumber.trim() : '';
+  if (docNum) out.documentNumber = docNum;
+  if (raw.manualDocumentNumber === true) out.manualDocumentNumber = true;
+  const docDate = typeof raw.documentDate === 'string' ? raw.documentDate.trim() : '';
+  if (docDate) out.documentDate = docDate;
+
+  if (raw.slotSelections && typeof raw.slotSelections === 'object') {
+    const cleanSlots: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.slotSelections)) {
+      const val = typeof v === 'string' ? v.trim() : '';
+      if (k && val) cleanSlots[k] = val;
+    }
+    if (Object.keys(cleanSlots).length > 0) out.slotSelections = cleanSlots;
+  }
+
+  if (raw.fieldValues && typeof raw.fieldValues === 'object') {
+    const cleanFields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.fieldValues)) {
+      const val = v !== undefined && v !== null ? String(v) : '';
+      if (k && val !== '') cleanFields[k] = val;
+    }
+    if (Object.keys(cleanFields).length > 0) out.fieldValues = cleanFields;
+  }
+
+  return out;
+}
+
+/**
+ * Returns true if ContractPreviewData holds at least one non-empty user test-fill entry.
+ */
+export function hasContractPreviewData(data?: ContractPreviewData | null): boolean {
+  const norm = normalizeContractPreviewData(data);
+  return Boolean(
+    norm.documentNumber ||
+      norm.manualDocumentNumber ||
+      norm.documentDate ||
+      (norm.slotSelections && Object.keys(norm.slotSelections).length > 0) ||
+      (norm.fieldValues && Object.keys(norm.fieldValues).length > 0)
+  );
+}
+
+/**
+ * Canonical structural equality check for two ContractPreviewData payloads.
+ */
+export function areContractPreviewDataEqual(
+  a?: ContractPreviewData | null,
+  b?: ContractPreviewData | null
+): boolean {
+  const na = normalizeContractPreviewData(a);
+  const nb = normalizeContractPreviewData(b);
+  if ((na.documentNumber || '') !== (nb.documentNumber || '')) return false;
+  if (Boolean(na.manualDocumentNumber) !== Boolean(nb.manualDocumentNumber)) return false;
+  if ((na.documentDate || '') !== (nb.documentDate || '')) return false;
+
+  const sameMap = (m1?: Record<string, string>, m2?: Record<string, string>) => {
+    const k1 = Object.keys(m1 || {});
+    const k2 = Object.keys(m2 || {});
+    if (k1.length !== k2.length) return false;
+    return k1.every(k => (m1?.[k] ?? '') === (m2?.[k] ?? ''));
+  };
+
+  return sameMap(na.slotSelections, nb.slotSelections) && sameMap(na.fieldValues, nb.fieldValues);
 }

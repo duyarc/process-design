@@ -784,6 +784,14 @@ export interface ContractFamilyMember {
   sortOrder: number;
 }
 
+export interface ContractPreviewData {
+  documentNumber?: string;
+  manualDocumentNumber?: boolean;
+  documentDate?: string;
+  slotSelections?: Record<string, string>;
+  fieldValues?: Record<string, string>;
+}
+
 export interface ContractTemplate {
   templateId: string;
   version: string;
@@ -800,6 +808,7 @@ export interface ContractTemplate {
   masterSlots: ContractMasterSlot[];
   fields: ContractFieldDef[];
   autoFields: ContractAutoFieldDef[];
+  previewData?: ContractPreviewData;
   revisionHistory: ContractTemplateRevision[];
   effectiveDate?: string | null;
   createdBy?: string | null;

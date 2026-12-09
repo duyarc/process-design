@@ -44,6 +44,7 @@ function mapTemplateRow(row) {
     masterSlots: parseJsonCol(row.master_slots ?? row.masterSlots, []),
     fields: parseJsonCol(row.fields, []),
     autoFields: parseJsonCol(row.auto_fields ?? row.autoFields, []),
+    previewData: parseJsonCol(row.preview_data ?? row.previewData, {}),
     revisionHistory: parseJsonCol(row.revision_history ?? row.revisionHistory, []),
     effectiveDate: row.effective_date ?? row.effectiveDate ?? null,
     createdBy: row.created_by ?? row.createdBy ?? null,
@@ -458,6 +459,7 @@ function createContractsModule({
 
         ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS parent_template_id TEXT DEFAULT NULL;
         ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS preview_data JSONB NOT NULL DEFAULT '{}'::jsonb;
 
         ALTER TABLE contract_templates ENABLE ROW LEVEL SECURITY;
         ALTER TABLE contract_records ENABLE ROW LEVEL SECURITY;
@@ -740,97 +742,6 @@ function createContractsModule({
     }
   });
 
-  // PATCH /api/contracts/templates/:templateId/parent
-  router.patch('/templates/:templateId/parent', guard('design_contracts'), async (req, res) => {
-    try {
-      await ensureContractsSchema();
-      const { templateId } = req.params;
-      const rawParent = req.body?.parentTemplateId;
-      const parentTemplateId = rawParent ? String(rawParent).trim() : null;
-      const explicitSortOrder = req.body?.sortOrder;
-
-      if (parentTemplateId === templateId) {
-        return res.status(400).json({ error: 'A template cannot attach to itself.' });
-      }
-
-      if (dbPool) {
-        const curRes = await dbPool.query(
-          'SELECT template_id FROM contract_templates WHERE template_id = $1 AND deleted_at IS NULL LIMIT 1',
-          [templateId]
-        );
-        if (curRes.rows.length === 0) return res.status(404).json({ error: 'Template not found' });
-
-        let nextSortOrder = Number.isFinite(Number(explicitSortOrder)) ? Number(explicitSortOrder) : 0;
-        if (parentTemplateId) {
-          const ownChildrenRes = await dbPool.query(
-            'SELECT template_id FROM contract_templates WHERE parent_template_id = $1 AND deleted_at IS NULL LIMIT 1',
-            [templateId]
-          );
-          if (ownChildrenRes.rows.length > 0) {
-            return res.status(400).json({ error: 'Templates that already have child documents cannot be attached under another contract.' });
-          }
-          const parentRes = await dbPool.query(
-            'SELECT template_id, parent_template_id FROM contract_templates WHERE template_id = $1 AND deleted_at IS NULL LIMIT 1',
-            [parentTemplateId]
-          );
-          if (parentRes.rows.length === 0) return res.status(404).json({ error: 'Parent contract template not found' });
-          if (parentRes.rows[0].parent_template_id) {
-            return res.status(400).json({ error: 'Cannot attach to a child document (max 2 levels).' });
-          }
-          if (explicitSortOrder === undefined || explicitSortOrder === null) {
-            const maxRes = await dbPool.query(
-              'SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM contract_templates WHERE parent_template_id = $1 AND deleted_at IS NULL',
-              [parentTemplateId]
-            );
-            nextSortOrder = (Number(maxRes.rows[0]?.max_sort) || 0) + 1;
-          }
-        }
-
-        await dbPool.query(
-          'UPDATE contract_templates SET parent_template_id = $2, sort_order = $3, updated_at = CURRENT_TIMESTAMP WHERE template_id = $1 AND deleted_at IS NULL',
-          [templateId, parentTemplateId, nextSortOrder]
-        );
-        return res.json({ success: true, templateId, parentTemplateId, sortOrder: nextSortOrder });
-      }
-
-      const store = readOfflineStore();
-      const nonDeleted = store.templates.filter(t => !t.deleted_at);
-      if (!nonDeleted.some(t => t.template_id === templateId)) {
-        return res.status(404).json({ error: 'Template not found' });
-      }
-      let nextSortOrder = Number.isFinite(Number(explicitSortOrder)) ? Number(explicitSortOrder) : 0;
-      if (parentTemplateId) {
-        if (nonDeleted.some(t => t.parent_template_id === templateId)) {
-          return res.status(400).json({ error: 'Templates that already have child documents cannot be attached under another contract.' });
-        }
-        const parentRow = nonDeleted.find(t => t.template_id === parentTemplateId);
-        if (!parentRow) return res.status(404).json({ error: 'Parent contract template not found' });
-        if (parentRow.parent_template_id) {
-          return res.status(400).json({ error: 'Cannot attach to a child document (max 2 levels).' });
-        }
-        if (explicitSortOrder === undefined || explicitSortOrder === null) {
-          const maxSort = nonDeleted
-            .filter(t => t.parent_template_id === parentTemplateId)
-            .reduce((m, t) => Math.max(m, Number(t.sort_order) || 0), 0);
-          nextSortOrder = maxSort + 1;
-        }
-      }
-      const now = new Date().toISOString();
-      store.templates.forEach(t => {
-        if (t.template_id === templateId && !t.deleted_at) {
-          t.parent_template_id = parentTemplateId;
-          t.sort_order = nextSortOrder;
-          t.updated_at = now;
-        }
-      });
-      writeOfflineStore(store);
-      return res.json({ success: true, templateId, parentTemplateId, sortOrder: nextSortOrder });
-    } catch (err) {
-      console.error('Error updating contract parent:', err);
-      res.status(500).json({ error: 'Failed to update parent contract' });
-    }
-  });
-
   function sanitizeRenamePrefix(raw) {
     return String(raw || '')
       .normalize('NFD')
@@ -880,6 +791,156 @@ function createContractsModule({
       seq += 1;
     }
   }
+
+  // PATCH /api/contracts/templates/:templateId/parent
+  router.patch('/templates/:templateId/parent', guard('design_contracts'), async (req, res) => {
+    try {
+      await ensureContractsSchema();
+      const { templateId } = req.params;
+      const rawParent = req.body?.parentTemplateId;
+      const parentTemplateId = rawParent ? String(rawParent).trim() : null;
+      const explicitSortOrder = req.body?.sortOrder;
+
+      if (parentTemplateId === templateId) {
+        return res.status(400).json({ error: 'A template cannot attach to itself.' });
+      }
+
+      if (dbPool) {
+        const curRes = await dbPool.query(
+          'SELECT version, status, parent_template_id FROM contract_templates WHERE template_id = $1 AND deleted_at IS NULL',
+          [templateId]
+        );
+        if (curRes.rows.length === 0) return res.status(404).json({ error: 'Template not found' });
+        const prevParentId = curRes.rows[0].parent_template_id || null;
+
+        let nextSortOrder = Number.isFinite(Number(explicitSortOrder)) ? Number(explicitSortOrder) : 0;
+        if (parentTemplateId) {
+          const ownChildrenRes = await dbPool.query(
+            'SELECT template_id FROM contract_templates WHERE parent_template_id = $1 AND deleted_at IS NULL LIMIT 1',
+            [templateId]
+          );
+          if (ownChildrenRes.rows.length > 0) {
+            return res.status(400).json({ error: 'Templates that already have child documents cannot be attached under another contract.' });
+          }
+          const parentRes = await dbPool.query(
+            'SELECT template_id, parent_template_id FROM contract_templates WHERE template_id = $1 AND deleted_at IS NULL LIMIT 1',
+            [parentTemplateId]
+          );
+          if (parentRes.rows.length === 0) return res.status(404).json({ error: 'Parent contract template not found' });
+          if (parentRes.rows[0].parent_template_id) {
+            return res.status(400).json({ error: 'Cannot attach to a child document (max 2 levels).' });
+          }
+          if (explicitSortOrder === undefined || explicitSortOrder === null) {
+            const maxRes = await dbPool.query(
+              'SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM contract_templates WHERE parent_template_id = $1 AND deleted_at IS NULL',
+              [parentTemplateId]
+            );
+            nextSortOrder = (Number(maxRes.rows[0]?.max_sort) || 0) + 1;
+          }
+        }
+
+        const recCheck = await dbPool.query('SELECT 1 FROM contract_records WHERE template_id = $1 LIMIT 1', [templateId]);
+        const canReId = curRes.rows.every(r => r.status === 'DRAFT') && recCheck.rows.length === 0;
+        let newTemplateId = templateId;
+        if (canReId && parentTemplateId && !templateId.toLowerCase().startsWith(`${parentTemplateId.toLowerCase()}-`)) {
+          const allRes = await dbPool.query('SELECT DISTINCT template_id FROM contract_templates');
+          const usedSet = new Set(allRes.rows.map(r => String(r.template_id || '').trim().toLowerCase()));
+          newTemplateId = allocateNextChildId(parentTemplateId, templateId, '__none__', usedSet);
+        } else if (canReId && !parentTemplateId && prevParentId && templateId.toLowerCase().startsWith(`${prevParentId.toLowerCase()}-`)) {
+          const allRes = await dbPool.query('SELECT DISTINCT template_id FROM contract_templates');
+          const allIds = allRes.rows.map(r => r.template_id);
+          newTemplateId = allocateNextRootId(allIds, 'HD');
+        }
+
+        if (newTemplateId !== templateId) {
+          const client = await dbPool.connect();
+          try {
+            await client.query('BEGIN');
+            await client.query(
+              'UPDATE contract_templates SET template_id = $2, parent_template_id = $3, sort_order = $4, updated_at = CURRENT_TIMESTAMP WHERE template_id = $1 AND deleted_at IS NULL',
+              [templateId, newTemplateId, parentTemplateId, nextSortOrder]
+            );
+            await client.query('COMMIT');
+          } catch (txErr) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw txErr;
+          } finally {
+            client.release();
+          }
+        } else {
+          await dbPool.query(
+            'UPDATE contract_templates SET parent_template_id = $2, sort_order = $3, updated_at = CURRENT_TIMESTAMP WHERE template_id = $1 AND deleted_at IS NULL',
+            [templateId, parentTemplateId, nextSortOrder]
+          );
+        }
+
+        return res.json({
+          success: true,
+          oldTemplateId: templateId,
+          templateId: newTemplateId,
+          newTemplateId,
+          parentTemplateId,
+          sortOrder: nextSortOrder
+        });
+      }
+
+      const store = readOfflineStore();
+      const nonDeleted = store.templates.filter(t => !t.deleted_at);
+      const targetRows = nonDeleted.filter(t => t.template_id === templateId);
+      if (targetRows.length === 0) {
+        return res.status(404).json({ error: 'Template not found' });
+      }
+      const prevParentId = targetRows[0].parent_template_id || null;
+      let nextSortOrder = Number.isFinite(Number(explicitSortOrder)) ? Number(explicitSortOrder) : 0;
+      if (parentTemplateId) {
+        if (nonDeleted.some(t => t.parent_template_id === templateId)) {
+          return res.status(400).json({ error: 'Templates that already have child documents cannot be attached under another contract.' });
+        }
+        const parentRow = nonDeleted.find(t => t.template_id === parentTemplateId);
+        if (!parentRow) return res.status(404).json({ error: 'Parent contract template not found' });
+        if (parentRow.parent_template_id) {
+          return res.status(400).json({ error: 'Cannot attach to a child document (max 2 levels).' });
+        }
+        if (explicitSortOrder === undefined || explicitSortOrder === null) {
+          const maxSort = nonDeleted
+            .filter(t => t.parent_template_id === parentTemplateId)
+            .reduce((m, t) => Math.max(m, Number(t.sort_order) || 0), 0);
+          nextSortOrder = maxSort + 1;
+        }
+      }
+      const hasRecords = store.records.some(r => r.template_id === templateId);
+      const canReId = targetRows.every(r => r.status === 'DRAFT') && !hasRecords;
+      let newTemplateId = templateId;
+      if (canReId && parentTemplateId && !templateId.toLowerCase().startsWith(`${parentTemplateId.toLowerCase()}-`)) {
+        const usedSet = new Set(store.templates.map(t => String(t.template_id || '').trim().toLowerCase()));
+        newTemplateId = allocateNextChildId(parentTemplateId, templateId, '__none__', usedSet);
+      } else if (canReId && !parentTemplateId && prevParentId && templateId.toLowerCase().startsWith(`${prevParentId.toLowerCase()}-`)) {
+        const allIds = store.templates.map(t => t.template_id);
+        newTemplateId = allocateNextRootId(allIds, 'HD');
+      }
+      const now = new Date().toISOString();
+      store.templates.forEach(t => {
+        if (t.template_id === templateId && !t.deleted_at) {
+          t.template_id = newTemplateId;
+          t.parent_template_id = parentTemplateId;
+          t.sort_order = nextSortOrder;
+          t.updated_at = now;
+        }
+      });
+      writeOfflineStore(store);
+      return res.json({
+        success: true,
+        oldTemplateId: templateId,
+        templateId: newTemplateId,
+        newTemplateId,
+        parentTemplateId,
+        sortOrder: nextSortOrder
+      });
+    } catch (err) {
+      console.error('Error updating contract parent:', err);
+      res.status(500).json({ error: 'Failed to update parent contract' });
+    }
+  });
 
   // PATCH /api/contracts/templates/:templateId/rename
   router.patch('/templates/:templateId/rename', guard('design_contracts'), async (req, res) => {
@@ -1153,6 +1214,7 @@ function createContractsModule({
       const masterSlots = Array.isArray(body.masterSlots) ? body.masterSlots : [];
       const fields = Array.isArray(body.fields) ? body.fields : [];
       const autoFields = Array.isArray(body.autoFields) ? body.autoFields : [];
+      const previewData = body.previewData && typeof body.previewData === 'object' && !Array.isArray(body.previewData) ? body.previewData : {};
       const revisionHistory = Array.isArray(body.revisionHistory) ? body.revisionHistory : [];
       const effectiveDate = body.effectiveDate || null;
       const createdBy = body.createdBy || null;
@@ -1163,10 +1225,10 @@ function createContractsModule({
              template_id, version, status, name, description,
              parent_template_id, sort_order,
              source_docx_key, source_docx_name, content_json, page_setup,
-             numbering_rule, master_slots, fields, auto_fields,
+             numbering_rule, master_slots, fields, auto_fields, preview_data,
              revision_history, effective_date, created_by, deleted_at, deleted_by
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, NULL, NULL)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb, $18, $19, NULL, NULL)
            ON CONFLICT (template_id, version) DO UPDATE SET
              status = EXCLUDED.status,
              name = EXCLUDED.name,
@@ -1181,6 +1243,7 @@ function createContractsModule({
              master_slots = EXCLUDED.master_slots,
              fields = EXCLUDED.fields,
              auto_fields = EXCLUDED.auto_fields,
+             preview_data = EXCLUDED.preview_data,
              revision_history = EXCLUDED.revision_history,
              effective_date = EXCLUDED.effective_date,
              deleted_at = NULL,
@@ -1192,7 +1255,7 @@ function createContractsModule({
             parentTemplateId, sortOrder,
             sourceDocxKey, sourceDocxName, JSON.stringify(contentJson), JSON.stringify(pageSetup),
             JSON.stringify(numberingRule), JSON.stringify(masterSlots), JSON.stringify(fields), JSON.stringify(autoFields),
-            JSON.stringify(revisionHistory), effectiveDate, createdBy
+            JSON.stringify(previewData), JSON.stringify(revisionHistory), effectiveDate, createdBy
           ]
         );
         return res.json(mapTemplateRow(upserted.rows[0]));
@@ -1217,6 +1280,7 @@ function createContractsModule({
         master_slots: masterSlots,
         fields,
         auto_fields: autoFields,
+        preview_data: previewData,
         revision_history: revisionHistory,
         effective_date: effectiveDate,
         created_by: createdBy,
@@ -1289,10 +1353,10 @@ function createContractsModule({
                template_id, version, status, name, description,
                parent_template_id, sort_order,
                source_docx_key, source_docx_name, content_json, page_setup,
-               numbering_rule, master_slots, fields, auto_fields,
+               numbering_rule, master_slots, fields, auto_fields, preview_data,
                revision_history, effective_date, created_by
              )
-             VALUES ($1, $2, 'ACTIVE', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16, $17)
+             VALUES ($1, $2, 'ACTIVE', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18)
              ON CONFLICT (template_id, version) DO UPDATE SET
                status = 'ACTIVE',
                name = EXCLUDED.name,
@@ -1307,6 +1371,7 @@ function createContractsModule({
                master_slots = EXCLUDED.master_slots,
                fields = EXCLUDED.fields,
                auto_fields = EXCLUDED.auto_fields,
+               preview_data = EXCLUDED.preview_data,
                revision_history = EXCLUDED.revision_history,
                effective_date = EXCLUDED.effective_date,
                deleted_at = NULL,
@@ -1318,7 +1383,7 @@ function createContractsModule({
               cur.parentTemplateId || null, cur.sortOrder || 0,
               cur.sourceDocxKey, cur.sourceDocxName, JSON.stringify(cur.contentJson), JSON.stringify(cur.pageSetup),
               JSON.stringify(cur.numberingRule), JSON.stringify(cur.masterSlots), JSON.stringify(cur.fields),
-              JSON.stringify(cur.autoFields), JSON.stringify(nextHistory), today, cur.createdBy
+              JSON.stringify(cur.autoFields), JSON.stringify(cur.previewData || {}), JSON.stringify(nextHistory), today, cur.createdBy
             ]
           );
           publishedRow = ins.rows[0];
@@ -1408,17 +1473,17 @@ function createContractsModule({
              template_id, version, status, name, description,
              parent_template_id, sort_order,
              source_docx_key, source_docx_name, content_json, page_setup,
-             numbering_rule, master_slots, fields, auto_fields,
+             numbering_rule, master_slots, fields, auto_fields, preview_data,
              revision_history, created_by
            )
-           VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16)
+           VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17)
            RETURNING *`,
           [
             templateId, newVersion, base.name, base.description,
             base.parentTemplateId || null, base.sortOrder || 0,
             base.sourceDocxKey, base.sourceDocxName, JSON.stringify(base.contentJson), JSON.stringify(base.pageSetup),
             JSON.stringify(base.numberingRule), JSON.stringify(base.masterSlots), JSON.stringify(base.fields),
-            JSON.stringify(base.autoFields), JSON.stringify(base.revisionHistory || []), createdBy
+            JSON.stringify(base.autoFields), JSON.stringify(base.previewData || {}), JSON.stringify(base.revisionHistory || []), createdBy
           ]
         );
         return res.status(201).json(mapTemplateRow(ins.rows[0]));
@@ -1492,6 +1557,7 @@ function createContractsModule({
                  master_slots = $10::jsonb,
                  fields = $11::jsonb,
                  auto_fields = $12::jsonb,
+                 preview_data = $13::jsonb,
                  updated_at = CURRENT_TIMESTAMP
              WHERE template_id = $1 AND version = $2
              RETURNING *`,
@@ -1499,7 +1565,7 @@ function createContractsModule({
               templateId, existingDraft.version, src.name, src.description,
               src.sourceDocxKey, src.sourceDocxName, JSON.stringify(src.contentJson), JSON.stringify(src.pageSetup),
               JSON.stringify(src.numberingRule), JSON.stringify(src.masterSlots), JSON.stringify(src.fields),
-              JSON.stringify(src.autoFields)
+              JSON.stringify(src.autoFields), JSON.stringify(src.previewData || {})
             ]
           );
           return res.json(mapTemplateRow(upd.rows[0]));
@@ -1522,17 +1588,17 @@ function createContractsModule({
              template_id, version, status, name, description,
              parent_template_id, sort_order,
              source_docx_key, source_docx_name, content_json, page_setup,
-             numbering_rule, master_slots, fields, auto_fields,
+             numbering_rule, master_slots, fields, auto_fields, preview_data,
              revision_history, created_by
            )
-           VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16)
+           VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17)
            RETURNING *`,
           [
             templateId, newVersion, src.name, src.description,
             targetParentId, targetSortOrder,
             src.sourceDocxKey, src.sourceDocxName, JSON.stringify(src.contentJson), JSON.stringify(src.pageSetup),
             JSON.stringify(src.numberingRule), JSON.stringify(src.masterSlots), JSON.stringify(src.fields),
-            JSON.stringify(src.autoFields), JSON.stringify(latestRevHistory), createdBy
+            JSON.stringify(src.autoFields), JSON.stringify(src.previewData || {}), JSON.stringify(latestRevHistory), createdBy
           ]
         );
         return res.status(201).json(mapTemplateRow(ins.rows[0]));
@@ -1557,6 +1623,7 @@ function createContractsModule({
         existingDraft.master_slots = snapshot.master_slots;
         existingDraft.fields = snapshot.fields;
         existingDraft.auto_fields = snapshot.auto_fields;
+        existingDraft.preview_data = snapshot.preview_data || {};
         existingDraft.updated_at = now;
         writeOfflineStore(store);
         return res.json(mapTemplateRow(existingDraft));
@@ -1591,6 +1658,56 @@ function createContractsModule({
     }
   });
 
+  // PATCH /api/contracts/templates/:templateId/preview-data
+  router.patch('/templates/:templateId/preview-data', guard('design_contracts'), async (req, res) => {
+    try {
+      await ensureContractsSchema();
+      const { templateId } = req.params;
+      const body = req.body || {};
+      const requestedVersion = typeof body.version === 'string' && body.version.trim() ? body.version.trim() : null;
+      const previewData =
+        body.previewData && typeof body.previewData === 'object' && !Array.isArray(body.previewData)
+          ? body.previewData
+          : {};
+
+      if (dbPool) {
+        let targetVersion = requestedVersion;
+        if (!targetVersion) {
+          const findRes = await dbPool.query(
+            `SELECT version FROM contract_templates
+             WHERE template_id = $1 AND deleted_at IS NULL
+             ORDER BY CASE WHEN status = 'DRAFT' THEN 0 WHEN status = 'ACTIVE' THEN 1 ELSE 2 END, updated_at DESC
+             LIMIT 1`,
+            [templateId]
+          );
+          if (findRes.rows.length === 0) return res.status(404).json({ error: 'Template not found' });
+          targetVersion = findRes.rows[0].version;
+        }
+        const upd = await dbPool.query(
+          `UPDATE contract_templates
+           SET preview_data = $3::jsonb, updated_at = CURRENT_TIMESTAMP
+           WHERE template_id = $1 AND version = $2 AND deleted_at IS NULL
+           RETURNING *`,
+          [templateId, targetVersion, JSON.stringify(previewData)]
+        );
+        if (upd.rows.length === 0) return res.status(404).json({ error: 'Template version not found' });
+        return res.json(mapTemplateRow(upd.rows[0]));
+      }
+
+      const store = readOfflineStore();
+      const rows = sortTemplateRows(store.templates.filter(t => t.template_id === templateId && !t.deleted_at));
+      const targetRow = requestedVersion ? rows.find(t => t.version === requestedVersion) : rows[0];
+      if (!targetRow) return res.status(404).json({ error: 'Template version not found' });
+      targetRow.preview_data = previewData;
+      targetRow.updated_at = new Date().toISOString();
+      writeOfflineStore(store);
+      return res.json(mapTemplateRow(targetRow));
+    } catch (err) {
+      console.error('Error saving template preview data:', err);
+      res.status(500).json({ error: 'Failed to save preview data' });
+    }
+  });
+
   // POST /api/contracts/templates/:templateId/duplicate
   router.post('/templates/:templateId/duplicate', guard('design_contracts'), async (req, res) => {
     try {
@@ -1615,17 +1732,17 @@ function createContractsModule({
              template_id, version, status, name, description,
              parent_template_id, sort_order,
              source_docx_key, source_docx_name, content_json, page_setup,
-             numbering_rule, master_slots, fields, auto_fields,
+             numbering_rule, master_slots, fields, auto_fields, preview_data,
              revision_history, created_by
            )
-           VALUES ($1, 'v0.1', 'DRAFT', $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, '[]'::jsonb, $14)
+           VALUES ($1, 'v0.1', 'DRAFT', $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, '[]'::jsonb, $15)
            RETURNING *`,
           [
             targetId, targetName, src.description,
             dupParentId, dupSortOrder,
             src.sourceDocxKey, src.sourceDocxName, JSON.stringify(src.contentJson), JSON.stringify(src.pageSetup),
             JSON.stringify(src.numberingRule), JSON.stringify(src.masterSlots), JSON.stringify(src.fields),
-            JSON.stringify(src.autoFields), createdBy
+            JSON.stringify(src.autoFields), JSON.stringify(src.previewData || {}), createdBy
           ]
         );
         return res.status(201).json(mapTemplateRow(ins.rows[0]));

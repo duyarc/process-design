@@ -27,6 +27,7 @@ import type {
   ContractFieldDef,
   ContractMasterSlot,
   ContractPageSetup,
+  ContractPreviewData,
   ContractSlotRoleScope,
   ContractTemplate,
   ContractTemplateRevision,
@@ -63,6 +64,8 @@ import {
 import SmartFieldPicker, { type SmartPickerInsertPayload } from './SmartFieldPicker';
 import ChipInlinePopover from './ChipInlinePopover';
 import ContractFieldsDrawer from './ContractFieldsDrawer';
+import ContractFillNavigator, { type FillNavItem } from './ContractFillNavigator';
+import CanvasFieldPopover, { type CanvasPopoverTarget } from './CanvasFieldPopover';
 import ContractSettingsDrawer from './ContractSettingsDrawer';
 import PublishTemplateModal from './PublishTemplateModal';
 import NewVersionModal from './NewVersionModal';
@@ -71,11 +74,15 @@ import AutoSaveButton from '../common/AutoSaveButton';
 import {
   createDefaultChildNumberingRule,
   DEFAULT_NUMBERING_RULE,
+  extractNumberingDynamicTokens,
   formatDocumentNumber,
+  formatDynamicTokenLabel,
   inferChildSeriesKey
 } from '../../utils/numberingUtils';
 import {
+  areContractPreviewDataEqual,
   buildContractTemplateTree,
+  cascadeDependentSlotSelections,
   compareTemplateVersions,
   computeContractNumericContext,
   DEFAULT_TEMPLATE_PREFIX,
@@ -87,17 +94,22 @@ import {
   generateNextChildTemplateId,
   generateNextTemplateId,
   generateUniqueContractKey,
+  getActiveContractInputs,
   getSlotRolePreset,
+  hasContractPreviewData,
   importDocxToHtml,
   isValidTemplatePrefix,
   matchesSlotRoleScope,
+  normalizeContractPreviewData,
   reconcileStaleFieldKeys,
   renameContractFieldCascade,
   resolveContractChipValue,
+  resolveNumberingTokenValues,
   sanitizeTemplatePrefix,
   type MasterChipRolePreset,
   type NavigatorChipItem
 } from '../../utils/contractUtils';
+import { isValidPhoneNumber } from '../../utils/formUtils';
 import {
   extractPreviousDocSnapshot,
   remapDocxByDiff,
@@ -253,6 +265,20 @@ export default function ContractBuilder({
   const [importingDocx, setImportingDocx] = useState<boolean>(false);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [previewMode, setPreviewMode] = useState<boolean>(false);
+  const [savedPreviewData, setSavedPreviewData] = useState<ContractPreviewData>({});
+  const savedPreviewDataRef = useRef<ContractPreviewData>({});
+  const [previewDocNumber, setPreviewDocNumber] = useState<string>('');
+  const [previewManualDocNumber, setPreviewManualDocNumber] = useState<boolean>(false);
+  const [previewDocDate, setPreviewDocDate] = useState<string>('');
+  const [previewSlotSelections, setPreviewSlotSelections] = useState<Record<string, string>>({});
+  const [previewFieldValues, setPreviewFieldValues] = useState<Record<string, string>>({});
+  const [savingPreviewData, setSavingPreviewData] = useState<boolean>(false);
+  const [previewPopover, setPreviewPopover] = useState<{
+    navKey: string;
+    chipMatchKey: string;
+    target: CanvasPopoverTarget;
+    anchorRect: DOMRect;
+  } | null>(null);
   const [editingPrefix, setEditingPrefix] = useState<boolean>(false);
   const [prefixDraft, setPrefixDraft] = useState<string>('');
   const [renamingCode, setRenamingCode] = useState<boolean>(false);
@@ -468,6 +494,16 @@ export default function ContractBuilder({
     }
   }, [editor, isReadOnly]);
 
+  const applyPreviewDataToWorkingState = useCallback((raw?: ContractPreviewData | null) => {
+    const norm = normalizeContractPreviewData(raw);
+    setPreviewDocNumber(norm.documentNumber || '');
+    setPreviewManualDocNumber(Boolean(norm.manualDocumentNumber));
+    setPreviewDocDate(norm.documentDate || '');
+    setPreviewSlotSelections(norm.slotSelections ? { ...norm.slotSelections } : {});
+    setPreviewFieldValues(norm.fieldValues ? { ...norm.fieldValues } : {});
+    setPreviewPopover(null);
+  }, []);
+
   const applyTemplateToState = useCallback((tpl: ContractTemplate) => {
     cancelAutoSave();
     setEditingPrefix(false);
@@ -505,6 +541,10 @@ export default function ContractBuilder({
       editor.commands.setContent(hasDoc ? ensureDocSectionContent(nextState.contentJson, mergedSetup) : '');
     }
     setPreviewMode(false);
+    const normPreview = normalizeContractPreviewData(tpl.previewData);
+    savedPreviewDataRef.current = normPreview;
+    setSavedPreviewData(normPreview);
+    applyPreviewDataToWorkingState(normPreview);
     setFieldsDrawerOpen((tpl.status || 'DRAFT') === 'DRAFT');
     setSelectionBubble(null);
     setChipPopoverState(prev => ({ ...prev, isOpen: false }));
@@ -512,7 +552,7 @@ export default function ContractBuilder({
     setIsPersisted(true);
     resetSaved({ nextState: 'idle' });
     setDocTick(t => t + 1);
-  }, [editor, cancelAutoSave, resetSaved]);
+  }, [editor, cancelAutoSave, resetSaved, applyPreviewDataToWorkingState]);
 
   const fetchFamily = useCallback(async (tid: string): Promise<ContractFamilyMember[]> => {
     const cleanId = tid.trim();
@@ -668,6 +708,9 @@ export default function ContractBuilder({
           setAutoFields([]);
           setRevisionHistory([]);
           setPreviewMode(false);
+          savedPreviewDataRef.current = {};
+          setSavedPreviewData({});
+          applyPreviewDataToWorkingState({});
           setFieldsDrawerOpen(true);
           setSelectionBubble(null);
           setChipPopoverState(prev => ({ ...prev, isOpen: false }));
@@ -712,7 +755,7 @@ export default function ContractBuilder({
     }
     loadInitial();
     return () => { active = false; };
-  }, [initialTemplateId, initialVersion, initialParentTemplateId, applyTemplateToState, fetchParentMeta, fetchFamily, cancelAutoSave]);
+  }, [initialTemplateId, initialVersion, initialParentTemplateId, applyTemplateToState, applyPreviewDataToWorkingState, fetchParentMeta, fetchFamily, cancelAutoSave]);
 
   // Group Master Records by listCode for fast lookup
   const recordsByListCode = useMemo(() => {
@@ -809,29 +852,49 @@ export default function ContractBuilder({
     }
   }, [placeholderMatches.length, radarIdx]);
 
-  // Preview resolution logic (resolves Master Data defaults/samples, Manual defaults, Formulas, Currency Words)
+  // Preview resolution logic (resolves test-fill values -> defaults -> samples, Formulas, Currency Words)
+  const localTodayIso = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }, []);
+
+  const effectivePreviewDocDate = previewDocDate || localTodayIso;
+
   const previewComputedContext = useMemo(
-    () => computeContractNumericContext(fields, autoFields),
-    [fields, autoFields]
+    () => computeContractNumericContext(fields, autoFields, previewFieldValues, effectivePreviewDocDate),
+    [fields, autoFields, previewFieldValues, effectivePreviewDocDate]
   );
 
   const resolveChipPreview = useCallback((attrs: MergeChipAttrs): { text: string; isMissing?: boolean } => {
-    const refNow = new Date();
-    const todayIso = `${refNow.getFullYear()}-${String(refNow.getMonth() + 1).padStart(2, '0')}-${String(refNow.getDate()).padStart(2, '0')}`;
     return resolveContractChipValue(attrs, {
       numberingRule,
-      documentDateIso: todayIso,
-      refDate: refNow,
+      documentNumber: previewManualDocNumber ? previewDocNumber : undefined,
+      documentDateIso: effectivePreviewDocDate,
+      refDate: new Date(),
       masterSlots,
       masterLists,
       recordsByListCode,
+      slotSelections: previewSlotSelections,
       fields,
       autoFields,
       numericContext: previewComputedContext,
       parentNumberingRule: parentContractMeta?.numberingRule,
       allowSampleFallback: true
     });
-  }, [numberingRule, masterSlots, recordsByListCode, masterLists, fields, autoFields, previewComputedContext, parentContractMeta]);
+  }, [
+    numberingRule,
+    previewManualDocNumber,
+    previewDocNumber,
+    effectivePreviewDocDate,
+    masterSlots,
+    masterLists,
+    recordsByListCode,
+    previewSlotSelections,
+    fields,
+    autoFields,
+    previewComputedContext,
+    parentContractMeta
+  ]);
 
   const uploadDocxBinary = async (
     file: File,
@@ -1142,6 +1205,7 @@ export default function ContractBuilder({
     masterSlots,
     fields,
     autoFields,
+    previewData: savedPreviewDataRef.current,
     revisionHistory,
     createdBy: currentUser?.full_name || currentUser?.username || null
   });
@@ -1322,9 +1386,14 @@ export default function ContractBuilder({
 
   const handleChangeParent = async (rawParentId: string) => {
     const nextParentId = rawParentId.trim() || null;
+    cancelAutoSave();
 
-    if (!isPersisted) {
-      cancelAutoSave();
+    // Serialize any in-flight auto-save before switching parent so it cannot write a shadow row under the old ID
+    if (saveState === 'saving') {
+      await flushBeforeAction({ silent: true, force: false });
+    }
+
+    if (!isPersistedRef.current) {
       setParentTemplateId(nextParentId);
       setTemplateId(
         nextParentId
@@ -1359,9 +1428,14 @@ export default function ContractBuilder({
       return;
     }
 
+    if (isDirtyRef.current && hasContent) {
+      await flushBeforeAction({ silent: true, force: true });
+    }
+
     try {
       setSaving(true);
-      const res = await fetch(`/api/contracts/templates/${encodeURIComponent(templateId)}/parent`, {
+      const curId = templateId.trim();
+      const res = await fetch(`/api/contracts/templates/${encodeURIComponent(curId)}/parent`, {
         method: 'PATCH',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ parentTemplateId: nextParentId })
@@ -1369,20 +1443,42 @@ export default function ContractBuilder({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to update parent contract');
 
+      const resolvedId = String(data.newTemplateId || data.templateId || curId);
+      if (resolvedId !== curId) {
+        appliedKeyRef.current = `${resolvedId}::${version || 'v0.1'}`;
+        setTemplateId(resolvedId);
+        setAllExistingIds(prev => [...prev.filter(id => id !== curId), resolvedId]);
+        onLocationSync?.(resolvedId, version || 'v0.1');
+      }
+
       invalidateTemplatesCache();
       setParentTemplateId(nextParentId);
       setSortOrder(Number(data.sortOrder) || 0);
       if (nextParentId) {
+        let shouldMarkDirty = false;
+        if (
+          numberingRule.pattern === DEFAULT_NUMBERING_RULE.pattern &&
+          numberingRule.resetCycle === 'yearly' &&
+          !numberingRule.seriesKey
+        ) {
+          setNumberingRule(createDefaultChildNumberingRule(name === 'Untitled Template' ? undefined : name));
+          shouldMarkDirty = true;
+        }
         const [parentTpl] = await Promise.all([
           fetchParentMeta(nextParentId),
           fetchFamily(nextParentId)
         ]);
         if (masterSlots.length === 0 && parentTpl?.masterSlots?.length) {
           setMasterSlots(parentTpl.masterSlots);
-          markDirty();
+          shouldMarkDirty = true;
         }
+        if (shouldMarkDirty && hasContent) markDirty();
         setToast({ message: `Attached to ${nextParentId}.`, type: 'success' });
       } else {
+        if (numberingRule.resetCycle === 'per_parent') {
+          setNumberingRule(DEFAULT_NUMBERING_RULE);
+          if (hasContent) markDirty();
+        }
         setParentContractMeta(null);
         setFamilyMembers([]);
         setToast({ message: 'Detached to Standalone.', type: 'success' });
@@ -1558,6 +1654,7 @@ export default function ContractBuilder({
           masterSlots: Array.isArray(draft.masterSlots) ? draft.masterSlots : [],
           fields: Array.isArray(draft.fields) ? draft.fields : [],
           autoFields: Array.isArray(draft.autoFields) ? draft.autoFields : [],
+          previewData: draft.previewData || {},
           revisionHistory: Array.isArray(draft.revisionHistory) ? draft.revisionHistory : [],
           createdBy: actor
         })
@@ -1670,6 +1767,7 @@ export default function ContractBuilder({
             masterSlots,
             fields,
             autoFields,
+            previewData: savedPreviewDataRef.current,
             revisionHistory,
             createdBy: currentUser?.full_name || currentUser?.username || null
           })
@@ -2088,13 +2186,319 @@ export default function ContractBuilder({
     markDirty();
   }, [isReadOnly, editor, masterSlots, markDirty]);
 
+  const currentPreviewData = useMemo(
+    () =>
+      normalizeContractPreviewData({
+        documentNumber: previewDocNumber,
+        manualDocumentNumber: previewManualDocNumber,
+        documentDate: previewDocDate,
+        slotSelections: previewSlotSelections,
+        fieldValues: previewFieldValues
+      }),
+    [previewDocNumber, previewManualDocNumber, previewDocDate, previewSlotSelections, previewFieldValues]
+  );
+
+  const hasSavedPreviewData = useMemo(() => hasContractPreviewData(savedPreviewData), [savedPreviewData]);
+  const hasUnsavedPreviewEdits = useMemo(
+    () => !areContractPreviewDataEqual(currentPreviewData, savedPreviewData),
+    [currentPreviewData, savedPreviewData]
+  );
+
+  const previewActiveInputs = useMemo(
+    () =>
+      getActiveContractInputs(
+        {
+          contentJson: currentContentJson,
+          masterSlots,
+          fields,
+          autoFields,
+          parentTemplateId,
+          numberingRule
+        },
+        masterLists
+      ),
+    [currentContentJson, masterSlots, fields, autoFields, parentTemplateId, numberingRule, masterLists]
+  );
+
+  const previewNumberingResolution = useMemo(
+    () =>
+      resolveNumberingTokenValues(numberingRule.pattern, {
+        masterSlots,
+        recordsByListCode,
+        slotSelections: previewSlotSelections,
+        fields,
+        fieldValues: previewComputedContext.manualValues,
+        allowSampleFallback: true
+      }),
+    [numberingRule.pattern, masterSlots, recordsByListCode, previewSlotSelections, fields, previewComputedContext.manualValues]
+  );
+
+  const previewNumberingManualTokens = useMemo(
+    () =>
+      extractNumberingDynamicTokens(numberingRule.pattern)
+        .filter(t => t.kind === 'field')
+        .map(t => {
+          const matchingField = fields.find(f => f.key === t.fieldKey);
+          return {
+            key: t.fieldKey,
+            label: matchingField?.label || formatDynamicTokenLabel(t.fieldKey),
+            value: previewFieldValues[t.fieldKey] ?? matchingField?.defaultValue ?? '',
+            placeholder: matchingField?.defaultValue || t.fieldKey.toUpperCase()
+          };
+        }),
+    [numberingRule.pattern, fields, previewFieldValues]
+  );
+
+  const previewAutoNumber = useMemo(() => {
+    const parentSampleNo = parentContractMeta?.numberingRule
+      ? formatDocumentNumber(parentContractMeta.numberingRule, undefined, new Date())
+      : '001/2026/HD';
+    return formatDocumentNumber(numberingRule, undefined, new Date(), {
+      parentDocumentNumber: parentSampleNo,
+      tokenValues: previewNumberingResolution.tokenValues
+    });
+  }, [numberingRule, parentContractMeta, previewNumberingResolution.tokenValues]);
+
+  const previewNavItems = useMemo<FillNavItem[]>(() => {
+    const isDocNoMissing = !previewManualDocNumber && previewNumberingResolution.missingTokens.length > 0;
+    const items: FillNavItem[] = [
+      {
+        key: 'doc:number',
+        section: 'document',
+        label: 'No.',
+        missing: isDocNoMissing,
+        chipMatchKey: 'auto_number::document_number',
+        navType: 'doc_number'
+      },
+      {
+        key: 'doc:date',
+        section: 'document',
+        label: 'Date',
+        missing: false,
+        chipMatchKey: 'auto_date::document_date',
+        navType: 'doc_date'
+      }
+    ];
+    for (const slot of previewActiveInputs.activeMasterSlots) {
+      const selected = (previewSlotSelections[slot.id] || slot.defaultRecordId || '').trim();
+      items.push({
+        key: `slot:${slot.id}`,
+        section: 'parties',
+        label: slot.label,
+        missing: !selected,
+        chipMatchKey: `slot:${slot.id}`,
+        navType: 'slot',
+        slotId: slot.id
+      });
+    }
+    for (const f of previewActiveInputs.activeFields) {
+      const raw = previewFieldValues[f.key] !== undefined ? String(previewFieldValues[f.key]) : (f.defaultValue || '');
+      const isDateAuto = f.type === 'date' && f.defaultToday && !raw.trim();
+      items.push({
+        key: `field:${f.key}`,
+        section: 'details',
+        label: f.label,
+        missing: Boolean(
+          (f.required && !isDateAuto && !raw.trim()) ||
+            (f.type === 'phone' && raw.trim() && !isValidPhoneNumber(raw))
+        ),
+        chipMatchKey: `field::${f.key}`,
+        navType: 'field',
+        fieldKey: f.key
+      });
+    }
+    return items;
+  }, [
+    previewManualDocNumber,
+    previewNumberingResolution.missingTokens.length,
+    previewActiveInputs,
+    previewSlotSelections,
+    previewFieldValues
+  ]);
+
+  const previewTabOrderKeys = useMemo<string[]>(() => {
+    const navKeySet = new Set(previewNavItems.map(i => i.key));
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const ch of usedChips) {
+      let nk = '';
+      if (ch.source === 'master' && ch.slotId) nk = `slot:${ch.slotId}`;
+      else if (ch.source === 'auto_number') nk = 'doc:number';
+      else if (ch.source === 'auto_date') nk = 'doc:date';
+      else if (ch.source === 'field' && ch.fieldKey) nk = `field:${ch.fieldKey}`;
+      if (nk && navKeySet.has(nk) && !seen.has(nk)) {
+        seen.add(nk);
+        ordered.push(nk);
+      }
+    }
+    for (const it of previewNavItems) {
+      if (!seen.has(it.key)) {
+        seen.add(it.key);
+        ordered.push(it.key);
+      }
+    }
+    return ordered;
+  }, [usedChips, previewNavItems]);
+
+  const openPreviewPopoverForNavKey = useCallback((navKey: string, fallbackRect?: DOMRect) => {
+    const item = previewNavItems.find(i => i.key === navKey);
+    if (!item) return;
+
+    let target: CanvasPopoverTarget | null = null;
+    if (navKey === 'doc:number') target = { kind: 'doc_number' };
+    else if (navKey === 'doc:date') target = { kind: 'doc_date' };
+    else if (navKey.startsWith('slot:')) {
+      const slot = previewActiveInputs.activeMasterSlots.find(s => s.id === navKey.slice(5));
+      if (slot) target = { kind: 'slot', slot };
+    } else if (navKey.startsWith('field:')) {
+      const field = previewActiveInputs.activeFields.find(f => f.key === navKey.slice(6));
+      if (field) target = { kind: 'field', field };
+    }
+    if (!target) return;
+
+    let chipEl: HTMLElement | null = null;
+    if (sheetRef.current) {
+      const sel = item.chipMatchKey.startsWith('slot:')
+        ? `[data-slot-key="${CSS.escape(item.chipMatchKey)}"]`
+        : `[data-field-key="${CSS.escape(item.chipMatchKey)}"]`;
+      chipEl = sheetRef.current.querySelector(sel) as HTMLElement | null;
+    }
+
+    if (chipEl) {
+      const rect = chipEl.getBoundingClientRect();
+      if (rect.top < 76 || rect.bottom > window.innerHeight - 140) {
+        chipEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+        requestAnimationFrame(() => {
+          setPreviewPopover({ navKey, chipMatchKey: item.chipMatchKey, target: target!, anchorRect: chipEl!.getBoundingClientRect() });
+        });
+      } else {
+        setPreviewPopover({ navKey, chipMatchKey: item.chipMatchKey, target, anchorRect: rect });
+      }
+      return;
+    }
+
+    const safeRect = fallbackRect || new DOMRect(Math.max(24, window.innerWidth / 2 - 148), 116, 120, 22);
+    setPreviewPopover({ navKey, chipMatchKey: item.chipMatchKey, target, anchorRect: safeRect });
+  }, [previewNavItems, previewActiveInputs]);
+
+  const handleStepPreviewPopover = useCallback((delta: -1 | 1) => {
+    if (previewTabOrderKeys.length === 0) return;
+    const curIdx = previewPopover ? previewTabOrderKeys.indexOf(previewPopover.navKey) : -1;
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + previewTabOrderKeys.length) % previewTabOrderKeys.length;
+    openPreviewPopoverForNavKey(previewTabOrderKeys[nextIdx]);
+  }, [previewTabOrderKeys, previewPopover, openPreviewPopoverForNavKey]);
+
+  const handleSelectPreviewSlotRecord = useCallback((slotId: string, recordId: string) => {
+    setPreviewSlotSelections(prev =>
+      cascadeDependentSlotSelections(
+        slotId,
+        recordId,
+        previewActiveInputs.activeMasterSlots,
+        prev,
+        masterLists,
+        recordsByListCode
+      )
+    );
+  }, [previewActiveInputs.activeMasterSlots, masterLists, recordsByListCode]);
+
+  const handleSavePreviewData = useCallback(async () => {
+    const normalized = currentPreviewData;
+    try {
+      setSavingPreviewData(true);
+      if (!isPersistedRef.current) {
+        savedPreviewDataRef.current = normalized;
+        setSavedPreviewData(normalized);
+        const ok = await flushBeforeAction({ silent: false, force: true });
+        if (ok) setToast({ message: 'Saved preview values', type: 'success' });
+        return;
+      }
+      const res = await fetch(`/api/contracts/templates/${encodeURIComponent(templateId.trim())}/preview-data`, {
+        method: 'PATCH',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ version, previewData: normalized })
+      });
+      const updated: ContractTemplate = await res.json().catch(() => ({} as any));
+      if (!res.ok) throw new Error((updated as any).error || 'Failed to save preview values');
+      invalidateTemplatesCache();
+      const savedNorm = normalizeContractPreviewData(updated.previewData ?? normalized);
+      savedPreviewDataRef.current = savedNorm;
+      setSavedPreviewData(savedNorm);
+      setToast({ message: 'Saved preview values', type: 'success' });
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : 'Failed to save preview values', type: 'error' });
+    } finally {
+      setSavingPreviewData(false);
+    }
+  }, [currentPreviewData, templateId, version, flushBeforeAction]);
+
+  const handleResetPreviewData = useCallback(async () => {
+    if (hasUnsavedPreviewEdits) {
+      applyPreviewDataToWorkingState(savedPreviewDataRef.current);
+      return;
+    }
+    if (!hasSavedPreviewData) return;
+    try {
+      setSavingPreviewData(true);
+      if (!isPersistedRef.current) {
+        savedPreviewDataRef.current = {};
+        setSavedPreviewData({});
+        applyPreviewDataToWorkingState({});
+        setToast({ message: 'Preview reset to defaults', type: 'success' });
+        return;
+      }
+      const res = await fetch(`/api/contracts/templates/${encodeURIComponent(templateId.trim())}/preview-data`, {
+        method: 'PATCH',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ version, previewData: {} })
+      });
+      const updated = await res.json().catch(() => ({} as any));
+      if (!res.ok) throw new Error(updated?.error || 'Failed to reset preview');
+      invalidateTemplatesCache();
+      savedPreviewDataRef.current = {};
+      setSavedPreviewData({});
+      applyPreviewDataToWorkingState({});
+      setToast({ message: 'Preview reset to defaults', type: 'success' });
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : 'Failed to reset preview', type: 'error' });
+    } finally {
+      setSavingPreviewData(false);
+    }
+  }, [hasUnsavedPreviewEdits, hasSavedPreviewData, templateId, version, applyPreviewDataToWorkingState]);
+
   const editorContextValue = useMemo(() => ({
     previewMode,
-    highlightedChipKey,
+    interactiveFillMode: previewMode,
+    highlightedChipKey: previewMode ? (previewPopover?.chipMatchKey || null) : highlightedChipKey,
     hardBreakLayouts,
     resolveChipPreview,
     onChipClick: (attrs: MergeChipAttrs, getPos: () => number | undefined, rect: DOMRect, marks: MergeChipMarks) => {
-      if (previewMode) return;
+      if (previewMode) {
+        if (attrs.source === 'master' && attrs.slotId) {
+          const slot = previewActiveInputs.activeMasterSlots.find(s => s.id === attrs.slotId) || masterSlots.find(s => s.id === attrs.slotId);
+          if (!slot) return;
+          setPreviewPopover({ navKey: `slot:${slot.id}`, chipMatchKey: `slot:${slot.id}`, target: { kind: 'slot', slot }, anchorRect: rect });
+        } else if (attrs.source === 'auto_number') {
+          setPreviewPopover({ navKey: 'doc:number', chipMatchKey: 'auto_number::document_number', target: { kind: 'doc_number' }, anchorRect: rect });
+        } else if (attrs.source === 'auto_date') {
+          setPreviewPopover({ navKey: 'doc:date', chipMatchKey: 'auto_date::document_date', target: { kind: 'doc_date' }, anchorRect: rect });
+        } else if (attrs.source === 'field') {
+          const field = previewActiveInputs.activeFields.find(f => f.key === attrs.fieldKey) || fields.find(f => f.key === attrs.fieldKey);
+          if (!field) return;
+          setPreviewPopover({ navKey: `field:${field.key}`, chipMatchKey: `field::${field.key}`, target: { kind: 'field', field }, anchorRect: rect });
+        } else if (attrs.source === 'formula' || attrs.source === 'currency_words') {
+          const autoDef = autoFields.find(a => a.key === attrs.fieldKey);
+          const tokens = autoDef?.expression ? (autoDef.expression.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || []) : [];
+          const srcKeys = new Set<string>(autoDef?.sourceKey ? [autoDef.sourceKey, ...tokens] : tokens);
+          const sourceFields = previewActiveInputs.activeFields.filter(f => srcKeys.has(f.key));
+          setPreviewPopover({
+            navKey: `computed:${attrs.fieldKey}`,
+            chipMatchKey: `${attrs.source}:${attrs.slotId || ''}:${attrs.fieldKey}`,
+            target: { kind: 'computed', label: attrs.label, expression: autoDef?.expression || autoDef?.sourceKey || '', sourceFields },
+            anchorRect: rect
+          });
+        }
+        return;
+      }
       const pos = typeof getPos === 'function' ? getPos() : undefined;
       setSelectionBubble(null);
       setActiveNavKey(attrs.chipId ? `chip:${attrs.chipId}` : null);
@@ -2106,7 +2510,7 @@ export default function ContractBuilder({
         pos: pos ?? null
       });
     }
-  }), [previewMode, highlightedChipKey, hardBreakLayouts, resolveChipPreview]);
+  }), [previewMode, previewPopover, highlightedChipKey, hardBreakLayouts, resolveChipPreview, previewActiveInputs, masterSlots, fields, autoFields]);
 
   const standardFooterOverride = useMemo(
     () =>
@@ -2426,9 +2830,59 @@ export default function ContractBuilder({
           )}
         </div>
 
-        {/* Right: 32px Segmented Lifecycle Stepper Tray + Fixed Icon Cluster */}
+        {/* Right: Preview Actions OR 32px Segmented Lifecycle Stepper Tray + Fixed Icon Cluster */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
-          {(() => {
+          {previewMode && hasContent ? (
+            hasUnsavedPreviewEdits || hasSavedPreviewData ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                <button
+                  type="button"
+                  disabled={savingPreviewData}
+                  onClick={() => { void handleResetPreviewData(); }}
+                  style={{
+                    height: '28px',
+                    padding: '0 0.65rem',
+                    margin: 0,
+                    fontSize: '0.77rem',
+                    fontWeight: 500,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    cursor: savingPreviewData ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(0,0,0,0.04)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                >
+                  Reset
+                </button>
+                {hasUnsavedPreviewEdits && (
+                  <button
+                    type="button"
+                    disabled={savingPreviewData}
+                    onClick={() => { void handleSavePreviewData(); }}
+                    style={{
+                      height: '28px',
+                      padding: '0 0.75rem',
+                      margin: 0,
+                      fontSize: '0.77rem',
+                      fontWeight: 600,
+                      borderRadius: '6px',
+                      border: '1px solid transparent',
+                      background: 'var(--primary)',
+                      color: '#ffffff',
+                      boxShadow: '0 1px 2px rgba(15, 23, 42, 0.1)',
+                      cursor: savingPreviewData ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {savingPreviewData ? 'Saving...' : 'Save preview'}
+                  </button>
+                )}
+              </div>
+            ) : null
+          ) : (() => {
             const remainingPlaceholders = placeholderMatches.length;
             const readyToPublish = remainingPlaceholders === 0 && usedChips.length > 0;
             const existingDraft = versionsList.find(v => v.status === 'DRAFT');
@@ -2837,18 +3291,16 @@ export default function ContractBuilder({
 
           {hasContent && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
-              {!previewMode && (
-                <button
-                  type="button"
-                  className={`header-icon-btn ${fieldsDrawerOpen ? 'header-icon-btn--active' : ''}`}
-                  title={fieldsDrawerOpen ? 'Hide fields' : 'Show fields'}
-                  aria-label="Toggle fields panel"
-                  aria-pressed={fieldsDrawerOpen}
-                  onClick={() => setFieldsDrawerOpen(prev => !prev)}
-                >
-                  <PanelLeft size={15} />
-                </button>
-              )}
+              <button
+                type="button"
+                className={`header-icon-btn ${fieldsDrawerOpen ? 'header-icon-btn--active' : ''}`}
+                title={fieldsDrawerOpen ? 'Hide panel' : 'Show panel'}
+                aria-label="Toggle panel"
+                aria-pressed={fieldsDrawerOpen}
+                onClick={() => setFieldsDrawerOpen(prev => !prev)}
+              >
+                <PanelLeft size={15} />
+              </button>
 
               <button
                 type="button"
@@ -2856,7 +3308,13 @@ export default function ContractBuilder({
                 title={previewMode ? 'Exit Preview' : 'Preview'}
                 aria-label={previewMode ? 'Exit Preview' : 'Preview'}
                 aria-pressed={previewMode}
-                onClick={() => { setPreviewMode(p => !p); setSelectionBubble(null); }}
+                onClick={() => {
+                  setPreviewMode(p => {
+                    if (p) setPreviewPopover(null);
+                    return !p;
+                  });
+                  setSelectionBubble(null);
+                }}
               >
                 {previewMode ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
@@ -3012,6 +3470,15 @@ export default function ContractBuilder({
             if (idx >= 0) jumpToRadarIndex(idx, true);
           }}
         />
+        {fieldsDrawerOpen && hasContent && previewMode && !loading && (
+          <ContractFillNavigator
+            items={previewNavItems}
+            activeNavKey={previewPopover?.navKey || null}
+            canDeleteDraft={false}
+            onSelectItem={(item, rect) => openPreviewPopoverForNavKey(item.key, rect)}
+            onDeleteDraft={() => {}}
+          />
+        )}
 
         {/* Fluid A4 Canvas Area (supports .docx drag-and-drop in Draft mode) */}
         <div
@@ -3321,6 +3788,43 @@ export default function ContractBuilder({
           markDirty();
         }}
       />
+
+      {/* Preview Test-Fill Popover (shared CanvasFieldPopover with ContractFiller) */}
+      {previewMode && previewPopover && (
+        <CanvasFieldPopover
+          target={previewPopover.target}
+          navKey={previewPopover.navKey}
+          anchorRect={previewPopover.anchorRect}
+          stepIndex={previewTabOrderKeys.indexOf(previewPopover.navKey)}
+          stepTotal={previewTabOrderKeys.length}
+          documentNumber={previewDocNumber}
+          manualDocumentNumber={previewManualDocNumber}
+          previewAutoNumber={previewAutoNumber}
+          numberingManualTokens={previewNumberingManualTokens}
+          documentDate={effectivePreviewDocDate}
+          onChangeDocumentNumber={(val, manual) => {
+            setPreviewDocNumber(val);
+            setPreviewManualDocNumber(manual);
+          }}
+          onChangeDocumentDate={(val) => setPreviewDocDate(val)}
+          parentRecordId=""
+          parentCandidateRecords={[]}
+          usesParentMetaFields={false}
+          onSelectParentRecord={() => {}}
+          activeMasterSlots={previewActiveInputs.activeMasterSlots}
+          slotSelections={previewSlotSelections}
+          masterLists={masterLists}
+          recordsByListCode={recordsByListCode}
+          canCreateMaster={false}
+          onSelectSlotRecord={handleSelectPreviewSlotRecord}
+          onOpenNewMasterRecord={() => {}}
+          fieldValues={previewFieldValues}
+          onChangeFieldValue={(key, val) => setPreviewFieldValues(prev => ({ ...prev, [key]: val }))}
+          onStep={handleStepPreviewPopover}
+          onJumpToNavKey={(nk) => openPreviewPopoverForNavKey(nk)}
+          onClose={() => setPreviewPopover(null)}
+        />
+      )}
 
       {/* Inline Chip Popover */}
       <ChipInlinePopover
