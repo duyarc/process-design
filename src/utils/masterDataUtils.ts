@@ -1,5 +1,5 @@
 import type { MasterFieldDef, MasterList } from '../types';
-import { formatIsoNumber } from './formUtils';
+import { formatIsoNumber, isValidPhoneNumber } from './formUtils';
 import { formatDateBySetting, type SystemDateFormat } from './dateFormatUtils';
 
 /**
@@ -136,6 +136,9 @@ export function validateMasterRecord(
     if (raw && field.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
       errors[field.key] = 'Invalid email address.';
     }
+    if (raw && field.type === 'phone' && !isValidPhoneNumber(raw)) {
+      errors[field.key] = 'Invalid phone number (7–15 digits).';
+    }
     if (raw && (field.type === 'number' || field.type === 'currency')) {
       const normalized = raw.replace(/[\s\u00A0]/g, '').replace(',', '.');
       if (isNaN(Number(normalized))) {
@@ -148,8 +151,8 @@ export function validateMasterRecord(
 
 function getCoreListPriority(code: string): number {
   const norm = code.toLowerCase();
-  if (norm === 'partners') return 0;
-  if (norm === 'companies') return 1;
+  if (norm === 'organizations' || norm === 'partners') return 0;
+  if (norm === 'people' || norm === 'companies') return 1;
   return 2;
 }
 

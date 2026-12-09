@@ -7,7 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
-import { getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart } from '../../utils/masterDataUtils';
+import { getTitleFieldDef, getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart } from '../../utils/masterDataUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 
 const MasterListSchemaModal = lazy(() => import('./MasterListSchemaModal'));
@@ -53,7 +53,6 @@ interface MasterDataHubProps {
   onExternalSelectFilterChange?: (val: string) => void;
   onFilterMetaChange?: (meta: { label: string; options: string[] } | null) => void;
   onActiveListNameChange?: (name: string | null) => void;
-  createRecordTick?: number;
   onTrashChanged?: () => void;
 }
 
@@ -95,7 +94,6 @@ export default function MasterDataHub({
   onExternalSelectFilterChange,
   onFilterMetaChange,
   onActiveListNameChange,
-  createRecordTick = 0,
   onTrashChanged
 }: MasterDataHubProps) {
   const { currentUser, hasPermission } = useAuth();
@@ -134,6 +132,9 @@ export default function MasterDataHub({
   const [editingList, setEditingList] = useState<MasterList | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<MasterRecord | null>(null);
+  const [drawerInitialValues, setDrawerInitialValues] = useState<Record<string, string> | undefined>(undefined);
+  const [stickyBarStuck, setStickyBarStuck] = useState<boolean>(false);
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Portal menus, Delete confirmation & Undo toast
   const [actionMenu, setActionMenu] = useState<MasterActionMenuState | null>(null);
@@ -286,20 +287,6 @@ export default function MasterDataHub({
     );
   }, [selectedListId, searchParams, setSearchParams]);
 
-  const prevCreateTickRef = useRef(createRecordTick);
-
-  useEffect(() => {
-    if (createRecordTick > prevCreateTickRef.current) {
-      prevCreateTickRef.current = createRecordTick;
-      if (selectedListId && canEdit) {
-        setEditingRecord(null);
-        setDrawerOpen(true);
-      }
-    } else {
-      prevCreateTickRef.current = createRecordTick;
-    }
-  }, [createRecordTick, selectedListId, canEdit]);
-
   const onExternalSelectFilterChangeRef = useRef(onExternalSelectFilterChange);
   onExternalSelectFilterChangeRef.current = onExternalSelectFilterChange;
   const prevSelectedListIdRef = useRef<string | null>(selectedListId);
@@ -390,6 +377,46 @@ export default function MasterDataHub({
       );
     });
   }, [records, effectiveSearchQuery, filterableSelectField, effectiveSelectFilter, relationTitleMap]);
+
+  const openNewRecordDrawer = useCallback((prefillText?: string) => {
+    setEditingRecord(null);
+    const trimmed = (prefillText || '').trim();
+    if (trimmed && selectedList) {
+      const titleField = getTitleFieldDef(selectedList.fields);
+      if (titleField && ['text', 'textarea', 'phone', 'email'].includes(titleField.type)) {
+        setDrawerInitialValues({ [titleField.key]: trimmed });
+      } else {
+        setDrawerInitialValues(undefined);
+      }
+    } else {
+      setDrawerInitialValues(undefined);
+    }
+    setDrawerOpen(true);
+  }, [selectedList]);
+
+  useEffect(() => {
+    if (!canEdit || filteredRecords.length === 0) {
+      setStickyBarStuck(false);
+      return;
+    }
+    const updateStuck = () => {
+      const el = bottomSentinelRef.current;
+      if (!el) {
+        setStickyBarStuck(false);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      setStickyBarStuck(rect.top > window.innerHeight + 2);
+    };
+    const rafId = requestAnimationFrame(updateStuck);
+    window.addEventListener('scroll', updateStuck, { passive: true });
+    window.addEventListener('resize', updateStuck);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', updateStuck);
+      window.removeEventListener('resize', updateStuck);
+    };
+  }, [filteredRecords.length, selectedListId, canEdit]);
 
   const openMenu = (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -611,19 +638,6 @@ export default function MasterDataHub({
               </select>
             ) : undefined
           }
-          actions={
-            selectedList && canEdit ? (
-              <button
-                type="button"
-                className="toolbar-create-btn toolbar-create-btn--accent"
-                title="New"
-                aria-label="New"
-                onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
-              >
-                <Plus size={16} strokeWidth={2} />
-              </button>
-            ) : undefined
-          }
         />
       )}
 
@@ -633,7 +647,7 @@ export default function MasterDataHub({
         style={{
           width: '100%',
           padding: 0,
-          overflow: 'hidden',
+          overflow: 'clip',
           borderRadius: '8px',
           border: '1px solid var(--neutral-border)',
           marginBottom: 0,
@@ -710,9 +724,6 @@ export default function MasterDataHub({
                       }}
                     >
                       <span>{list.name}</span>
-                      <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
-                        · {list.recordCount ?? 0}
-                      </span>
                       {isActive && canEdit && (
                         <button
                           type="button"
@@ -750,24 +761,27 @@ export default function MasterDataHub({
                     aria-label="New list"
                     onClick={() => { setEditingList(null); setSchemaModalOpen(true); }}
                     style={{
-                      width: '28px',
                       height: '28px',
+                      padding: '0 0.5rem',
                       borderRadius: '6px',
                       border: 'none',
                       background: 'transparent',
-                      color: 'var(--text-secondary)',
+                      color: 'var(--text-muted)',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      justifyContent: 'center',
+                      gap: '0.25rem',
+                      fontSize: '0.78rem',
+                      fontWeight: 500,
+                      whiteSpace: 'nowrap',
                       cursor: 'pointer',
                       flexShrink: 0,
-                      padding: 0,
                       margin: 0
                     }}
                     onMouseEnter={e => { e.currentTarget.style.background = '#f1f5f9'; e.currentTarget.style.color = 'var(--text-primary)'; }}
-                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-secondary)'; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-muted)'; }}
                   >
-                    <Plus size={14} />
+                    <Plus size={12} />
+                    <span>List</span>
                   </button>
                 )}
               </>
@@ -806,28 +820,40 @@ export default function MasterDataHub({
                 : `No ${selectedList.name.toLowerCase()} yet`}
             </div>
             {effectiveSearchQuery || effectiveSelectFilter !== 'ALL' ? (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ margin: 0 }}
-                onClick={() => {
-                  if (isEmbedded) {
-                    onClearExternalSearch?.();
-                    onExternalSelectFilterChange?.('ALL');
-                  } else {
-                    setSearchQuery('');
-                    setSelectFilterVal('ALL');
-                  }
-                }}
-              >
-                Clear
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {effectiveSearchQuery.trim() && canEdit && (
+                  <button
+                    type="button"
+                    className="empty-state-action-link"
+                    onClick={() => openNewRecordDrawer(effectiveSearchQuery.trim())}
+                  >
+                    <Plus size={14} />
+                    <span>Add &ldquo;{effectiveSearchQuery.trim()}&rdquo;</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ margin: 0 }}
+                  onClick={() => {
+                    if (isEmbedded) {
+                      onClearExternalSearch?.();
+                      onExternalSelectFilterChange?.('ALL');
+                    } else {
+                      setSearchQuery('');
+                      setSelectFilterVal('ALL');
+                    }
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
             ) : (
               canEdit && (
                 <button
                   type="button"
                   className="empty-state-action-link"
-                  onClick={() => { setEditingRecord(null); setDrawerOpen(true); }}
+                  onClick={() => openNewRecordDrawer()}
                 >
                   <Plus size={14} />
                   <span>New</span>
@@ -836,6 +862,7 @@ export default function MasterDataHub({
             )}
           </div>
         ) : (
+          <>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
               <thead>
@@ -869,7 +896,7 @@ export default function MasterDataHub({
                     <tr
                       key={rec.id}
                       className="dashboard-tree-row"
-                      onClick={() => { setEditingRecord(rec); setDrawerOpen(true); }}
+                      onClick={() => { setEditingRecord(rec); setDrawerInitialValues(undefined); setDrawerOpen(true); }}
                       style={{
                         borderBottom: '1px solid var(--neutral-border)',
                         cursor: 'pointer'
@@ -935,8 +962,27 @@ export default function MasterDataHub({
               </tbody>
             </table>
           </div>
+          {canEdit && (
+            <div className={`master-sticky-add-row${stickyBarStuck ? ' is-stuck' : ''}`}>
+              <button
+                type="button"
+                className="master-sticky-add-btn"
+                onClick={() => openNewRecordDrawer()}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Plus size={14} style={{ color: 'var(--primary)' }} />
+                  <span>New</span>
+                </span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
+                  {filteredRecords.length} {filteredRecords.length === 1 ? 'item' : 'items'}
+                </span>
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
+      <div ref={bottomSentinelRef} style={{ height: '1px', width: '100%' }} aria-hidden="true" />
 
       {/* Portal Action Menu */}
       {actionMenu && ReactDOM.createPortal(
@@ -967,6 +1013,7 @@ export default function MasterDataHub({
                 setSchemaModalOpen(true);
               } else {
                 setEditingRecord(actionMenu.record);
+                setDrawerInitialValues(undefined);
                 setDrawerOpen(true);
               }
               setActionMenu(null);
@@ -1062,9 +1109,10 @@ export default function MasterDataHub({
             isOpen={drawerOpen}
             list={selectedList}
             editingRecord={editingRecord}
+            initialValues={drawerInitialValues}
             allRecordsByListCode={allRecordsByListCode}
             readOnly={!canEdit}
-            onClose={() => setDrawerOpen(false)}
+            onClose={() => { setDrawerOpen(false); setDrawerInitialValues(undefined); }}
             onSave={handleSaveRecord}
           />
         </Suspense>

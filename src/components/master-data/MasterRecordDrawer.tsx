@@ -5,6 +5,7 @@ import type { MasterFieldDef, MasterList, MasterRecord } from '../../types';
 import DateInput from '../common/DateInput';
 import FormattedNumberInput from '../form/FormattedNumberInput';
 import { validateMasterRecord } from '../../utils/masterDataUtils';
+import { isValidPhoneNumber, sanitizePhoneInput } from '../../utils/formUtils';
 
 interface MasterRecordDrawerProps {
   isOpen: boolean;
@@ -167,9 +168,30 @@ export default function MasterRecordDrawer({
       );
     }
 
+    if (field.type === 'phone') {
+      return (
+        <input
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
+          value={val}
+          disabled={readOnly || saving}
+          placeholder={field.placeholder || 'e.g. 0901 234 567'}
+          onChange={(e) => setFieldValue(field.key, sanitizePhoneInput(e.target.value))}
+          onBlur={() => {
+            const trimmed = (formData[field.key] ?? '').trim();
+            if (trimmed && !isValidPhoneNumber(trimmed)) {
+              setFieldErrors(prev => ({ ...prev, [field.key]: 'Invalid phone number (7–15 digits).' }));
+            }
+          }}
+          style={{ fontSize: '0.84rem', padding: '0.45rem 0.65rem', border: borderStyle }}
+        />
+      );
+    }
+
     return (
       <input
-        type={field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : 'text'}
+        type={field.type === 'email' ? 'email' : 'text'}
         value={val}
         disabled={readOnly || saving}
         placeholder={field.placeholder || ''}

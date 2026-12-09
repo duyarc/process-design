@@ -4,49 +4,40 @@ const path = require('path');
 
 const STARTER_MASTER_LISTS = [
   {
-    id: 'ml_companies',
-    code: 'companies',
-    name: 'Companies',
-    description: 'Internal legal entities & bank payment accounts (Party A)',
+    id: 'ml_organizations',
+    code: 'organizations',
+    name: 'Organizations',
+    description: 'Internal legal entities & external partner organizations',
     sortOrder: 1,
     fields: [
-      { id: 'f_comp_name', key: 'company_name', label: 'Company Name', type: 'text', required: true, isTitleField: true, showInTable: true },
-      { id: 'f_comp_tax', key: 'tax_code', label: 'Tax ID', type: 'text', showInTable: true },
-      { id: 'f_comp_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
-      { id: 'f_comp_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
-      { id: 'f_comp_address', key: 'address', label: 'Address', type: 'textarea', showInTable: true },
-      { id: 'f_comp_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text', showInTable: true },
-      { id: 'f_comp_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text' }
+      { id: 'f_org_name', key: 'company_name', label: 'Organization Name', type: 'text', required: true, isTitleField: true, showInTable: true },
+      { id: 'f_org_type', key: 'org_type', label: 'Type', type: 'select', required: true, showInTable: true, options: ['Internal', 'Customer', 'Supplier', 'Both'] },
+      { id: 'f_org_tax', key: 'tax_code', label: 'Tax ID', type: 'text', showInTable: true },
+      { id: 'f_org_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
+      { id: 'f_org_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
+      { id: 'f_org_address', key: 'address', label: 'Address', type: 'textarea', showInTable: true },
+      { id: 'f_org_bank_acc', key: 'bank_account_number', label: 'Bank Account No.', type: 'text' },
+      { id: 'f_org_bank_name', key: 'bank_name', label: 'Bank Name', type: 'text' }
     ]
   },
   {
-    id: 'ml_signatories',
-    code: 'signatories',
-    name: 'Signatories',
-    description: 'Authorized signatories & powers of attorney (Party A)',
+    id: 'ml_people',
+    code: 'people',
+    name: 'People',
+    description: 'Individuals, authorized signatories & organization contacts',
     sortOrder: 2,
     fields: [
-      { id: 'f_sig_rep', key: 'representative', label: 'Representative', type: 'text', required: true, isTitleField: true, showInTable: true },
-      { id: 'f_sig_comp', key: 'company', label: 'Company', type: 'relation', targetListCode: 'companies', required: true, showInTable: true },
-      { id: 'f_sig_pos', key: 'position', label: 'Position', type: 'text', required: true, showInTable: true },
-      { id: 'f_sig_auth', key: 'authorization', label: 'Authorization', type: 'textarea', showInTable: true, placeholder: '(Theo Giấy ủy quyền số ... ngày ...)' }
-    ]
-  },
-  {
-    id: 'ml_partners',
-    code: 'partners',
-    name: 'Partners',
-    description: 'Customers & Suppliers (Party B / Counterparties)',
-    sortOrder: 3,
-    fields: [
-      { id: 'f_part_name', key: 'company_name', label: 'Company Name', type: 'text', required: true, isTitleField: true, showInTable: true },
-      { id: 'f_part_type', key: 'partner_type', label: 'Type', type: 'select', required: true, showInTable: true, options: ['Customer', 'Supplier', 'Both'] },
-      { id: 'f_part_tax', key: 'tax_code', label: 'Tax ID', type: 'text', showInTable: true },
-      { id: 'f_part_issued_by', key: 'issued_by', label: 'Issued By', type: 'text' },
-      { id: 'f_part_issued_date', key: 'issued_date', label: 'Issued Date', type: 'date' },
-      { id: 'f_part_address', key: 'address', label: 'Address', type: 'textarea' },
-      { id: 'f_part_rep', key: 'representative', label: 'Representative', type: 'text', showInTable: true },
-      { id: 'f_part_pos', key: 'position', label: 'Position', type: 'text' }
+      { id: 'f_ppl_name', key: 'full_name', label: 'Full Name', type: 'text', required: true, isTitleField: true, showInTable: true },
+      { id: 'f_ppl_org', key: 'organization', label: 'Organization', type: 'relation', targetListCode: 'organizations', showInTable: true },
+      { id: 'f_ppl_pos', key: 'position', label: 'Position', type: 'text', showInTable: true },
+      { id: 'f_ppl_phone', key: 'phone', label: 'Phone', type: 'phone', showInTable: true },
+      { id: 'f_ppl_email', key: 'email', label: 'Email', type: 'email' },
+      { id: 'f_ppl_id_num', key: 'id_number', label: 'ID / Passport No.', type: 'text' },
+      { id: 'f_ppl_id_date', key: 'id_issued_date', label: 'ID Issue Date', type: 'date' },
+      { id: 'f_ppl_id_by', key: 'id_issued_by', label: 'ID Issued By', type: 'text' },
+      { id: 'f_ppl_tax', key: 'tax_code', label: 'Personal Tax ID', type: 'text' },
+      { id: 'f_ppl_addr', key: 'address', label: 'Address', type: 'textarea' },
+      { id: 'f_ppl_auth', key: 'authorization', label: 'Authorization', type: 'textarea', placeholder: '(Theo Giấy ủy quyền số ... ngày ...)' }
     ]
   }
 ];
@@ -54,10 +45,11 @@ const STARTER_MASTER_LISTS = [
 const STARTER_MASTER_RECORDS = [
   {
     id: 'mr_fda_01',
-    listId: 'ml_companies',
+    listId: 'ml_organizations',
     title: 'CÔNG TY TNHH FARMNET DIGITAL ADVISORY',
     data: {
       company_name: 'CÔNG TY TNHH FARMNET DIGITAL ADVISORY',
+      org_type: 'Internal',
       tax_code: '0318591121',
       issued_by: 'Phòng Đăng ký kinh doanh TP. Hồ Chí Minh',
       issued_date: '2024-07-26',
@@ -68,11 +60,11 @@ const STARTER_MASTER_RECORDS = [
   },
   {
     id: 'mr_sig_fda_01',
-    listId: 'ml_signatories',
+    listId: 'ml_people',
     title: 'Nguyễn Minh Tuấn',
     data: {
-      representative: 'Nguyễn Minh Tuấn',
-      company: 'mr_fda_01',
+      full_name: 'Nguyễn Minh Tuấn',
+      organization: 'mr_fda_01',
       position: 'Giám đốc',
       authorization: ''
     }
