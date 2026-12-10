@@ -1,13 +1,27 @@
-import React from 'react';
-import { Search, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import ReactDOM from 'react-dom';
+import { Check, ListFilter, Search, X } from 'lucide-react';
+
+export interface DashboardToolbarFilterOption {
+  value: string;
+  label: string;
+}
+
+export interface DashboardToolbarFilterConfig {
+  value: string;
+  allValue?: string;
+  allLabel: string;
+  ariaLabel: string;
+  options: DashboardToolbarFilterOption[];
+  onChange: (value: string) => void;
+}
 
 export interface DashboardToolbarProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
   placeholder?: string;
   leading?: React.ReactNode;
-  filters?: React.ReactNode;
-  filtersPlacement?: 'left' | 'right';
+  filter?: DashboardToolbarFilterConfig;
   utilityActions?: React.ReactNode;
   actions?: React.ReactNode;
   embedded?: boolean;
@@ -20,10 +34,9 @@ export interface DashboardToolbarProps {
 export default function DashboardToolbar({
   searchQuery,
   onSearchChange,
-  placeholder = 'Search...',
+  placeholder = 'Search',
   leading,
-  filters,
-  filtersPlacement = 'left',
+  filter,
   utilityActions,
   actions,
   embedded = false,
@@ -32,16 +45,75 @@ export default function DashboardToolbar({
   searchPlacement = 'left',
   hideSearch = false
 }: DashboardToolbarProps) {
+  const queryRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; right: number } | null>(null);
+
+  useEffect(() => {
+    if (!filter) {
+      setPopoverPos(null);
+    }
+  }, [filter]);
+
+  useEffect(() => {
+    if (!popoverPos) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (queryRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      setPopoverPos(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPopoverPos(null);
+      }
+    };
+    const handleClose = () => setPopoverPos(null);
+
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleClose, true);
+    window.addEventListener('resize', handleClose);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleClose, true);
+      window.removeEventListener('resize', handleClose);
+    };
+  }, [popoverPos]);
+
+  const togglePopover = () => {
+    if (popoverPos) {
+      setPopoverPos(null);
+      return;
+    }
+    const el = queryRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPopoverPos({
+      top: rect.bottom + 6,
+      right: Math.max(8, window.innerWidth - rect.right)
+    });
+  };
+
+  const allValue = filter?.allValue ?? 'ALL';
+  const activeOption = filter && filter.value !== allValue
+    ? filter.options.find(o => o.value === filter.value)
+    : undefined;
+  const isFilterActive = Boolean(activeOption);
+
   const searchNode = !hideSearch ? (
-    <div style={{ position: 'relative', width: searchWidth || (bare ? '260px' : '360px'), maxWidth: '100%', flexShrink: 0 }}>
+    <div
+      ref={queryRef}
+      className={bare ? 'dashboard-toolbar-query' : 'dashboard-toolbar-query dashboard-toolbar-query--embedded'}
+      style={{ width: searchWidth || (bare ? '260px' : '300px') }}
+    >
       <Search
         size={15}
         style={{
-          position: 'absolute',
-          left: '0.7rem',
-          top: '50%',
-          transform: 'translateY(-50%)',
           color: 'var(--text-muted)',
+          flexShrink: 0,
           pointerEvents: 'none'
         }}
       />
@@ -51,45 +123,77 @@ export default function DashboardToolbar({
         placeholder={placeholder}
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
-        style={{
-          height: '36px',
-          padding: '0 2rem 0 2.15rem',
-          fontSize: '0.82rem',
-          border: '1px solid var(--neutral-border)',
-          borderRadius: bare ? '8px' : '6px',
-          width: '100%',
-          boxSizing: 'border-box',
-          outline: 'none',
-          background: '#fff',
-          transition: 'border-color 0.15s ease'
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            if (searchQuery) {
+              e.preventDefault();
+              onSearchChange('');
+            } else {
+              e.currentTarget.blur();
+            }
+          }
         }}
       />
       {searchQuery && (
         <button
           type="button"
+          className="dashboard-toolbar-clear-btn"
           onClick={() => onSearchChange('')}
-          style={{
-            position: 'absolute',
-            right: '0.6rem',
-            top: '50%',
-            transform: 'translateY(-50%)',
-            background: 'transparent',
-            border: 'none',
-            color: 'var(--text-muted)',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '2px',
-            borderRadius: '50%'
-          }}
-          title="Clear search"
+          title="Clear"
+          aria-label="Clear search"
         >
-          <X size={14} />
+          <X size={13} />
         </button>
+      )}
+      {filter && (
+        <>
+          <span className="dashboard-toolbar-filter-divider" aria-hidden="true" />
+          {isFilterActive && activeOption ? (
+            <div className="dashboard-toolbar-filter-chip">
+              <button
+                type="button"
+                className="dashboard-toolbar-filter-chip-label"
+                onClick={togglePopover}
+                title={activeOption.label}
+                aria-label={filter.ariaLabel}
+                aria-expanded={Boolean(popoverPos)}
+                aria-haspopup="listbox"
+              >
+                {activeOption.label}
+              </button>
+              <button
+                type="button"
+                className="dashboard-toolbar-filter-chip-clear"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPopoverPos(null);
+                  filter.onChange(allValue);
+                }}
+                title="Clear"
+                aria-label="Clear filter"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="dashboard-toolbar-filter-trigger"
+              onClick={togglePopover}
+              title="Filter"
+              aria-label={filter.ariaLabel}
+              aria-expanded={Boolean(popoverPos)}
+              aria-haspopup="listbox"
+            >
+              <ListFilter size={14} />
+            </button>
+          )}
+        </>
       )}
     </div>
   ) : null;
+
+  const hasRightControls = (searchPlacement === 'right' && Boolean(searchNode)) || Boolean(actions);
 
   return (
     <div
@@ -110,32 +214,59 @@ export default function DashboardToolbar({
     >
       <div style={{ display: 'flex', gap: bare ? '0.6rem' : '0.75rem', flex: 1, minWidth: '280px', flexWrap: 'wrap', alignItems: 'center' }}>
         {leading}
-
         {searchPlacement === 'left' && searchNode}
-
-        {/* Left-aligned Filters slot */}
-        {filtersPlacement === 'left' && filters && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: bare ? '0.5rem' : '0.75rem', flexWrap: 'wrap' }}>
-            {filters}
-          </div>
-        )}
       </div>
 
-      {/* Actions & Right Data Controls slot */}
-      {(utilityActions || (filtersPlacement === 'right' && filters) || (searchPlacement === 'right' && searchNode) || actions) && (
+      {(utilityActions || hasRightControls) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0, marginLeft: 'auto', flexWrap: 'wrap' }}>
-          {utilityActions}
-          {utilityActions && ((filtersPlacement === 'right' && filters) || (searchPlacement === 'right' && searchNode) || actions) && (
-            <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', margin: '0 0.25rem', flexShrink: 0 }} />
-          )}
-          {filtersPlacement === 'right' && filters && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {filters}
+          {utilityActions && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', marginRight: hasRightControls ? '0.35rem' : 0 }}>
+              {utilityActions}
             </div>
           )}
           {searchPlacement === 'right' && searchNode}
           {actions}
         </div>
+      )}
+
+      {popoverPos && filter && ReactDOM.createPortal(
+        <div
+          ref={popoverRef}
+          role="listbox"
+          aria-label={filter.ariaLabel}
+          className="dashboard-toolbar-filter-popover"
+          style={{
+            position: 'fixed',
+            top: popoverPos.top,
+            right: popoverPos.right,
+            zIndex: 1200
+          }}
+        >
+          {[{ value: allValue, label: filter.allLabel }, ...filter.options].map(opt => {
+            const isSelected = filter.value === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={isSelected ? 'dashboard-toolbar-filter-option is-selected' : 'dashboard-toolbar-filter-option'}
+                onClick={() => {
+                  filter.onChange(opt.value);
+                  setPopoverPos(null);
+                }}
+              >
+                {isSelected ? (
+                  <Check size={13} style={{ flexShrink: 0 }} />
+                ) : (
+                  <span style={{ width: '13px', flexShrink: 0 }} />
+                )}
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>,
+        document.body
       )}
     </div>
   );

@@ -9,7 +9,7 @@ This document is the **single source of truth** for the visual design language o
 
 | Field | Value |
 |---|---|
-| **Verified At Commit** | (2026-12-10) — `.signin-card input.signin-input` specificity `(0,2,1)`, upright placeholder, and `--component-radius` (`4px`) parity across Sign-In controls; global `input[type="tel"]` & `input[type="email"]` base & `:focus` rules in `src/index.css`, `.master-sticky-add-row` / `.master-sticky-add-btn` Sticky Bottom Row classes, Base ghost-icon `.dashboard-more-trigger` (`28×28px`, borderless), Unified Top-Left Header `[←] [💾↻]` (`common/AutoSaveButton` + `useAutoSave`) across all 5 builders, Edge-to-Edge `52px` Sticky Studio Header (`FormFillerHeader` + `ProcessReader`), `.process-studio-body`, `.process-studio-sidebar--left/--right`, `.process-hover-row`/`.process-hover-reveal`, `.process-calm-input`, `.process-draft-ring`, `.process-form-title-btn`, `.process-segmented-tray/--btn`, `.process-reader-*` & `body.printing-active` A4 landscape resets in `print.css`, `.lifecycle-stepper-tray`, `.header-icon-btn`, `.toolbar-create-btn*`, `.signin-*` Editorial Split Canvas classes, and crisp `1px #cbd5e1` `.dashboard-form-spine-cell` verified against source |
+| **Verified At Commit** | (2026-12-10) — Seamless tree-group row modifiers (`.dashboard-tree-row--expanded`, `.dashboard-form-subrow--seamless`), unified `.dashboard-toolbar-query` (`--embedded`), `.dashboard-toolbar-filter-*` portal popover & active chip, calm `.dashboard-toolbar-trash-btn`, and universal `.toolbar-create-btn--accent` in `src/index.css`; `.signin-card input.signin-input` specificity `(0,2,1)`, upright placeholder, and `--component-radius` (`4px`) parity across Sign-In controls verified against source |
 
 ## 1. Design Principles
 
@@ -116,8 +116,11 @@ All buttons must use the base `.btn` class.
 - `.btn-danger`: Red (`#ef4444`) background. Used for destructive actions (e.g., Delete).
 - `.btn-outline-danger`: White background with red hover states.
 - `.btn-sm`: Smaller padding and font size for compact spaces.
-- `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon buttons scaling visual prominence proportionally to creation frequency (neutral outline for rare configuration views vs. soft tinted teal for primary record creation on `Documents` and `Master Data`).
-- `.dashboard-toolbar-search`: Toolbar search input placeholder reset enforcing upright normal-style text (`font-style: normal`) distinct from form field placeholders.
+- `.toolbar-create-btn` / `.toolbar-create-btn--accent`: Compact `36px × 36px` universal `+` toolbar icon button (`.toolbar-create-btn--accent` tinted teal used consistently across all creation-enabled Dashboard tabs).
+- `.dashboard-toolbar-query` (`--embedded`), `.dashboard-toolbar-search`, `.dashboard-toolbar-clear-btn`: Unified integrated search container (`height: 36px`, borderless inner input overridden with `.dashboard-toolbar-query input.dashboard-toolbar-search`) pairing upright placeholders with `Esc`/button clear actions.
+- `.dashboard-toolbar-filter-divider`, `.dashboard-toolbar-filter-trigger`, `.dashboard-toolbar-filter-chip*`, `.dashboard-toolbar-filter-popover`, `.dashboard-toolbar-filter-option`: Portal-rendered toolbar filter menu and 1-click active teal filter chip embedded inside `.dashboard-toolbar-query`.
+- `.dashboard-toolbar-trash-btn` (`is-active`): Calm `36×36px` transparent Trash icon button.
+- `.dashboard-tree-row--expanded`, `.dashboard-form-subrow--seamless`: Borderless `> td` modifiers keeping parent rows and sibling child rows visually grouped until the final row of each group.
 - `.dashboard-more-trigger`: Standardized `28×28px` borderless ghost-icon trigger (`opacity: 0.3` at rest, `opacity: 1` on row hover/focus, `var(--neutral-bg)` on hover/open).
 - `.master-strip-tab`: Integrated Master Data top-strip tab selector pairing with `.dashboard-more-trigger` to reveal `⋯` cleanly on hover/focus.
 - `.master-sticky-add-row` & `.master-sticky-add-btn`: Sticky bottom `+ New` footer row pinned to viewport bottom (`.is-stuck` top shadow while mid-scroll) inside `overflow: clip` `.paper-card` tables.

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Outlet, useNavigate } from 'react-router';
-import { BookOpen, Users, LogOut, ChevronDown, Trash2 } from 'lucide-react';
+import { BookOpen, Settings, LogOut, ChevronDown } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 /**
@@ -166,19 +166,6 @@ export const AppLayout: React.FC = () => {
                     <span>Guide</span>
                   </Link>
 
-                  {(hasPermission('design_document') || currentUser.role_id === 'admin') && (
-                    <Link
-                      to="/trash"
-                      onClick={() => setUserMenuOpen(false)}
-                      style={{ ...menuLinkStyle, borderTop: '1px solid var(--neutral-border)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = '#f3f4f6')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'none')}
-                    >
-                      <Trash2 size={14} />
-                      <span>Trash</span>
-                    </Link>
-                  )}
-
                   {hasPermission('manage_users') && (
                     <Link
                       to="/users"
@@ -187,8 +174,8 @@ export const AppLayout: React.FC = () => {
                       onMouseEnter={(e) => (e.currentTarget.style.background = '#f3f4f6')}
                       onMouseLeave={(e) => (e.currentTarget.style.background = 'none')}
                     >
-                      <Users size={14} />
-                      <span>Users</span>
+                      <Settings size={14} />
+                      <span>Settings</span>
                     </Link>
                   )}
 

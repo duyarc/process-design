@@ -1,3 +1,10 @@
+export type StepDocumentType = 'form' | 'report' | 'contract';
+
+export interface StepDocumentRef {
+  type: StepDocumentType;
+  id: string;
+}
+
 export interface ProcessStep {
   id: string;
   role: string;
@@ -14,6 +21,8 @@ export interface ProcessStep {
   producesForm?: boolean;
   formName?: string;
   formNames?: string[];
+  reportIds?: string[];
+  contractTemplateIds?: string[];
   layoutX?: number;
   layoutY?: number;
   layoutWaypointsMap?: { [targetId: string]: { x: number; y: number }[] };
@@ -72,6 +81,17 @@ export type ProcessVersionSummary = Pick<
   Process,
   'id' | 'title' | 'version' | 'status' | 'lastUpdated' | 'parentProcessId' | 'sopSignoffs'
 >;
+
+export interface ProcessReaderPreloadData {
+  process: Process;
+  allVersions?: ProcessVersionSummary[];
+  allForms?: any[];
+  allReports?: any[];
+  allContractTemplates?: any[];
+  trashedFormIds?: string[];
+  trashedReportIds?: string[];
+  trashedContractTemplateIds?: string[];
+}
 
 export interface Process {
   id: string;

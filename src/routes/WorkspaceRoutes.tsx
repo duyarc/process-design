@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
-import type { Submission } from '../types';
+import type { ProcessReaderPreloadData, Submission } from '../types';
 import { Dashboard } from '../components/Dashboard';
 import FormFiller from '../components/FormFiller';
 import { useToast } from '../context/ToastContext';
@@ -179,10 +179,16 @@ export const ProcessReaderRoute: React.FC = () => {
   const { processId } = useParams<{ processId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { goEditProcess, goOpenFormFiller } = useWorkspaceNavigationHelpers();
+  const {
+    goEditProcess,
+    goOpenFormFiller,
+    goOpenReportBuilder,
+    goOpenContractBuilder,
+    goOpenContractFiller
+  } = useWorkspaceNavigationHelpers();
 
   const decodedId = processId ? decodeURIComponent(processId) : '';
-  const state = location.state as { triggerPrint?: boolean } | null;
+  const state = location.state as { triggerPrint?: boolean; preloadedProcess?: ProcessReaderPreloadData } | null;
 
   return (
     <Suspense fallback={<ModuleLoadingFallback />}>
@@ -191,7 +197,14 @@ export const ProcessReaderRoute: React.FC = () => {
         onBack={() => navigate('/processes')}
         onEdit={goEditProcess}
         onOpenFormFiller={goOpenFormFiller}
+        onOpenReportSubmissions={(linkedFormId) =>
+          navigate(linkedFormId ? `/submissions?form=${encodeURIComponent(linkedFormId)}` : '/submissions')
+        }
+        onEditReport={(reportId, linkedFormId) => goOpenReportBuilder(linkedFormId, reportId)}
+        onCreateContract={(templateId) => goOpenContractFiller(undefined, { templateId })}
+        onEditContract={(templateId, ver) => goOpenContractBuilder(templateId, ver)}
         onSwitchVersion={(id) => navigate(`/processes/${encodeURIComponent(id)}`, { replace: true })}
+        preloadedData={state?.preloadedProcess}
         initialTriggerPrint={Boolean(state?.triggerPrint)}
         onClearPrintForm={() => {
           if (state?.triggerPrint) {
@@ -215,6 +228,7 @@ export const ProcessEditorRoute: React.FC<{
   const location = useLocation();
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { goOpenReportBuilder, goOpenContractBuilder } = useWorkspaceNavigationHelpers();
 
   const decodedFormId = rawFormId ? decodeURIComponent(rawFormId) : null;
   const queryProcessId = searchParams.get('processId');
@@ -269,6 +283,13 @@ export const ProcessEditorRoute: React.FC<{
             state: { bypassUnsavedGuard: true }
           });
         }}
+        onPreview={(id, preload) => {
+          navigate(`/processes/${encodeURIComponent(id)}`, {
+            state: { bypassUnsavedGuard: true, preloadedProcess: preload }
+          });
+        }}
+        onOpenReportBuilder={(reportId, linkedFormId) => goOpenReportBuilder(linkedFormId, reportId)}
+        onOpenContractBuilder={(templateId, ver) => goOpenContractBuilder(templateId, ver)}
         initialTab={initialTab}
         initialFormToBuild={initialFormToBuild}
         exitOnCloseForm={isStandaloneForm}

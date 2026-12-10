@@ -754,7 +754,17 @@ const contractsModule = createContractsModule({
   getSignedUrl,
   PutObjectCommand,
   GetObjectCommand,
-  requirePermission
+  requirePermission,
+  onContractTemplatesRenamed: async (renames) => {
+    await renameProcessStepContractTemplates(renames);
+  },
+  onContractTemplatesDeleted: async (goneIds) => {
+    if (dbPool) {
+      await cleanupDeletedProcessStepDocuments(dbPool, { contractTemplateIds: goneIds });
+    } else {
+      await cleanupDeletedProcessStepDocumentsOffline({ contractTemplateIds: goneIds });
+    }
+  }
 });
 
 
@@ -1321,6 +1331,156 @@ async function cleanupOrphanedFormIdsOffline(candidateFormIds) {
   if (changed) {
     await writeProcessesToCSV(procs);
   }
+}
+
+function stripProcessStepDocIds(steps, goneReportSet, goneContractSet) {
+  if (!Array.isArray(steps)) return { steps, modified: false };
+  let modified = false;
+  const nextSteps = steps.map(s => {
+    let next = s;
+    let stepChanged = false;
+    if (goneReportSet.size > 0 && Array.isArray(s.reportIds)) {
+      const nextReports = s.reportIds.filter(rid => rid && !goneReportSet.has(String(rid).trim()));
+      if (nextReports.length !== s.reportIds.length) {
+        next = { ...next, reportIds: nextReports.length > 0 ? nextReports : undefined };
+        stepChanged = true;
+      }
+    }
+    if (goneContractSet.size > 0 && Array.isArray(s.contractTemplateIds)) {
+      const nextContracts = s.contractTemplateIds.filter(cid => cid && !goneContractSet.has(String(cid).trim()));
+      if (nextContracts.length !== s.contractTemplateIds.length) {
+        next = { ...next, contractTemplateIds: nextContracts.length > 0 ? nextContracts : undefined };
+        stepChanged = true;
+      }
+    }
+    if (next.formLayouts && typeof next.formLayouts === 'object') {
+      let layoutsCopy = null;
+      for (const rid of goneReportSet) {
+        const key = `report:${rid}`;
+        if (next.formLayouts[key]) {
+          layoutsCopy = layoutsCopy || { ...next.formLayouts };
+          delete layoutsCopy[key];
+        }
+      }
+      for (const cid of goneContractSet) {
+        const key = `contract:${cid}`;
+        if (next.formLayouts[key]) {
+          layoutsCopy = layoutsCopy || { ...next.formLayouts };
+          delete layoutsCopy[key];
+        }
+      }
+      if (layoutsCopy) {
+        next = { ...next, formLayouts: layoutsCopy };
+        stepChanged = true;
+      }
+    }
+    if (stepChanged) modified = true;
+    return next;
+  });
+  return { steps: nextSteps, modified };
+}
+
+async function cleanupDeletedProcessStepDocuments(pool, { reportIds = [], contractTemplateIds = [] } = {}) {
+  const cleanReps = [...new Set(reportIds.map(id => String(id || '').trim()).filter(Boolean))];
+  const cleanCons = [...new Set(contractTemplateIds.map(id => String(id || '').trim()).filter(Boolean))];
+  if (cleanReps.length === 0 && cleanCons.length === 0) return;
+
+  const goneRepSet = new Set(cleanReps);
+  const goneConSet = new Set(cleanCons);
+  const allSearch = [...cleanReps, ...cleanCons];
+  const likePatterns = allSearch.map(id => `%${id}%`);
+  const res = await pool.query('SELECT id, steps FROM processes WHERE steps::text ILIKE ANY($1::text[])', [likePatterns]);
+  for (const proc of res.rows) {
+    const { steps: nextSteps, modified } = stripProcessStepDocIds(proc.steps, goneRepSet, goneConSet);
+    if (modified) {
+      await pool.query('UPDATE processes SET steps = $1 WHERE id = $2', [JSON.stringify(nextSteps), proc.id]);
+    }
+  }
+}
+
+async function cleanupDeletedProcessStepDocumentsOffline({ reportIds = [], contractTemplateIds = [] } = {}) {
+  const goneRepSet = new Set(reportIds.map(id => String(id || '').trim()).filter(Boolean));
+  const goneConSet = new Set(contractTemplateIds.map(id => String(id || '').trim()).filter(Boolean));
+  if (goneRepSet.size === 0 && goneConSet.size === 0) return;
+
+  const procs = await readProcessesFromCSV();
+  let changed = false;
+  for (const proc of procs) {
+    const { steps: nextSteps, modified } = stripProcessStepDocIds(proc.steps, goneRepSet, goneConSet);
+    if (modified) {
+      proc.steps = nextSteps;
+      changed = true;
+    }
+  }
+  if (changed) await writeProcessesToCSV(procs);
+}
+
+function renameContractIdsInSteps(steps, renameMap) {
+  if (!Array.isArray(steps) || renameMap.size === 0) return { steps, modified: false };
+  let modified = false;
+  const nextSteps = steps.map(s => {
+    let next = s;
+    let stepChanged = false;
+    if (Array.isArray(s.contractTemplateIds)) {
+      let arrChanged = false;
+      const mapped = s.contractTemplateIds.map(cid => {
+        const rep = renameMap.get(cid);
+        if (rep) { arrChanged = true; return rep; }
+        return cid;
+      });
+      if (arrChanged) {
+        next = { ...next, contractTemplateIds: mapped };
+        stepChanged = true;
+      }
+    }
+    if (next.formLayouts && typeof next.formLayouts === 'object') {
+      let layoutsCopy = null;
+      for (const [oldId, newId] of renameMap.entries()) {
+        const oldKey = `contract:${oldId}`;
+        if (next.formLayouts[oldKey]) {
+          layoutsCopy = layoutsCopy || { ...next.formLayouts };
+          layoutsCopy[`contract:${newId}`] = layoutsCopy[oldKey];
+          delete layoutsCopy[oldKey];
+        }
+      }
+      if (layoutsCopy) {
+        next = { ...next, formLayouts: layoutsCopy };
+        stepChanged = true;
+      }
+    }
+    if (stepChanged) modified = true;
+    return next;
+  });
+  return { steps: nextSteps, modified };
+}
+
+async function renameProcessStepContractTemplates(renames) {
+  const pairs = (renames || []).filter(r => r && r.oldId && r.newId && r.oldId !== r.newId);
+  if (pairs.length === 0) return;
+  const renameMap = new Map(pairs.map(r => [r.oldId, r.newId]));
+
+  if (dbPool) {
+    const patterns = pairs.map(r => `%${r.oldId}%`);
+    const res = await dbPool.query('SELECT id, steps FROM processes WHERE steps::text ILIKE ANY($1::text[])', [patterns]);
+    for (const proc of res.rows) {
+      const { steps: nextSteps, modified } = renameContractIdsInSteps(proc.steps, renameMap);
+      if (modified) {
+        await dbPool.query('UPDATE processes SET steps = $1 WHERE id = $2', [JSON.stringify(nextSteps), proc.id]);
+      }
+    }
+    return;
+  }
+
+  const procs = await readProcessesFromCSV();
+  let changed = false;
+  for (const proc of procs) {
+    const { steps: nextSteps, modified } = renameContractIdsInSteps(proc.steps, renameMap);
+    if (modified) {
+      proc.steps = nextSteps;
+      changed = true;
+    }
+  }
+  if (changed) await writeProcessesToCSV(procs);
 }
 
 
@@ -2344,9 +2504,9 @@ function writeReportsOffline(reports) {
   }
 }
 
-function formatReportRow(r) {
+function formatReportRow(r, isList = false) {
   if (!r) return null;
-  return {
+  const base = {
     reportId: r.report_id || r.reportId,
     reportTitle: r.report_title || r.reportTitle,
     linkedFormId: r.linked_form_id || r.linkedFormId,
@@ -2354,22 +2514,33 @@ function formatReportRow(r) {
     status: r.status || 'DRAFT',
     version: r.version || 'v1.0',
     effectiveDate: r.effective_date || r.effectiveDate || null,
-    layoutBlocks: typeof r.layout_blocks === 'string' ? JSON.parse(r.layout_blocks) : (r.layout_blocks || r.layoutBlocks || []),
-    revisionHistory: typeof r.revision_history === 'string' ? JSON.parse(r.revision_history) : (r.revision_history || r.revisionHistory || []),
     createdAt: r.created_at || r.createdAt,
     updatedAt: r.updated_at || r.updatedAt
+  };
+  if (isList) return base;
+  return {
+    ...base,
+    layoutBlocks: typeof r.layout_blocks === 'string' ? JSON.parse(r.layout_blocks) : (r.layout_blocks || r.layoutBlocks || []),
+    revisionHistory: typeof r.revision_history === 'string' ? JSON.parse(r.revision_history) : (r.revision_history || r.revisionHistory || [])
   };
 }
 
 // GET /api/reports - List all report templates
 app.get('/api/reports', requireAuth, async (req, res) => {
   try {
+    const isList = req.query.fields === 'list';
+    if (isList) {
+      res.set('Cache-Control', 'public, max-age=5, stale-while-revalidate=30');
+    }
     if (dbPool) {
       await ensureTrashColumns();
-      const result = await dbPool.query('SELECT * FROM report_templates WHERE deleted_at IS NULL ORDER BY updated_at DESC');
-      res.json(result.rows.map(formatReportRow));
+      const sql = isList
+        ? 'SELECT report_id, report_title, linked_form_id, report_type, status, version, effective_date, created_at, updated_at FROM report_templates WHERE deleted_at IS NULL ORDER BY updated_at DESC'
+        : 'SELECT * FROM report_templates WHERE deleted_at IS NULL ORDER BY updated_at DESC';
+      const result = await dbPool.query(sql);
+      res.json(result.rows.map(r => formatReportRow(r, isList)));
     } else {
-      res.json(readReportsOffline().filter(r => !r.deleted_at).map(formatReportRow));
+      res.json(readReportsOffline().filter(r => !r.deleted_at).map(r => formatReportRow(r, isList)));
     }
   } catch (err) {
     console.error('Error fetching report templates:', err);
@@ -2775,10 +2946,25 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
         return res.status(403).json({ error: 'Quy trình này đang ở chế độ riêng tư nội bộ.', isPrivate: true, processId: matched.id });
       }
 
-      const [formsRelRes, formsTblRes, trashedFormsRes] = await Promise.all([
+      const matchedSteps = Array.isArray(matched.steps) ? matched.steps : [];
+      const linkedReportIds = [...new Set(matchedSteps.flatMap(s => Array.isArray(s.reportIds) ? s.reportIds : []).filter(Boolean))];
+      const linkedContractIds = [...new Set(matchedSteps.flatMap(s => Array.isArray(s.contractTemplateIds) ? s.contractTemplateIds : []).filter(Boolean))];
+
+      const [formsRelRes, formsTblRes, trashedFormsRes, repsTblRes, trashedRepsRes, publicContracts, trashedContracts] = await Promise.all([
         dbPool.query('SELECT * FROM process_forms WHERE process_id = $1', [matched.id]),
         dbPool.query('SELECT form_id, form_name, form_title, status, version, effective_date, page_size, is_public, public_permission, updated_at FROM forms WHERE deleted_at IS NULL ORDER BY updated_at DESC'),
-        dbPool.query('SELECT DISTINCT f.form_id FROM forms f WHERE f.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM forms a WHERE a.form_id = f.form_id AND a.deleted_at IS NULL)')
+        dbPool.query('SELECT DISTINCT f.form_id FROM forms f WHERE f.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM forms a WHERE a.form_id = f.form_id AND a.deleted_at IS NULL)'),
+        linkedReportIds.length > 0
+          ? dbPool.query(
+              `SELECT DISTINCT ON (report_id) report_id, report_title, linked_form_id, report_type, version, status, updated_at
+               FROM report_templates WHERE report_id = ANY($1::text[]) AND deleted_at IS NULL
+               ORDER BY report_id, (CASE WHEN status = 'ACTIVE' THEN 1 WHEN status = 'DRAFT' THEN 2 ELSE 3 END), updated_at DESC`,
+              [linkedReportIds]
+            )
+          : Promise.resolve({ rows: [] }),
+        dbPool.query('SELECT DISTINCT r.report_id FROM report_templates r WHERE r.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM report_templates a WHERE a.report_id = r.report_id AND a.deleted_at IS NULL)'),
+        contractsModule.getPublicTemplatesMetadata(linkedContractIds).catch(() => []),
+        contractsModule.getTrashedTemplateIds().catch(() => [])
       ]);
 
       const dbFormsData = matched.workflowFormsData || {};
@@ -2799,7 +2985,11 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
           workflowFormsData: mergedFormsData
         },
         allForms: formsTblRes.rows,
-        trashedFormIds: trashedFormsRes.rows.map(r => r.form_id)
+        allReports: repsTblRes.rows.map(r => formatReportRow(r, true)),
+        allContractTemplates: publicContracts,
+        trashedFormIds: trashedFormsRes.rows.map(r => r.form_id),
+        trashedReportIds: trashedRepsRes.rows.map(r => r.report_id),
+        trashedContractTemplateIds: trashedContracts
       });
     } else {
       const processes = (await readProcessesFromCSV()).filter(p => !p.deleted_at);
@@ -2808,7 +2998,25 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
         (p.title && toSlug(p.title) === targetSlug)
       );
       if (!matched) return res.status(404).json({ error: 'Process not found' });
-      return res.json({ exists: true, process: matched, allForms: [] });
+      const matchedSteps = Array.isArray(matched.steps) ? matched.steps : [];
+      const linkedReportIds = new Set(matchedSteps.flatMap(s => Array.isArray(s.reportIds) ? s.reportIds : []).filter(Boolean));
+      const linkedContractIds = [...new Set(matchedSteps.flatMap(s => Array.isArray(s.contractTemplateIds) ? s.contractTemplateIds : []).filter(Boolean))];
+      const allReps = readReportsOffline();
+      const activeReps = new Set(allReps.filter(r => !r.deleted_at).map(r => r.report_id || r.reportId));
+      const trashedReportIds = [...new Set(allReps.filter(r => Boolean(r.deleted_at) && !activeReps.has(r.report_id || r.reportId)).map(r => r.report_id || r.reportId))];
+      const matchedReps = allReps.filter(r => !r.deleted_at && linkedReportIds.has(r.report_id || r.reportId)).map(r => formatReportRow(r, true));
+      const publicContracts = await contractsModule.getPublicTemplatesMetadata(linkedContractIds).catch(() => []);
+      const trashedContractTemplateIds = await contractsModule.getTrashedTemplateIds().catch(() => []);
+      return res.json({
+        exists: true,
+        process: matched,
+        allForms: [],
+        allReports: matchedReps,
+        allContractTemplates: publicContracts,
+        trashedFormIds: [],
+        trashedReportIds,
+        trashedContractTemplateIds
+      });
     }
   } catch (err) {
     console.error('Error resolving process:', err);
@@ -5566,7 +5774,7 @@ app.get('/api/trash/ids', requireAuth, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (dbPool) {
       await ensureTrashColumns();
-      const [formsRes, procsRes, repsRes] = await Promise.all([
+      const [formsRes, procsRes, repsRes, trashedContracts] = await Promise.all([
         dbPool.query(
           'SELECT DISTINCT f.form_id FROM forms f WHERE f.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM forms a WHERE a.form_id = f.form_id AND a.deleted_at IS NULL)'
         ),
@@ -5575,12 +5783,14 @@ app.get('/api/trash/ids', requireAuth, async (req, res) => {
         ),
         dbPool.query(
           'SELECT DISTINCT r.report_id FROM report_templates r WHERE r.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM report_templates a WHERE a.report_id = r.report_id AND a.deleted_at IS NULL)'
-        )
+        ),
+        contractsModule.getTrashedTemplateIds().catch(() => [])
       ]);
       return res.json({
         forms: formsRes.rows.map(r => r.form_id),
         processes: procsRes.rows.map(r => r.id),
-        reports: repsRes.rows.map(r => r.report_id)
+        reports: repsRes.rows.map(r => r.report_id),
+        contractTemplates: trashedContracts
       });
     }
     const allForms = readFormsOffline();
@@ -5595,10 +5805,13 @@ app.get('/api/trash/ids', requireAuth, async (req, res) => {
     const activeReps = new Set(allReps.filter(r => !r.deleted_at).map(r => r.report_id || r.reportId));
     const trashedReps = [...new Set(allReps.filter(r => Boolean(r.deleted_at) && !activeReps.has(r.report_id || r.reportId)).map(r => r.report_id || r.reportId))];
 
+    const trashedContracts = await contractsModule.getTrashedTemplateIds().catch(() => []);
+
     return res.json({
       forms: trashedForms,
       processes: trashedProcs,
-      reports: trashedReps
+      reports: trashedReps,
+      contractTemplates: trashedContracts
     });
   } catch (err) {
     console.error('Error fetching trashed entity IDs:', err);
@@ -5746,6 +5959,10 @@ app.delete('/api/trash/permanent', requireAdmin, async (req, res) => {
           ? await dbPool.query('DELETE FROM report_templates WHERE report_id = $1 AND version = $2 AND deleted_at IS NOT NULL', [id, version])
           : await dbPool.query('DELETE FROM report_templates WHERE report_id = $1 AND deleted_at IS NOT NULL', [id]);
         deletedCount = del.rowCount || 0;
+        if (deletedCount > 0) {
+          const rem = await dbPool.query('SELECT 1 FROM report_templates WHERE report_id = $1 LIMIT 1', [id]);
+          if (rem.rows.length === 0) await cleanupDeletedProcessStepDocuments(dbPool, { reportIds: [id] });
+        }
       } else {
         return res.status(400).json({ error: 'Unsupported entityType' });
       }
@@ -5772,7 +5989,12 @@ app.delete('/api/trash/permanent', requireAdmin, async (req, res) => {
         const reps = readReportsOffline();
         const next = reps.filter(r => !((r.report_id === id || r.reportId === id) && (!version || r.version === version) && r.deleted_at));
         deletedCount = reps.length - next.length;
-        if (deletedCount > 0) writeReportsOffline(next);
+        if (deletedCount > 0) {
+          writeReportsOffline(next);
+          if (!next.some(r => (r.report_id || r.reportId) === id)) {
+            await cleanupDeletedProcessStepDocumentsOffline({ reportIds: [id] });
+          }
+        }
       }
     }
 
@@ -5813,8 +6035,16 @@ app.delete('/api/trash/empty', requireAdmin, async (req, res) => {
         }
       }
       if (typeFilter === 'all' || typeFilter === 'report') {
+        const candidateRepsRes = await dbPool.query('SELECT DISTINCT report_id FROM report_templates WHERE deleted_at IS NOT NULL');
+        const candidateRepIds = candidateRepsRes.rows.map(r => r.report_id).filter(Boolean);
         const delReps = await dbPool.query('DELETE FROM report_templates WHERE deleted_at IS NOT NULL');
         deletedCount += delReps.rowCount || 0;
+        if ((delReps.rowCount || 0) > 0 && candidateRepIds.length > 0) {
+          const rem = await dbPool.query('SELECT DISTINCT report_id FROM report_templates WHERE report_id = ANY($1::text[])', [candidateRepIds]);
+          const remSet = new Set(rem.rows.map(r => r.report_id));
+          const goneRepIds = candidateRepIds.filter(rid => !remSet.has(rid));
+          if (goneRepIds.length > 0) await cleanupDeletedProcessStepDocuments(dbPool, { reportIds: goneRepIds });
+        }
       }
       if (typeFilter === 'all' || typeFilter === 'process') {
         const trashedProcs = await dbPool.query('SELECT "workflowFormsData" FROM processes WHERE deleted_at IS NOT NULL');
@@ -5838,9 +6068,13 @@ app.delete('/api/trash/empty', requireAdmin, async (req, res) => {
       }
       if (typeFilter === 'all' || typeFilter === 'report') {
         const reps = readReportsOffline();
+        const candidateIds = [...new Set(reps.filter(r => Boolean(r.deleted_at)).map(r => r.report_id || r.reportId).filter(Boolean))];
         const next = reps.filter(r => !r.deleted_at);
         deletedCount += reps.length - next.length;
         writeReportsOffline(next);
+        const remSet = new Set(next.map(r => r.report_id || r.reportId));
+        const goneIds = candidateIds.filter(rid => !remSet.has(rid));
+        if (goneIds.length > 0) await cleanupDeletedProcessStepDocumentsOffline({ reportIds: goneIds });
       }
       if (typeFilter === 'all' || typeFilter === 'process') {
         const procs = await readProcessesFromCSV();

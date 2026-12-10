@@ -25,6 +25,7 @@ import ConfirmModal from './common/ConfirmModal';
 import DashboardToolbar from './common/DashboardToolbar';
 import { toFormSlug } from '../utils/formUtils';
 import { buildFormFillPath } from '../utils/routeUtils';
+import { normalizeSearchText } from '../utils/searchUtils';
 
 interface SubmissionManagerProps {
   onBack?: () => void;
@@ -391,7 +392,8 @@ export default function SubmissionManager({
   const formatVersion = (v?: string) => {
     if (!v) return '';
     const clean = v.replace(/^[vV]+/, '').trim();
-    return clean ? `v${clean}` : '';
+    if (!clean) return '';
+    return /^\d+$/.test(clean) ? `v${clean}.0` : `v${clean}`;
   };
 
   // 2. Filter logic
@@ -406,12 +408,13 @@ export default function SubmissionManager({
 
       // 2. Search text
       if (searchTerm.trim()) {
-        const term = searchTerm.toLowerCase();
-        const opId = (sub.operatorId || '').toLowerCase();
-        const subId = (sub.id || '').toLowerCase();
-        const fId = (sub.formId || '').toLowerCase();
-        const fTitle = (formMetaMap.get(fId) || '').toLowerCase();
-        const pTitle = procTitle.toLowerCase();
+        const term = normalizeSearchText(searchTerm);
+        const opId = normalizeSearchText(sub.operatorId || '');
+        const subId = normalizeSearchText(sub.id || '');
+        const rawFId = (sub.formId || '').toLowerCase();
+        const fId = normalizeSearchText(sub.formId || '');
+        const fTitle = normalizeSearchText(formMetaMap.get(rawFId) || '');
+        const pTitle = normalizeSearchText(procTitle);
         const match =
           subId.includes(term) ||
           opId.includes(term) ||
@@ -604,19 +607,16 @@ export default function SubmissionManager({
               embedded
               searchQuery={searchTerm}
               onSearchChange={setSearchTerm}
-              placeholder="Search submissions..."
-              filters={
-                <select
-                  aria-label="Filter by review status"
-                  value={signoffFilter}
-                  onChange={(e) => setSignoffFilter(e.target.value as any)}
-                  style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="PENDING">Pending Review</option>
-                  <option value="VERIFIED">Verified</option>
-                </select>
-              }
+              filter={{
+                value: signoffFilter,
+                allLabel: 'All statuses',
+                ariaLabel: 'Filter by review status',
+                options: [
+                  { value: 'PENDING', label: 'Pending Review' },
+                  { value: 'VERIFIED', label: 'Verified' }
+                ],
+                onChange: (val) => setSignoffFilter(val as 'ALL' | 'PENDING' | 'VERIFIED')
+              }}
             />
           ) : null;
 
@@ -767,16 +767,9 @@ export default function SubmissionManager({
                         return (
                           <React.Fragment key={group.formKey}>
                             <tr
-                              className="dashboard-tree-row"
+                              className={isExpanded ? 'dashboard-tree-row dashboard-tree-row--expanded' : 'dashboard-tree-row'}
                               onClick={() => toggleGroup(group.formKey)}
-                              style={{
-                                borderBottom: isExpanded
-                                  ? 'none'
-                                  : isLastGroup
-                                    ? 'none'
-                                    : '1px solid var(--neutral-border)',
-                                cursor: 'pointer'
-                              }}
+                              style={{ cursor: 'pointer' }}
                             >
                               <td style={{ padding: `${rowPadTop} 0.5rem ${rowPadBottom} 0.75rem`, verticalAlign: 'middle' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
@@ -841,11 +834,11 @@ export default function SubmissionManager({
                                 </div>
                               </td>
 
-                              <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.78rem', fontWeight: 400, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                              <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
                                 {!isExpanded ? (formatVersion(group.formVersion) || 'v1.0') : null}
                               </td>
 
-                              <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
+                              <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 500, fontVariantNumeric: 'tabular-nums' }}>
                                 {!isExpanded ? latestSubmitted : null}
                               </td>
 
@@ -879,8 +872,7 @@ export default function SubmissionManager({
                             {isExpanded && (
                               group.submissions.length === 0 ? (
                                 <tr
-                                  className="dashboard-form-subrow"
-                                  style={{ borderBottom: isLastGroup ? 'none' : '1px solid var(--neutral-border)' }}
+                                  className={isLastGroup ? 'dashboard-form-subrow dashboard-form-subrow--seamless' : 'dashboard-form-subrow'}
                                 >
                                   <td className="dashboard-subrow-cell-last" style={{ padding: '0.42rem 0.5rem 0.42rem 2.65rem' }} />
                                   <td className="dashboard-form-spine-cell is-first is-last">
@@ -914,16 +906,9 @@ export default function SubmissionManager({
                                   return (
                                     <tr
                                       key={sub.id}
-                                      className="dashboard-form-subrow"
+                                      className={!isLastInGroup || isLastOverallRow ? 'dashboard-form-subrow dashboard-form-subrow--seamless' : 'dashboard-form-subrow'}
                                       onClick={() => handleOpenSubmission(sub)}
-                                      style={{
-                                        borderBottom: isLastOverallRow
-                                          ? 'none'
-                                          : isLastInGroup
-                                            ? '1px solid var(--neutral-border)'
-                                            : 'none',
-                                        cursor: 'pointer'
-                                      }}
+                                      style={{ cursor: 'pointer' }}
                                     >
                                       <td
                                         className={lastCellClass}
@@ -964,7 +949,7 @@ export default function SubmissionManager({
 
                                       <td
                                         className={lastCellClass}
-                                        style={{ padding: '0.42rem 0.75rem', textAlign: 'left', verticalAlign: 'middle', fontSize: '0.76rem', fontWeight: 400, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}
+                                        style={{ padding: '0.42rem 0.75rem', textAlign: 'left', verticalAlign: 'middle', fontSize: '0.75rem', fontWeight: 400, color: 'var(--text-muted)', opacity: 0.78, fontVariantNumeric: 'tabular-nums' }}
                                       >
                                         {formatDateOnly(sub.submittedAt)}
                                       </td>

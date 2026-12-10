@@ -5,13 +5,15 @@ import type { ContractRecordStatus, Process, ReportTemplateISO, TrashEntityType 
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDateBySetting, type SystemDateFormat } from '../utils/dateFormatUtils';
-import { Plus, FileText, Printer, Edit2, ChevronDown, ChevronRight, SlidersHorizontal, Copy, Check, Trash2, RotateCcw, ArrowLeft, MoreHorizontal } from 'lucide-react';
+import { Plus, FileText, Printer, Edit2, ChevronDown, ChevronRight, SlidersHorizontal, Copy, Check, Trash2, RotateCcw, MoreHorizontal } from 'lucide-react';
 import SubmissionManager from './SubmissionManager';
 import DashboardToolbar from './common/DashboardToolbar';
 import ConfirmModal from './common/ConfirmModal';
 import SystemTrashView from './common/SystemTrashView';
 import { generateNextFormId, duplicateFormTemplate, linkDuplicatedFormToSteps } from '../utils/formUtils';
 import { prefetchFormBuilderChunk, prefetchFormTemplate } from '../utils/formCache';
+import { normalizeSearchText } from '../utils/searchUtils';
+import type { MasterFilterMeta } from '../utils/masterDataUtils';
 
 const BPMNGuide = lazy(() => import('./BPMNGuide').then(m => ({ default: m.BPMNGuide })));
 const MasterDataHub = lazy(() => import('./master-data/MasterDataHub'));
@@ -43,13 +45,13 @@ const formatStandardDate = (dateInput?: string | number | null, dateFormat?: Sys
 const formatCleanVersion = (raw?: string): string => {
   if (!raw) return 'v0.1';
   const clean = raw.replace(/^[vV]+/, '').trim();
-  return clean ? `v${clean}` : 'v0.1';
+  if (!clean) return 'v0.1';
+  return /^\d+$/.test(clean) ? `v${clean}.0` : `v${clean}`;
 };
 
 const renderPreattentiveVersion = (
   statusRaw?: string,
   currentVersionStr?: string,
-  selectNode?: React.ReactNode,
   isParent = true
 ) => {
   const norm = (statusRaw || 'Active').trim().toUpperCase();
@@ -67,7 +69,7 @@ const renderPreattentiveVersion = (
         fontVariantNumeric: 'tabular-nums'
       }}
     >
-      {selectNode || <span>{formatCleanVersion(currentVersionStr)}</span>}
+      <span>{formatCleanVersion(currentVersionStr)}</span>
       {isDraft && (
         <span
           aria-label="Draft"
@@ -127,7 +129,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return cached ? JSON.parse(cached) : [];
     } catch { return []; }
   });
-  const [selectedFormVersions, setSelectedFormVersions] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [submissionSearchTerm, setSubmissionSearchTerm] = useState(initialFormFilter || '');
   const [submissionSignoffFilter, setSubmissionSignoffFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED'>('ALL');
@@ -150,7 +151,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   });
   const [error, setError] = useState<string | null>(null);
-  const [selectedProcessVersions, setSelectedProcessVersions] = useState<Record<string, string>>({});
   const [retiredCollapsed, setRetiredCollapsed] = useState(true);
   const [duplicatingFormId, setDuplicatingFormId] = useState<string | null>(null);
   const [toast, setToast] = useState<{
@@ -166,16 +166,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return {};
     }
   });
-  const [trashCount, setTrashCount] = useState<number>(0);
   const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
   const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
   const [lastActiveTab, setLastActiveTab] = useState<'processes' | 'submissions' | 'contracts' | 'reports'>('processes');
   const requestedContractsSubView = contractsSubViewProp ?? 'documents';
-  const [masterFilterMeta, setMasterFilterMeta] = useState<{ label: string; options: string[] } | null>(null);
-  const [masterActiveListName, setMasterActiveListName] = useState<string | null>(null);
+  const [masterFilterMeta, setMasterFilterMeta] = useState<MasterFilterMeta | null>(null);
   const [masterSelectFilter, setMasterSelectFilter] = useState<string>('ALL');
   const [internalContractsTick, setInternalContractsTick] = useState<number>(0);
+  const [processStatusFilter, setProcessStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DRAFT' | 'RETIRED'>('ALL');
+  const [templateStatusFilter, setTemplateStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DRAFT'>('ALL');
+  const [reportStatusFilter, setReportStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DRAFT'>('ALL');
   const [contractStatusFilter, setContractStatusFilter] = useState<'ALL' | ContractRecordStatus>('ALL');
+  const [masterCreateRecordTick, setMasterCreateRecordTick] = useState<number>(0);
+  const [trashTypeFilter, setTrashTypeFilter] = useState<'all' | TrashEntityType>('all');
   const [newContractModalState, setNewContractModalState] = useState<{
     isOpen: boolean;
     parentTemplateId?: string;
@@ -278,7 +281,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const getFormattedVersionString = (proc: Process) => formatCleanVersion(proc.version);
   const { hasPermission, hasAnyPermission, currentUser, isDemoSession, demoModule } = useAuth();
   const isContractsDemo = isDemoSession && demoModule === 'contracts';
   const canAccessTrash = !isDemoSession && (hasPermission('design_document') || hasPermission('design_contracts') || currentUser?.role_id === 'admin');
@@ -297,23 +299,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [viewMode]);
 
-  const fetchTrashCount = async () => {
+  const fetchTrashedFormIds = async () => {
     try {
-      const [idsRes, countRes] = await Promise.all([
-        fetch('/api/trash/ids').catch(() => null),
-        canAccessTrash ? fetch('/api/trash/count').catch(() => null) : Promise.resolve(null)
-      ]);
+      const idsRes = await fetch('/api/trash/ids').catch(() => null);
       if (idsRes && idsRes.ok) {
         const idsData = await idsRes.json();
         setTrashedFormIds(Array.isArray(idsData.forms) ? idsData.forms : []);
-      }
-      if (countRes && countRes.ok) {
-        const counts = await countRes.json();
-        const isAdminUser = currentUser?.role_id === 'admin';
-        const visibleCount = isAdminUser
-          ? (counts.total || 0)
-          : Math.max(0, (counts.total || 0) - (counts.submission || 0));
-        setTrashCount(visibleCount);
       }
     } catch (_) {}
   };
@@ -362,7 +353,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
     if (!hasFetchedTrashRef.current) {
       hasFetchedTrashRef.current = true;
-      fetchTrashCount();
+      fetchTrashedFormIds();
     }
     if (!needsProcessesData) {
       setLoading(false);
@@ -432,7 +423,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           version: targetSnapshot.entityType === 'form' ? undefined : targetSnapshot.version
         }
       });
-      await fetchTrashCount();
+      await fetchTrashedFormIds();
     } catch (err) {
       console.error(err);
       setToast({
@@ -456,7 +447,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       if (!res.ok) throw new Error('Unable to undo delete');
       setToast({ message: 'Item restored successfully.', type: 'success' });
       setInternalContractsTick(t => t + 1);
-      await Promise.all([fetchProcesses(true), fetchTrashCount()]);
+      await Promise.all([fetchProcesses(true), fetchTrashedFormIds()]);
     } catch (err) {
       console.error(err);
       setToast({ message: 'Error undoing delete.', type: 'error' });
@@ -576,11 +567,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const latestFormsMap = new Map();
     Object.entries(formsGroupedById).forEach(([formId, versionsList]) => {
       const sorted = [...versionsList].sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
-      const chosenVersion = selectedFormVersions[formId];
-      const matched = chosenVersion
-        ? sorted.find(f => f.version === chosenVersion)
-        : sorted[0];
-      latestFormsMap.set(formId, matched || sorted[0]);
+      latestFormsMap.set(formId, sorted[0]);
     });
 
     const list: any[] = [];
@@ -609,7 +596,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     });
 
     return list;
-  }, [formsGroupedById, selectedFormVersions, activeProcsWithFormIds]);
+  }, [formsGroupedById, activeProcsWithFormIds]);
 
   const formsByFamilyParentId = useMemo(() => {
     const map: Record<string, any[]> = {};
@@ -629,40 +616,79 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return formsList.filter(form => form.linkedProcesses.length === 0);
   }, [formsList]);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const normalizedQuery = normalizeSearchText(searchQuery);
 
   const { visibleActiveTree, retiredFamilies, visibleStandaloneForms, isStandaloneExpanded } = useMemo(() => {
     const activeTree: Array<{ family: (typeof processFamilies)[number]; formsToShow: any[]; isExpanded: boolean }> = [];
     const retiredList: typeof processFamilies = [];
+    const isDraftStatus = (raw?: string) => {
+      const n = (raw || '').trim().toUpperCase();
+      return n === 'DRAFT' || n === 'PENDING REVIEW';
+    };
 
     processFamilies.forEach(family => {
-      const selectedId = selectedProcessVersions[family.parentId];
-      const currentRep = selectedId ? family.allVersions.find(v => v.id === selectedId) || family.representative : family.representative;
+      const currentRep = family.representative;
       const isRetired = (currentRep.status || 'Active') === 'Retired';
+      const isProcDraft = isDraftStatus(currentRep.status || 'Active');
 
       const processMatches =
         !normalizedQuery ||
-        family.parentId.toLowerCase().includes(normalizedQuery) ||
-        currentRep.title.toLowerCase().includes(normalizedQuery) ||
-        (currentRep.description || '').toLowerCase().includes(normalizedQuery) ||
-        Boolean(currentRep.steps?.some(s => s.action.toLowerCase().includes(normalizedQuery))) ||
-        Boolean(currentRep.formFields?.some(f => f.checkItem.toLowerCase().includes(normalizedQuery)));
+        normalizeSearchText(family.parentId).includes(normalizedQuery) ||
+        normalizeSearchText(currentRep.title).includes(normalizedQuery) ||
+        normalizeSearchText(currentRep.description || '').includes(normalizedQuery) ||
+        Boolean(currentRep.steps?.some(s => normalizeSearchText(s.action).includes(normalizedQuery))) ||
+        Boolean(currentRep.formFields?.some(f => normalizeSearchText(f.checkItem).includes(normalizedQuery)));
 
       if (isRetired) {
-        if (!normalizedQuery || processMatches) {
+        if ((processStatusFilter === 'ALL' || processStatusFilter === 'RETIRED') && (!normalizedQuery || processMatches)) {
           retiredList.push(family);
         }
         return;
       }
 
+      if (processStatusFilter === 'RETIRED') {
+        return;
+      }
+
       const familyForms = formsByFamilyParentId[family.parentId] || [];
+      const statusFilteredForms = processStatusFilter === 'DRAFT'
+        ? familyForms.filter(f => isDraftStatus(f.status || 'DRAFT'))
+        : processStatusFilter === 'ACTIVE'
+          ? familyForms.filter(f => !isDraftStatus(f.status || 'DRAFT'))
+          : familyForms;
+
       const matchingForms = normalizedQuery
-        ? familyForms.filter(
+        ? statusFilteredForms.filter(
             form =>
-              form.formId.toLowerCase().includes(normalizedQuery) ||
-              form.formTitle.toLowerCase().includes(normalizedQuery)
+              normalizeSearchText(form.formId).includes(normalizedQuery) ||
+              normalizeSearchText(form.formTitle).includes(normalizedQuery)
           )
-        : familyForms;
+        : statusFilteredForms;
+
+      if (processStatusFilter === 'DRAFT') {
+        const branchMatches = normalizedQuery
+          ? ((isProcDraft && processMatches) || matchingForms.length > 0)
+          : (isProcDraft || statusFilteredForms.length > 0);
+        if (branchMatches) {
+          activeTree.push({
+            family,
+            formsToShow: matchingForms,
+            isExpanded: matchingForms.length > 0
+          });
+        }
+        return;
+      }
+
+      if (processStatusFilter === 'ACTIVE') {
+        if (!isProcDraft && (!normalizedQuery || processMatches || matchingForms.length > 0)) {
+          const formsToShow = normalizedQuery && matchingForms.length > 0 ? matchingForms : statusFilteredForms;
+          const isExpanded = normalizedQuery && matchingForms.length > 0
+            ? true
+            : !collapsedProcessGroups[family.parentId];
+          activeTree.push({ family, formsToShow, isExpanded });
+        }
+        return;
+      }
 
       if (!normalizedQuery || processMatches || matchingForms.length > 0) {
         const formsToShow = normalizedQuery && matchingForms.length > 0 ? matchingForms : familyForms;
@@ -673,15 +699,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
     });
 
-    const filteredStandalone = normalizedQuery
-      ? standaloneForms.filter(
-          form =>
-            form.formId.toLowerCase().includes(normalizedQuery) ||
-            form.formTitle.toLowerCase().includes(normalizedQuery)
-        )
-      : standaloneForms;
+    const statusFilteredStandalone = processStatusFilter === 'RETIRED'
+      ? []
+      : processStatusFilter === 'DRAFT'
+        ? standaloneForms.filter(f => isDraftStatus(f.status || 'DRAFT'))
+        : processStatusFilter === 'ACTIVE'
+          ? standaloneForms.filter(f => !isDraftStatus(f.status || 'DRAFT'))
+          : standaloneForms;
 
-    const standaloneExpanded = normalizedQuery
+    const filteredStandalone = normalizedQuery
+      ? statusFilteredStandalone.filter(
+          form =>
+            normalizeSearchText(form.formId).includes(normalizedQuery) ||
+            normalizeSearchText(form.formTitle).includes(normalizedQuery)
+        )
+      : statusFilteredStandalone;
+
+    const standaloneExpanded = (normalizedQuery || processStatusFilter !== 'ALL')
       ? filteredStandalone.length > 0
       : !collapsedProcessGroups['unlinked'];
 
@@ -691,7 +725,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       visibleStandaloneForms: filteredStandalone,
       isStandaloneExpanded: standaloneExpanded
     };
-  }, [processFamilies, selectedProcessVersions, normalizedQuery, formsByFamilyParentId, collapsedProcessGroups, standaloneForms]);
+  }, [processFamilies, normalizedQuery, processStatusFilter, formsByFamilyParentId, collapsedProcessGroups, standaloneForms]);
 
   const handleFillForProcess = (form: any, processId: string) => {
     const hasLayout = form.rawRecord?.layout_blocks && (
@@ -834,53 +868,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const isMenuOpen = rowActionMenu?.key === menuKey;
     const hasFormMenuItems = Boolean(onViewFormSubmissions || hasPermission('design_document'));
     const lastCellClass = isLastInGroup ? 'dashboard-subrow-cell-last' : undefined;
-
-    const versionSelect = formsGroupedById[form.formId] && formsGroupedById[form.formId].length > 1 ? (
-      <select
-        value={form.version}
-        onChange={(e) => {
-          const selectedVal = e.target.value;
-          setSelectedFormVersions(prev => ({
-            ...prev,
-            [form.formId]: selectedVal
-          }));
-        }}
-        style={{
-          border: 'none',
-          background: 'transparent',
-          padding: 0,
-          margin: 0,
-          width: 'auto',
-          fontSize: '0.78rem',
-          fontWeight: 400,
-          color: 'var(--text-muted)',
-          cursor: 'pointer',
-          outline: 'none'
-        }}
-      >
-        {[...formsGroupedById[form.formId]]
-          .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
-          .map((vOpt: any) => (
-            <option key={vOpt.id || vOpt.version} value={vOpt.version}>
-              {formatCleanVersion(vOpt.version)}
-            </option>
-          ))}
-      </select>
-    ) : undefined;
+    const isSeamlessSubrow = !isLastInGroup || isLastOverallRow;
 
     return (
       <tr
         key={`${procId}_${form.formName}`}
-        className="dashboard-form-subrow"
+        className={isSeamlessSubrow ? 'dashboard-form-subrow dashboard-form-subrow--seamless' : 'dashboard-form-subrow'}
         onClick={() => handleFillForProcess(form, procId)}
-        style={{
-          borderBottom: isLastOverallRow
-            ? 'none'
-            : isLastInGroup
-              ? '1px solid var(--neutral-border)'
-              : 'none',
-          cursor: 'pointer'
-        }}
+        style={{ cursor: 'pointer' }}
       >
         <td
           className={lastCellClass}
@@ -912,13 +907,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <td
           className={lastCellClass}
           style={{ padding: '0.42rem 0.75rem', textAlign: 'left', verticalAlign: 'middle' }}
-          onClick={e => e.stopPropagation()}
         >
-          {renderPreattentiveVersion(form.status, form.version, versionSelect, false)}
+          {renderPreattentiveVersion(form.status, form.version, false)}
         </td>
         <td
           className={lastCellClass}
-          style={{ padding: '0.42rem 0.75rem', textAlign: 'left', verticalAlign: 'middle', fontSize: '0.76rem', fontWeight: 400, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}
+          style={{ padding: '0.42rem 0.75rem', textAlign: 'left', verticalAlign: 'middle', fontSize: '0.75rem', fontWeight: 400, color: 'var(--text-muted)', opacity: 0.78, fontVariantNumeric: 'tabular-nums' }}
         >
           {formattedDate}
         </td>
@@ -1033,9 +1027,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </thead>
             <tbody>
               {treeItems.map(({ family, formsToShow, isExpanded }, idx) => {
-                const { parentId, representative, allVersions } = family;
-                const selectedId = selectedProcessVersions[parentId];
-                const currentRep = selectedId ? allVersions.find(v => v.id === selectedId) || representative : representative;
+                const { parentId, representative: currentRep } = family;
                 const status = currentRep.status || 'Active';
                 const hasDesc = Boolean(currentRep.description && currentRep.description.trim());
                 const hasForms = !isRetired && formsToShow.length > 0;
@@ -1046,38 +1038,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 const rowPadTop = showForms ? '0.8rem' : '0.75rem';
                 const rowPadBottom = showForms ? '0.45rem' : '0.75rem';
 
-                const versionSelect = allVersions.length > 1 ? (
-                  <select
-                    value={currentRep.id}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSelectedProcessVersions(prev => ({ ...prev, [parentId]: val }));
-                    }}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      padding: 0,
-                      margin: 0,
-                      width: 'auto',
-                      fontSize: '0.78rem',
-                      fontWeight: 500,
-                      color: 'var(--text-secondary)',
-                      cursor: 'pointer',
-                      outline: 'none'
-                    }}
-                  >
-                    {allVersions.map(v => (
-                      <option key={v.id} value={v.id}>
-                        {getFormattedVersionString(v)}
-                      </option>
-                    ))}
-                  </select>
-                ) : undefined;
-
                 return (
                   <React.Fragment key={parentId}>
                     <tr
-                      className="dashboard-tree-row"
+                      className={showForms ? 'dashboard-tree-row dashboard-tree-row--expanded' : 'dashboard-tree-row'}
                       onClick={() => {
                         if (hasForms) {
                           toggleProcessGroup(parentId);
@@ -1086,11 +1050,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         }
                       }}
                       style={{
-                        borderBottom: showForms
-                          ? 'none'
-                          : isLastFamily
-                            ? 'none'
-                            : '1px solid var(--neutral-border)',
                         cursor: 'pointer',
                         background: isRetired ? 'transparent' : undefined
                       }}
@@ -1165,10 +1124,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           </div>
                         )}
                       </td>
-                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
-                        {renderPreattentiveVersion(status, currentRep.version, versionSelect, true)}
+                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle' }}>
+                        {renderPreattentiveVersion(status, currentRep.version, true)}
                       </td>
-                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.76rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
+                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, textAlign: 'left', verticalAlign: 'middle', fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 500, fontVariantNumeric: 'tabular-nums' }}>
                         {formatStandardDate(currentRep.lastUpdated, dateFormat)}
                       </td>
                       <td style={{ padding: `${showForms ? '0.68rem' : '0.62rem'} 1rem ${showForms ? '0.32rem' : '0.62rem'} 0.75rem`, textAlign: 'right', verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
@@ -1210,11 +1169,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {!isRetired && standaloneItems.length > 0 && (
                 <>
                   <tr
-                    className="dashboard-tree-row"
+                    className={isStandaloneExpanded ? 'dashboard-tree-row dashboard-tree-row--expanded' : 'dashboard-tree-row'}
                     onClick={() => toggleProcessGroup('unlinked')}
                     style={{
                       borderTop: treeItems.length > 0 ? '1px solid var(--neutral-border)' : 'none',
-                      borderBottom: 'none',
                       cursor: 'pointer'
                     }}
                   >
@@ -1287,6 +1245,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
     textDecoration: 'none'
   });
 
+  const underlineSubTabStyle = (active: boolean): React.CSSProperties => ({
+    background: 'transparent',
+    border: 'none',
+    borderBottom: active ? '2px solid var(--text-primary)' : '2px solid transparent',
+    borderRadius: 0,
+    padding: '0.45rem 0.55rem',
+    fontSize: '0.83rem',
+    fontWeight: active ? 600 : 500,
+    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+    cursor: 'pointer',
+    margin: 0,
+    textDecoration: 'none'
+  });
+
+  const isProcessesDomain = viewMode === 'processes' || viewMode === 'submissions' || viewMode === 'reports';
+  const canDesignDocument = hasPermission('design_document');
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 145px)' }}>
       <div style={{ flex: 1 }}>
@@ -1295,25 +1270,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           bare
           hideSearch={viewMode === 'guide'}
           searchPlacement="right"
-          filtersPlacement="right"
-          searchWidth={viewMode === 'contracts' ? '220px' : '240px'}
           searchQuery={viewMode === 'submissions' ? submissionSearchTerm : searchQuery}
           onSearchChange={viewMode === 'submissions' ? setSubmissionSearchTerm : setSearchQuery}
-          placeholder={
-            viewMode === 'submissions'
-              ? 'Search submissions...'
-              : viewMode === 'contracts'
-                ? (contractsSubView === 'master-data'
-                    ? (masterActiveListName ? `Search ${masterActiveListName.toLowerCase()}...` : 'Search master data...')
-                    : contractsSubView === 'templates'
-                      ? 'Search templates...'
-                      : 'Search contracts...')
-                : viewMode === 'reports'
-                  ? 'Search reports...'
-                  : viewMode === 'trash'
-                    ? 'Search trash...'
-                    : 'Search processes or forms...'
-          }
           leading={
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
               {!isContractsDemo && (
@@ -1321,16 +1279,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <Link
                     to="/processes"
                     onClick={() => { setSearchQuery(''); onClearFormFilter && onClearFormFilter(); }}
-                    style={segmentedTabBtnStyle(viewMode === 'processes')}
+                    style={segmentedTabBtnStyle(isProcessesDomain)}
                   >
                     Processes
-                  </Link>
-                  <Link
-                    to="/submissions"
-                    onClick={() => setSearchQuery('')}
-                    style={segmentedTabBtnStyle(viewMode === 'submissions')}
-                  >
-                    Submissions
                   </Link>
                   {canViewContractsTab && (
                     <Link
@@ -1341,14 +1292,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       Contracts
                     </Link>
                   )}
-                  <Link
-                    to="/reports"
-                    onClick={() => setSearchQuery('')}
-                    style={segmentedTabBtnStyle(viewMode === 'reports')}
-                  >
-                    Reports
-                  </Link>
                 </div>
+              )}
+
+              {!isContractsDemo && isProcessesDomain && (
+                <>
+                  <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', flexShrink: 0 }} />
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}>
+                    <Link
+                      to="/processes"
+                      onClick={() => { setSearchQuery(''); onClearFormFilter && onClearFormFilter(); }}
+                      style={underlineSubTabStyle(viewMode === 'processes')}
+                    >
+                      Forms
+                    </Link>
+                    <Link
+                      to="/submissions"
+                      onClick={() => setSearchQuery('')}
+                      style={underlineSubTabStyle(viewMode === 'submissions')}
+                    >
+                      Submissions
+                    </Link>
+                    {canDesignDocument && (
+                      <Link
+                        to="/reports"
+                        onClick={() => setSearchQuery('')}
+                        style={underlineSubTabStyle(viewMode === 'reports')}
+                      >
+                        Reports
+                      </Link>
+                    )}
+                  </div>
+                </>
               )}
 
               {viewMode === 'contracts' && (
@@ -1362,19 +1337,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <Link
                           to="/contracts"
                           onClick={() => setSearchQuery('')}
-                          style={{
-                            background: 'transparent',
-                            border: 'none',
-                            borderBottom: contractsSubView === 'documents' ? '2px solid var(--text-primary)' : '2px solid transparent',
-                            borderRadius: 0,
-                            padding: '0.45rem 0.55rem',
-                            fontSize: '0.83rem',
-                            fontWeight: contractsSubView === 'documents' ? 600 : 500,
-                            color: contractsSubView === 'documents' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                            cursor: 'pointer',
-                            margin: 0,
-                            textDecoration: 'none'
-                          }}
+                          style={underlineSubTabStyle(contractsSubView === 'documents')}
                         >
                           Documents
                         </Link>
@@ -1382,38 +1345,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <Link
                         to="/contracts/templates"
                         onClick={() => setSearchQuery('')}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          borderBottom: contractsSubView === 'templates' ? '2px solid var(--text-primary)' : '2px solid transparent',
-                          borderRadius: 0,
-                          padding: '0.45rem 0.55rem',
-                          fontSize: '0.83rem',
-                          fontWeight: contractsSubView === 'templates' ? 600 : 500,
-                          color: contractsSubView === 'templates' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                          cursor: 'pointer',
-                          margin: 0,
-                          textDecoration: 'none'
-                        }}
+                        style={underlineSubTabStyle(contractsSubView === 'templates')}
                       >
                         Templates
                       </Link>
                       <Link
                         to="/contracts/master-data"
                         onClick={() => setSearchQuery('')}
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          borderBottom: contractsSubView === 'master-data' ? '2px solid var(--text-primary)' : '2px solid transparent',
-                          borderRadius: 0,
-                          padding: '0.45rem 0.55rem',
-                          fontSize: '0.83rem',
-                          fontWeight: contractsSubView === 'master-data' ? 600 : 500,
-                          color: contractsSubView === 'master-data' ? 'var(--text-primary)' : 'var(--text-secondary)',
-                          cursor: 'pointer',
-                          margin: 0,
-                          textDecoration: 'none'
-                        }}
+                        style={underlineSubTabStyle(contractsSubView === 'master-data')}
                       >
                         Master Data
                       </Link>
@@ -1427,43 +1366,91 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
             </div>
           }
-          filters={
-            viewMode === 'submissions' ? (
-              <select
-                aria-label="Filter by review status"
-                value={submissionSignoffFilter}
-                onChange={(e) => setSubmissionSignoffFilter(e.target.value as any)}
-                style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
-              >
-                <option value="ALL">All Statuses</option>
-                <option value="PENDING">Pending Review</option>
-                <option value="VERIFIED">Verified</option>
-              </select>
-            ) : viewMode === 'contracts' && contractsSubView === 'documents' ? (
-              <select
-                aria-label="Filter by contract status"
-                value={contractStatusFilter}
-                onChange={(e) => setContractStatusFilter(e.target.value as any)}
-                style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
-              >
-                <option value="ALL">All Statuses</option>
-                <option value="DRAFT">Draft</option>
-                <option value="ISSUED">Issued</option>
-                <option value="VOID">Void</option>
-              </select>
-            ) : viewMode === 'contracts' && contractsSubView === 'master-data' && masterFilterMeta ? (
-              <select
-                aria-label={`Filter by ${masterFilterMeta.label}`}
-                value={masterSelectFilter}
-                onChange={(e) => setMasterSelectFilter(e.target.value)}
-                style={{ width: 'auto', height: '36px', padding: '0 0.65rem', fontSize: '0.8rem', border: '1px solid var(--neutral-border)', borderRadius: '8px', background: '#fff', boxSizing: 'border-box', outline: 'none', cursor: 'pointer' }}
-              >
-                <option value="ALL">All Types</option>
-                {masterFilterMeta.options.map(opt => (
-                  <option key={opt} value={opt}>{opt}</option>
-                ))}
-              </select>
-            ) : undefined
+          filter={
+            viewMode === 'processes'
+              ? {
+                  value: processStatusFilter,
+                  allLabel: 'All statuses',
+                  ariaLabel: 'Filter by process status',
+                  options: [
+                    { value: 'ACTIVE', label: 'Active' },
+                    { value: 'DRAFT', label: 'Draft' },
+                    { value: 'RETIRED', label: 'Retired' }
+                  ],
+                  onChange: (val) => setProcessStatusFilter(val as 'ALL' | 'ACTIVE' | 'DRAFT' | 'RETIRED')
+                }
+              : viewMode === 'submissions'
+                ? {
+                    value: submissionSignoffFilter,
+                    allLabel: 'All statuses',
+                    ariaLabel: 'Filter by review status',
+                    options: [
+                      { value: 'PENDING', label: 'Pending Review' },
+                      { value: 'VERIFIED', label: 'Verified' }
+                    ],
+                    onChange: (val) => setSubmissionSignoffFilter(val as 'ALL' | 'PENDING' | 'VERIFIED')
+                  }
+                : viewMode === 'contracts' && contractsSubView === 'documents'
+                  ? {
+                      value: contractStatusFilter,
+                      allLabel: 'All statuses',
+                      ariaLabel: 'Filter by contract status',
+                      options: [
+                        { value: 'DRAFT', label: 'Draft' },
+                        { value: 'ISSUED', label: 'Issued' },
+                        { value: 'VOID', label: 'Void' }
+                      ],
+                      onChange: (val) => setContractStatusFilter(val as 'ALL' | ContractRecordStatus)
+                    }
+                  : viewMode === 'contracts' && contractsSubView === 'templates'
+                    ? {
+                        value: templateStatusFilter,
+                        allLabel: 'All statuses',
+                        ariaLabel: 'Filter by template status',
+                        options: [
+                          { value: 'ACTIVE', label: 'Active' },
+                          { value: 'DRAFT', label: 'Draft' }
+                        ],
+                        onChange: (val) => setTemplateStatusFilter(val as 'ALL' | 'ACTIVE' | 'DRAFT')
+                      }
+                    : viewMode === 'contracts' && contractsSubView === 'master-data' && masterFilterMeta
+                      ? {
+                          value: masterSelectFilter,
+                          allLabel: masterFilterMeta.allLabel,
+                          ariaLabel: `Filter by ${masterFilterMeta.label}`,
+                          options: masterFilterMeta.options,
+                          onChange: setMasterSelectFilter
+                        }
+                      : viewMode === 'reports'
+                        ? {
+                            value: reportStatusFilter,
+                            allLabel: 'All statuses',
+                            ariaLabel: 'Filter by report status',
+                            options: [
+                              { value: 'ACTIVE', label: 'Active' },
+                              { value: 'DRAFT', label: 'Draft' }
+                            ],
+                            onChange: (val) => setReportStatusFilter(val as 'ALL' | 'ACTIVE' | 'DRAFT')
+                          }
+                        : viewMode === 'trash'
+                          ? {
+                              value: trashTypeFilter,
+                              allValue: 'all',
+                              allLabel: 'All types',
+                              ariaLabel: 'Filter by item type',
+                              options: [
+                                { value: 'process', label: 'Processes' },
+                                { value: 'form', label: 'Forms' },
+                                ...(currentUser?.role_id === 'admin' ? [{ value: 'submission', label: 'Submissions' }] : []),
+                                { value: 'report', label: 'Reports' },
+                                { value: 'contract_record', label: 'Contracts' },
+                                { value: 'contract_template', label: 'Templates' },
+                                { value: 'master_list', label: 'Master Lists' },
+                                { value: 'master_record', label: 'Master Records' }
+                              ],
+                              onChange: (val) => setTrashTypeFilter(val as 'all' | TrashEntityType)
+                            }
+                          : undefined
           }
           utilityActions={
             viewMode !== 'guide' && canAccessTrash ? (
@@ -1472,59 +1459,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 title="Trash"
                 aria-label="Trash"
                 onClick={() => setSearchQuery('')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.3rem',
-                  height: '36px',
-                  padding: '0 0.55rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent',
-                  color: viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)',
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  margin: 0,
-                  textDecoration: 'none',
-                  transition: 'background 0.15s ease, color 0.15s ease'
-                }}
-                onMouseEnter={e => {
-                  if (viewMode !== 'trash') {
-                    e.currentTarget.style.background = '#e2e8f0';
-                    e.currentTarget.style.color = 'var(--text-primary)';
-                  }
-                }}
-                onMouseLeave={e => {
-                  e.currentTarget.style.background = viewMode === 'trash' ? 'rgba(16, 163, 163, 0.12)' : 'transparent';
-                  e.currentTarget.style.color = viewMode === 'trash' ? 'var(--primary)' : 'var(--text-secondary)';
-                }}
+                className={viewMode === 'trash' ? 'dashboard-toolbar-trash-btn is-active' : 'dashboard-toolbar-trash-btn'}
               >
                 <Trash2 size={15} />
-                {trashCount > 0 && (
-                  <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
-                    {trashCount}
-                  </span>
-                )}
               </Link>
             ) : undefined
           }
           actions={
             <>
-              {viewMode === 'trash' ? (
-                <Link
-                  to={`/${lastActiveTab}`}
-                  className="btn btn-secondary"
-                  onClick={() => setSearchQuery('')}
-                  style={{ margin: 0, height: '36px', padding: '0 0.8rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.35rem', boxShadow: 'none', textDecoration: 'none' }}
-                >
-                  <ArrowLeft size={14} />
-                  <span>Back</span>
-                </Link>
-              ) : viewMode === 'processes' && hasPermission('design_document') ? (
+              {viewMode === 'processes' && hasPermission('design_document') ? (
                 <button
                   type="button"
-                  className="toolbar-create-btn"
+                  className="toolbar-create-btn toolbar-create-btn--accent"
                   title="New"
                   aria-label="New"
                   onClick={() => onEditProcess(null)}
@@ -1533,16 +1479,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </button>
               ) : viewMode === 'contracts' && (
                 (contractsSubView === 'documents' && canCreateContract) ||
-                (contractsSubView === 'templates' && canDesignContracts && Boolean(onOpenContractBuilder))
+                (contractsSubView === 'templates' && canDesignContracts && Boolean(onOpenContractBuilder)) ||
+                (contractsSubView === 'master-data' && canDesignContracts)
               ) ? (
                 <button
                   type="button"
-                  className={contractsSubView === 'documents' ? 'toolbar-create-btn toolbar-create-btn--accent' : 'toolbar-create-btn'}
+                  className="toolbar-create-btn toolbar-create-btn--accent"
                   title="New"
                   aria-label="New"
                   onClick={() => {
                     if (contractsSubView === 'documents') {
                       setNewContractModalState({ isOpen: true });
+                    } else if (contractsSubView === 'master-data') {
+                      setMasterCreateRecordTick(t => t + 1);
                     } else if (onOpenContractBuilder) {
                       onOpenContractBuilder();
                     }
@@ -1553,7 +1502,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               ) : viewMode === 'reports' && hasPermission('design_document') && onOpenReportBuilder ? (
                 <button
                   type="button"
-                  className="toolbar-create-btn"
+                  className="toolbar-create-btn toolbar-create-btn--accent"
                   title="New"
                   aria-label="New"
                   onClick={() => onOpenReportBuilder()}
@@ -1590,15 +1539,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
           }}
           onOpenReport={onOpenFormReport}
           onOpenFormFiller={onOpenFormFiller}
-          onTrashChanged={fetchTrashCount}
+          onTrashChanged={fetchTrashedFormIds}
         />
       ) : viewMode === 'trash' ? (
         <SystemTrashView
           searchQuery={searchQuery}
           isAdmin={currentUser?.role_id === 'admin'}
+          typeFilter={trashTypeFilter}
+          onClearFilter={() => {
+            setSearchQuery('');
+            setTrashTypeFilter('all');
+          }}
           onDataChanged={() => {
             fetchProcesses(true);
-            fetchTrashCount();
+            fetchTrashedFormIds();
           }}
           onToast={(t) => setToast(t)}
         />
@@ -1628,8 +1582,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
               externalSelectFilter={masterSelectFilter}
               onExternalSelectFilterChange={setMasterSelectFilter}
               onFilterMetaChange={setMasterFilterMeta}
-              onActiveListNameChange={setMasterActiveListName}
-              onTrashChanged={fetchTrashCount}
+              createRecordTick={masterCreateRecordTick}
+              onTrashChanged={fetchTrashedFormIds}
             />
           </Suspense>
         ) : contractsSubView === 'templates' ? (
@@ -1642,10 +1596,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
           >
             <ContractsTabView
               searchQuery={searchQuery}
+              statusFilter={templateStatusFilter}
               refreshTick={internalContractsTick}
-              onClearSearch={() => setSearchQuery('')}
+              onClearSearch={() => {
+                setSearchQuery('');
+                setTemplateStatusFilter('ALL');
+              }}
               onOpenBuilder={(tplId, ver) => onOpenContractBuilder && onOpenContractBuilder(tplId, ver)}
-              onTrashChanged={fetchTrashCount}
+              onTrashChanged={fetchTrashedFormIds}
               onToast={(t) => setToast(t)}
             />
           </Suspense>
@@ -1682,19 +1640,25 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 });
               }
             }}
-            onTrashChanged={fetchTrashCount}
+            onTrashChanged={fetchTrashedFormIds}
             onToast={(t) => setToast(t)}
           />
           </Suspense>
         )
       ) : viewMode === 'reports' ? (
         (() => {
+          const hasReportFilter = Boolean(searchQuery.trim() || reportStatusFilter !== 'ALL');
           const filteredReports = reportTemplates.filter(r => {
-            const q = searchQuery.toLowerCase();
+            if (reportStatusFilter !== 'ALL') {
+              const st = (r.status || 'DRAFT').toUpperCase();
+              if (st !== reportStatusFilter) return false;
+            }
+            const q = normalizeSearchText(searchQuery);
+            if (!q) return true;
             return (
-              (r.reportId || '').toLowerCase().includes(q) ||
-              (r.reportTitle || '').toLowerCase().includes(q) ||
-              (r.linkedFormId || '').toLowerCase().includes(q)
+              normalizeSearchText(r.reportId || '').includes(q) ||
+              normalizeSearchText(r.reportTitle || '').includes(q) ||
+              normalizeSearchText(r.linkedFormId || '').includes(q)
             );
           });
 
@@ -1707,10 +1671,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
                   <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
                   <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-                    {searchQuery ? 'No matching reports' : 'No reports yet'}
+                    {hasReportFilter ? 'No matching reports' : 'No reports yet'}
                   </div>
-                  {searchQuery ? (
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearchQuery('')} style={{ margin: 0 }}>
+                  {hasReportFilter ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setReportStatusFilter('ALL');
+                      }}
+                      style={{ margin: 0 }}
+                    >
                       Clear
                     </button>
                   ) : (
@@ -1807,7 +1779,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             </div>
                           </td>
                           <td style={{ padding: '0.75rem 0.75rem', textAlign: 'left', verticalAlign: 'middle' }}>
-                            {renderPreattentiveVersion(status, rep.version, undefined, true)}
+                            {renderPreattentiveVersion(status, rep.version, true)}
                           </td>
                           <td style={{ padding: '0.62rem 1rem 0.62rem 0.75rem', textAlign: 'right', verticalAlign: 'middle' }} onClick={e => e.stopPropagation()}>
                             <div style={{ display: 'flex', gap: '0.15rem', justifyContent: 'flex-end', alignItems: 'center' }}>
@@ -1843,6 +1815,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           );
         })()
       ) : (() => {
+        const hasProcessFilter = Boolean(searchQuery.trim() || processStatusFilter !== 'ALL');
         if (visibleActiveTree.length === 0 && visibleStandaloneForms.length === 0 && retiredFamilies.length === 0) {
           return (
             <div
@@ -1852,10 +1825,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
                 <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
                 <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-                  {searchQuery ? 'No matching processes' : 'No processes yet'}
+                  {hasProcessFilter ? 'No matching processes' : 'No processes yet'}
                 </div>
-                {searchQuery ? (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSearchQuery('')} style={{ margin: 0 }}>
+                {hasProcessFilter ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setProcessStatusFilter('ALL');
+                    }}
+                    style={{ margin: 0 }}
+                  >
                     Clear
                   </button>
                 ) : (
@@ -1872,6 +1853,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 )}
               </div>
             </div>
+          );
+        }
+
+        if (processStatusFilter === 'RETIRED') {
+          return renderProcessTreeTable(
+            retiredFamilies.map(family => ({ family, formsToShow: [], isExpanded: false })),
+            [],
+            true
           );
         }
 
