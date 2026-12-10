@@ -436,25 +436,50 @@ export default function ContractRecordsTabView({
     }
   };
 
-  const renderDateCell = (rec: ContractRecord) => {
+  const renderDateCell = (rec: ContractRecord, isParent = true) => {
     if (rec.status === 'VOID') {
-      return <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Void</span>;
+      return (
+        <span
+          style={{
+            fontSize: isParent ? '0.78rem' : '0.75rem',
+            color: 'var(--text-muted)',
+            opacity: isParent ? 1 : 0.78
+          }}
+        >
+          Void
+        </span>
+      );
     }
     const formatted = formatDateBySetting(rec.documentDate, dateFormat) || '—';
+    const textStyle: React.CSSProperties = isParent
+      ? {
+          fontSize: '0.78rem',
+          fontWeight: 500,
+          color: 'var(--text-secondary)',
+          fontVariantNumeric: 'tabular-nums'
+        }
+      : {
+          fontSize: '0.75rem',
+          fontWeight: 400,
+          color: 'var(--text-muted)',
+          opacity: 0.78,
+          fontVariantNumeric: 'tabular-nums'
+        };
     if (rec.status === 'DRAFT') {
       return (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', ...textStyle }}>
           <span>{formatted}</span>
           <span
             title="Draft"
             aria-label="Draft"
             style={{
-              width: '7px',
-              height: '7px',
+              width: '6px',
+              height: '6px',
               borderRadius: '50%',
               border: '1.5px solid var(--warning)',
+              opacity: 0.6,
               background: 'transparent',
-              display: 'inline-block',
+              boxSizing: 'border-box',
               flexShrink: 0
             }}
           />
@@ -462,7 +487,7 @@ export default function ContractRecordsTabView({
       );
     }
     return (
-      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+      <span style={textStyle}>
         {formatted}
       </span>
     );
@@ -612,7 +637,7 @@ export default function ContractRecordsTabView({
                 return (
                   <React.Fragment key={parent.id}>
                     <tr
-                      className="dashboard-tree-row"
+                      className={showChildren ? 'dashboard-tree-row dashboard-tree-row--expanded' : 'dashboard-tree-row'}
                       onClick={() => {
                         if (hasChildren) {
                           toggleGroup(parent.id);
@@ -620,10 +645,7 @@ export default function ContractRecordsTabView({
                           onOpenRecord(parent.id);
                         }
                       }}
-                      style={{
-                        borderBottom: showChildren || isLastBranch ? 'none' : '1px solid var(--neutral-border)',
-                        cursor: 'pointer'
-                      }}
+                      style={{ cursor: 'pointer' }}
                     >
                       <td style={{ padding: `${rowPadTop} 0.5rem ${rowPadBottom} ${hasAnyExpandable ? '0.75rem' : '1rem'}`, verticalAlign: 'middle' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
@@ -693,7 +715,7 @@ export default function ContractRecordsTabView({
                       </td>
 
                       <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, verticalAlign: 'middle' }}>
-                        {renderDateCell(parent)}
+                        {renderDateCell(parent, true)}
                       </td>
 
                       <td
@@ -714,12 +736,9 @@ export default function ContractRecordsTabView({
                       return (
                         <tr
                           key={child.id}
-                          className="dashboard-form-subrow"
+                          className={!isLastChild || isLastOverall ? 'dashboard-form-subrow dashboard-form-subrow--seamless' : 'dashboard-form-subrow'}
                           onClick={() => onOpenRecord(child.id)}
-                          style={{
-                            borderBottom: isLastOverall ? 'none' : isLastChild ? '1px solid var(--neutral-border)' : 'none',
-                            cursor: 'pointer'
-                          }}
+                          style={{ cursor: 'pointer' }}
                         >
                           <td className={lastCellClass} style={{ padding: '0.42rem 0.5rem 0.42rem 2.65rem', verticalAlign: 'middle' }}>
                             <span
@@ -759,7 +778,7 @@ export default function ContractRecordsTabView({
                           </td>
 
                           <td className={lastCellClass} style={{ padding: '0.42rem 0.75rem', verticalAlign: 'middle' }}>
-                            {renderDateCell(child)}
+                            {renderDateCell(child, false)}
                           </td>
 
                           <td

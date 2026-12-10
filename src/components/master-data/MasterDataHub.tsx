@@ -7,8 +7,9 @@ import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
-import { getTitleFieldDef, getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart } from '../../utils/masterDataUtils';
+import { getTitleFieldDef, getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart, classifyPersonRole, type MasterFilterMeta } from '../../utils/masterDataUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
+import { normalizeSearchText } from '../../utils/searchUtils';
 
 const MasterListSchemaModal = lazy(() => import('./MasterListSchemaModal'));
 const MasterRecordDrawer = lazy(() => import('./MasterRecordDrawer'));
@@ -51,8 +52,8 @@ interface MasterDataHubProps {
   onClearExternalSearch?: () => void;
   externalSelectFilter?: string;
   onExternalSelectFilterChange?: (val: string) => void;
-  onFilterMetaChange?: (meta: { label: string; options: string[] } | null) => void;
-  onActiveListNameChange?: (name: string | null) => void;
+  onFilterMetaChange?: (meta: MasterFilterMeta | null) => void;
+  createRecordTick?: number;
   onTrashChanged?: () => void;
 }
 
@@ -93,7 +94,7 @@ export default function MasterDataHub({
   externalSelectFilter,
   onExternalSelectFilterChange,
   onFilterMetaChange,
-  onActiveListNameChange,
+  createRecordTick = 0,
   onTrashChanged
 }: MasterDataHubProps) {
   const { currentUser, hasPermission } = useAuth();
@@ -125,7 +126,6 @@ export default function MasterDataHub({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectFilterVal, setSelectFilterVal] = useState<string>('ALL');
-  const [trashCount, setTrashCount] = useState(0);
 
   // Modals & Drawers
   const [schemaModalOpen, setSchemaModalOpen] = useState(false);
@@ -174,19 +174,6 @@ export default function MasterDataHub({
       window.removeEventListener('resize', dismiss);
     };
   }, [actionMenu]);
-
-  const fetchTrashCount = useCallback(async () => {
-    if (isEmbedded) return;
-    try {
-      const res = await fetch('/api/trash/count');
-      if (res.ok) {
-        const data = await res.json();
-        setTrashCount(Number(data?.total) || 0);
-      }
-    } catch {
-      // ignore non-critical badge fetch
-    }
-  }, [isEmbedded]);
 
   const fetchListsAndRelations = useCallback(async (preferredListId?: string | null) => {
     try {
@@ -257,10 +244,7 @@ export default function MasterDataHub({
 
   useEffect(() => {
     fetchListsAndRelations(initialListParamRef.current);
-    if (!isEmbedded) {
-      fetchTrashCount();
-    }
-  }, [fetchListsAndRelations, fetchTrashCount, isEmbedded]);
+  }, [fetchListsAndRelations]);
 
   const records = useMemo<MasterRecord[]>(() => {
     if (!selectedListId) return [];
@@ -310,27 +294,43 @@ export default function MasterDataHub({
     return selectedList.fields.find(f => f.type === 'select' && f.showInTable && Array.isArray(f.options) && f.options.length > 0) || null;
   }, [selectedList]);
 
+  const peopleOrgRelationField = useMemo(() => {
+    if (filterableSelectField || !selectedList || selectedList.code.toLowerCase() !== 'people') return null;
+    return selectedList.fields.find(f => f.type === 'relation' && f.targetListCode?.toLowerCase() === 'organizations') || null;
+  }, [filterableSelectField, selectedList]);
+
   const onFilterMetaChangeRef = useRef(onFilterMetaChange);
   onFilterMetaChangeRef.current = onFilterMetaChange;
-  const onActiveListNameChangeRef = useRef(onActiveListNameChange);
-  onActiveListNameChangeRef.current = onActiveListNameChange;
+
+  const activeFilterMeta = useMemo<MasterFilterMeta | null>(() => {
+    if (filterableSelectField) {
+      return {
+        label: filterableSelectField.label,
+        allLabel: 'All types',
+        options: (filterableSelectField.options || []).map(opt => ({ value: opt, label: opt }))
+      };
+    }
+    if (peopleOrgRelationField) {
+      return {
+        label: 'Role',
+        allLabel: 'All people',
+        options: [
+          { value: 'COMPANY', label: 'Company' },
+          { value: 'PARTNER', label: 'Partner' },
+          { value: 'INDIVIDUAL', label: 'Individual' }
+        ]
+      };
+    }
+    return null;
+  }, [filterableSelectField, peopleOrgRelationField]);
 
   useEffect(() => {
-    onFilterMetaChangeRef.current?.(
-      filterableSelectField
-        ? { label: filterableSelectField.label, options: filterableSelectField.options || [] }
-        : null
-    );
-  }, [filterableSelectField]);
-
-  useEffect(() => {
-    onActiveListNameChangeRef.current?.(selectedList?.name || null);
-  }, [selectedList]);
+    onFilterMetaChangeRef.current?.(activeFilterMeta);
+  }, [activeFilterMeta]);
 
   useEffect(() => {
     return () => {
       onFilterMetaChangeRef.current?.(null);
-      onActiveListNameChangeRef.current?.(null);
     };
   }, []);
 
@@ -346,6 +346,10 @@ export default function MasterDataHub({
     }
     return grouped;
   }, [lists, allRecords]);
+
+  const orgRecordsById = useMemo(() => {
+    return new Map((allRecordsByListCode['organizations'] || []).map(r => [r.id, r]));
+  }, [allRecordsByListCode]);
 
   const relationTitleMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -364,19 +368,23 @@ export default function MasterDataHub({
   const effectiveSelectFilter = isEmbedded && externalSelectFilter !== undefined ? externalSelectFilter : selectFilterVal;
 
   const filteredRecords = useMemo(() => {
-    const q = effectiveSearchQuery.trim().toLowerCase();
+    const q = normalizeSearchText(effectiveSearchQuery);
     return records.filter(rec => {
-      if (filterableSelectField && effectiveSelectFilter !== 'ALL') {
-        if ((rec.data?.[filterableSelectField.key] || '') !== effectiveSelectFilter) return false;
+      if (effectiveSelectFilter !== 'ALL') {
+        if (filterableSelectField) {
+          if ((rec.data?.[filterableSelectField.key] || '') !== effectiveSelectFilter) return false;
+        } else if (peopleOrgRelationField) {
+          if (classifyPersonRole(rec, peopleOrgRelationField.key, orgRecordsById) !== effectiveSelectFilter) return false;
+        }
       }
       if (!q) return true;
-      if ((rec.title || '').toLowerCase().includes(q)) return true;
+      if (normalizeSearchText(rec.title || '').includes(q)) return true;
       return Object.values(rec.data || {}).some(val =>
-        String(val ?? '').toLowerCase().includes(q) ||
-        (relationTitleMap[String(val ?? '')] || '').toLowerCase().includes(q)
+        normalizeSearchText(String(val ?? '')).includes(q) ||
+        normalizeSearchText(relationTitleMap[String(val ?? '')] || '').includes(q)
       );
     });
-  }, [records, effectiveSearchQuery, filterableSelectField, effectiveSelectFilter, relationTitleMap]);
+  }, [records, effectiveSearchQuery, filterableSelectField, peopleOrgRelationField, orgRecordsById, effectiveSelectFilter, relationTitleMap]);
 
   const openNewRecordDrawer = useCallback((prefillText?: string) => {
     setEditingRecord(null);
@@ -393,6 +401,21 @@ export default function MasterDataHub({
     }
     setDrawerOpen(true);
   }, [selectedList]);
+
+  const prevCreateTickRef = useRef<number>(createRecordTick);
+  useEffect(() => {
+    if (createRecordTick > prevCreateTickRef.current) {
+      prevCreateTickRef.current = createRecordTick;
+      if (canEdit) {
+        if (selectedList) {
+          openNewRecordDrawer();
+        } else {
+          setEditingList(null);
+          setSchemaModalOpen(true);
+        }
+      }
+    }
+  }, [createRecordTick, canEdit, selectedList, openNewRecordDrawer]);
 
   useEffect(() => {
     if (!canEdit || filteredRecords.length === 0) {
@@ -522,10 +545,7 @@ export default function MasterDataHub({
       const deleted = deleteTarget;
       setDeleteTarget(null);
       const nextPreferred = deleted.entityType === 'master_list' && deleted.id === selectedListId ? null : selectedListId;
-      await Promise.all([
-        fetchListsAndRelations(nextPreferred),
-        fetchTrashCount()
-      ]);
+      await fetchListsAndRelations(nextPreferred);
       onTrashChanged?.();
       setToast({
         message: `Moved "${deleted.title}" to Trash.`,
@@ -550,10 +570,7 @@ export default function MasterDataHub({
       if (!res.ok) throw new Error('Unable to restore');
       const restoredId = toast.undoItem.entityType === 'master_list' ? toast.undoItem.id : selectedListId;
       setToast({ message: 'Restored.', type: 'success' });
-      await Promise.all([
-        fetchListsAndRelations(restoredId),
-        fetchTrashCount()
-      ]);
+      await fetchListsAndRelations(restoredId);
       onTrashChanged?.();
     } catch {
       setToast({ message: 'Unable to restore item', type: 'error' });
@@ -573,11 +590,8 @@ export default function MasterDataHub({
           bare
           hideSearch={!selectedList}
           searchPlacement="right"
-          filtersPlacement="right"
-          searchWidth="220px"
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          placeholder={selectedList ? `Search ${selectedList.name.toLowerCase()}...` : 'Search...'}
           utilityActions={
             canAccessTrash && onOpenTrash ? (
               <button
@@ -585,57 +599,41 @@ export default function MasterDataHub({
                 title="Trash"
                 aria-label="Trash"
                 onClick={onOpenTrash}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.3rem',
-                  height: '36px',
-                  padding: '0 0.55rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--text-secondary)',
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  margin: 0
-                }}
-                onMouseEnter={e => { e.currentTarget.style.background = '#e2e8f0'; e.currentTarget.style.color = 'var(--text-primary)'; }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'var(--text-secondary)'; }}
+                className="dashboard-toolbar-trash-btn"
               >
                 <Trash2 size={15} />
-                {trashCount > 0 && (
-                  <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 600 }}>
-                    {trashCount}
-                  </span>
-                )}
               </button>
             ) : undefined
           }
-          filters={
-            filterableSelectField ? (
-              <select
-                aria-label={`Filter by ${filterableSelectField.label}`}
-                value={selectFilterVal}
-                onChange={(e) => setSelectFilterVal(e.target.value)}
-                style={{
-                  width: 'auto',
-                  height: '36px',
-                  padding: '0 0.65rem',
-                  fontSize: '0.8rem',
-                  border: '1px solid var(--neutral-border)',
-                  borderRadius: '8px',
-                  background: '#fff',
-                  boxSizing: 'border-box',
-                  outline: 'none',
-                  cursor: 'pointer'
+          filter={
+            activeFilterMeta
+              ? {
+                  value: selectFilterVal,
+                  allLabel: activeFilterMeta.allLabel,
+                  ariaLabel: `Filter by ${activeFilterMeta.label}`,
+                  options: activeFilterMeta.options,
+                  onChange: setSelectFilterVal
+                }
+              : undefined
+          }
+          actions={
+            canEdit ? (
+              <button
+                type="button"
+                className="toolbar-create-btn toolbar-create-btn--accent"
+                title="New"
+                aria-label="New"
+                onClick={() => {
+                  if (selectedList) {
+                    openNewRecordDrawer();
+                  } else {
+                    setEditingList(null);
+                    setSchemaModalOpen(true);
+                  }
                 }}
               >
-                <option value="ALL">All Types</option>
-                {(filterableSelectField.options || []).map(opt => (
-                  <option key={opt} value={opt}>{opt}</option>
-                ))}
-              </select>
+                <Plus size={16} strokeWidth={2} />
+              </button>
             ) : undefined
           }
         />
@@ -866,17 +864,16 @@ export default function MasterDataHub({
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
               <thead>
-                <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-muted)', fontSize: '0.72rem', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+                <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
                   {visibleColumns.map((col, cIdx) => {
                     const isNumeric = col.type === 'number' || col.type === 'currency';
                     return (
                       <th
                         key={col.id}
                         style={{
-                          height: '40px',
-                          padding: cIdx === 0 ? '0 0.75rem 0 1rem' : '0 0.75rem',
+                          padding: cIdx === 0 ? '0.6rem 0.75rem 0.6rem 1rem' : '0.6rem 0.75rem',
                           textAlign: isNumeric ? 'right' : 'left',
-                          fontWeight: 700,
+                          fontWeight: 600,
                           whiteSpace: 'nowrap',
                           width: getMasterColumnWidth(col, cIdx, visibleColumns.length)
                         }}
@@ -885,7 +882,7 @@ export default function MasterDataHub({
                       </th>
                     );
                   })}
-                  <th style={{ height: '40px', padding: '0 1rem 0 0.5rem', width: '56px', textAlign: 'right' }} aria-label="Actions" />
+                  <th style={{ padding: '0.6rem 1rem 0.6rem 0.5rem', width: '56px', textAlign: 'right' }} aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>

@@ -21,12 +21,14 @@ import {
 } from '../../utils/contractUtils';
 import { useAuth } from '../../context/AuthContext';
 import { getAuthHeaders } from '../../utils/authHeaders';
+import { normalizeSearchText } from '../../utils/searchUtils';
 import ConfirmModal from '../common/ConfirmModal';
 
 const COLLAPSED_STORAGE_KEY = 'contracts_collapsed_groups';
 
 interface ContractsTabViewProps {
   searchQuery: string;
+  statusFilter?: 'ALL' | 'ACTIVE' | 'DRAFT';
   refreshTick: number;
   onClearSearch: () => void;
   onOpenBuilder: (templateId?: string, version?: string) => void;
@@ -44,7 +46,6 @@ interface GroupedTemplateNode {
   sortOrder: number;
   title: string;
   latestUpdatedMs: number;
-  versions: ContractTemplate[];
   activeRow: ContractTemplate;
 }
 
@@ -65,6 +66,7 @@ const SWR_TEMPLATES_LIST_KEY = 'swr_contract_templates_list';
  */
 export default function ContractsTabView({
   searchQuery,
+  statusFilter = 'ALL',
   refreshTick,
   onClearSearch,
   onOpenBuilder,
@@ -89,7 +91,6 @@ export default function ContractsTabView({
   const hasLoadedOnceRef = useRef<boolean>(Boolean(initialCachedTemplates));
   const [loading, setLoading] = useState<boolean>(() => !initialCachedTemplates);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [selectedVersions, setSelectedVersions] = useState<Record<string, string>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
     try {
       const saved = localStorage.getItem(COLLAPSED_STORAGE_KEY);
@@ -214,8 +215,7 @@ export default function ContractsTabView({
         if (vDiff !== 0) return vDiff;
         return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
       });
-      const chosenVersion = selectedVersions[templateId];
-      const activeRow = (chosenVersion && sorted.find(r => r.version === chosenVersion)) || sorted[0];
+      const activeRow = sorted[0];
       const latestUpdatedMs = rows.reduce((max, r) => {
         const ts = new Date(r.updatedAt || r.createdAt || 0).getTime();
         return Number.isFinite(ts) && ts > max ? ts : max;
@@ -226,12 +226,11 @@ export default function ContractsTabView({
         sortOrder: activeRow.sortOrder ?? 0,
         title: activeRow.name || '',
         latestUpdatedMs,
-        versions: sorted,
         activeRow
       });
     }
     return groups;
-  }, [templates, selectedVersions]);
+  }, [templates]);
 
   const fullTree = useMemo(
     () => sortContractTemplateBranches(buildContractTemplateTree(groupedTemplates), sortState),
@@ -239,18 +238,24 @@ export default function ContractsTabView({
   );
 
   const visibleBranches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const matchesNode = (n: GroupedTemplateNode) => {
+    const q = normalizeSearchText(searchQuery);
+    const matchesStatus = (n: GroupedTemplateNode) => {
+      if (statusFilter === 'ALL') return true;
+      return (n.activeRow.status || '').toUpperCase() === statusFilter;
+    };
+    const matchesQuery = (n: GroupedTemplateNode) => {
+      if (!q) return true;
       const t = n.activeRow;
-      const slotNames = (t.masterSlots || []).map(s => s.label).join(' ').toLowerCase();
+      const slotNames = (t.masterSlots || []).map(s => s.label).join(' ');
       return (
-        t.templateId.toLowerCase().includes(q) ||
-        t.name.toLowerCase().includes(q) ||
-        slotNames.includes(q)
+        normalizeSearchText(t.templateId).includes(q) ||
+        normalizeSearchText(t.name).includes(q) ||
+        normalizeSearchText(slotNames).includes(q)
       );
     };
+    const matchesNode = (n: GroupedTemplateNode) => matchesStatus(n) && matchesQuery(n);
 
-    if (!q) {
+    if (!q && statusFilter === 'ALL') {
       return fullTree.map(b => ({
         parent: b.parent,
         children: b.children,
@@ -263,7 +268,9 @@ export default function ContractsTabView({
       const parentMatches = matchesNode(b.parent);
       const matchingChildren = b.children.filter(matchesNode);
       if (parentMatches || matchingChildren.length > 0) {
-        const shownChildren = parentMatches ? b.children : matchingChildren;
+        const shownChildren = statusFilter === 'ALL'
+          ? (parentMatches ? b.children : matchingChildren)
+          : matchingChildren;
         filtered.push({
           parent: b.parent,
           children: shownChildren,
@@ -272,7 +279,7 @@ export default function ContractsTabView({
       }
     }
     return filtered;
-  }, [fullTree, searchQuery, collapsedGroups]);
+  }, [fullTree, searchQuery, statusFilter, collapsedGroups]);
 
   const handleDuplicate = async (tpl: ContractTemplate) => {
     try {
@@ -316,31 +323,25 @@ export default function ContractsTabView({
     }
   };
 
-  const renderVersionCell = (grp: GroupedTemplateNode) => {
-    const tpl = grp.activeRow;
+  const renderVersionCell = (tpl: ContractTemplate, isParent = true) => {
     const isDraft = (tpl.status || 'DRAFT').toUpperCase() === 'DRAFT';
     const isArchived = (tpl.status || '').toUpperCase() === 'ARCHIVED';
+    const rawVer = (tpl.version || '').replace(/^[vV]+/, '').trim();
+    const displayVersion = !rawVer ? 'v0.1' : /^\d+$/.test(rawVer) ? `v${rawVer}.0` : `v${rawVer}`;
     return (
       <div
         title={isDraft ? 'Draft' : undefined}
-        style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '0.35rem',
+          fontSize: '0.78rem',
+          fontWeight: isParent ? 500 : 400,
+          color: isParent ? 'var(--text-secondary)' : 'var(--text-muted)',
+          fontVariantNumeric: 'tabular-nums'
+        }}
       >
-        {grp.versions.length > 1 ? (
-          <select
-            value={tpl.version}
-            onChange={(e) => setSelectedVersions(prev => ({ ...prev, [tpl.templateId]: e.target.value }))}
-            style={{ width: 'auto', border: 'none', background: 'transparent', padding: 0, fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-secondary)', cursor: 'pointer', boxShadow: 'none' }}
-          >
-            {grp.versions.map(v => {
-              const suffix = v.status === 'ARCHIVED' ? ' (Archived)' : '';
-              return (
-                <option key={v.version} value={v.version}>{v.version}{suffix}</option>
-              );
-            })}
-          </select>
-        ) : (
-          <span>{tpl.version}</span>
-        )}
+        <span>{displayVersion}</span>
         {isDraft && (
           <span
             aria-label="Draft"
@@ -351,7 +352,7 @@ export default function ContractsTabView({
             }}
           />
         )}
-        {isArchived && grp.versions.length === 1 && (
+        {isArchived && (
           <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Archived</span>
         )}
       </div>
@@ -421,6 +422,8 @@ export default function ContractsTabView({
     );
   }
 
+  const hasActiveFilter = Boolean(searchQuery.trim() || statusFilter !== 'ALL');
+
   if (visibleBranches.length === 0) {
     return (
       <div
@@ -430,9 +433,9 @@ export default function ContractsTabView({
         <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
           <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
           <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-            {searchQuery ? 'No matching templates' : 'No templates yet'}
+            {hasActiveFilter ? 'No matching templates' : 'No templates yet'}
           </div>
-          {searchQuery ? (
+          {hasActiveFilter ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onClearSearch} style={{ margin: 0 }}>
               Clear
             </button>
@@ -453,7 +456,7 @@ export default function ContractsTabView({
     );
   }
 
-  const expandableKeys = !searchQuery.trim()
+  const expandableKeys = !hasActiveFilter
     ? fullTree.filter(b => b.children.length > 0).map(b => b.parent.templateId)
     : [];
   const hasAnyExpandable = visibleBranches.some(b => b.children.length > 0);
@@ -581,7 +584,7 @@ export default function ContractsTabView({
                 return (
                   <React.Fragment key={parent.templateId}>
                     <tr
-                      className="dashboard-tree-row"
+                      className={showChildren ? 'dashboard-tree-row dashboard-tree-row--expanded' : 'dashboard-tree-row'}
                       onClick={() => {
                         if (hasChildren) {
                           toggleGroup(parent.templateId);
@@ -589,10 +592,7 @@ export default function ContractsTabView({
                           onOpenBuilder(tpl.templateId, tpl.version);
                         }
                       }}
-                      style={{
-                        borderBottom: showChildren || isLastBranch ? 'none' : '1px solid var(--neutral-border)',
-                        cursor: 'pointer'
-                      }}
+                      style={{ cursor: 'pointer' }}
                     >
                       <td style={{ padding: `${rowPadTop} 0.5rem ${rowPadBottom} ${hasAnyExpandable ? '0.75rem' : '1rem'}`, verticalAlign: 'middle' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
@@ -648,8 +648,8 @@ export default function ContractsTabView({
                         {slotNames.length > 0 ? slotNames.join(', ') : '—'}
                       </td>
 
-                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, verticalAlign: 'middle' }} onClick={e => e.stopPropagation()}>
-                        {renderVersionCell(parent)}
+                      <td style={{ padding: `${rowPadTop} 0.75rem ${rowPadBottom} 0.75rem`, verticalAlign: 'middle' }}>
+                        {renderVersionCell(tpl, true)}
                       </td>
 
                       <td
@@ -671,12 +671,9 @@ export default function ContractsTabView({
                       return (
                         <tr
                           key={childNode.templateId}
-                          className="dashboard-form-subrow"
+                          className={!isLastChild || isLastOverall ? 'dashboard-form-subrow dashboard-form-subrow--seamless' : 'dashboard-form-subrow'}
                           onClick={() => onOpenBuilder(child.templateId, child.version)}
-                          style={{
-                            borderBottom: isLastOverall ? 'none' : isLastChild ? '1px solid var(--neutral-border)' : 'none',
-                            cursor: 'pointer'
-                          }}
+                          style={{ cursor: 'pointer' }}
                         >
                           <td className={lastCellClass} style={{ padding: '0.42rem 0.5rem 0.42rem 2.65rem', verticalAlign: 'middle' }}>
                             <span
@@ -701,8 +698,8 @@ export default function ContractsTabView({
                             {childSlots.length > 0 ? childSlots.join(', ') : '—'}
                           </td>
 
-                          <td className={lastCellClass} style={{ padding: '0.42rem 0.75rem', verticalAlign: 'middle' }} onClick={e => e.stopPropagation()}>
-                            {renderVersionCell(childNode)}
+                          <td className={lastCellClass} style={{ padding: '0.42rem 0.75rem', verticalAlign: 'middle' }}>
+                            {renderVersionCell(child, false)}
                           </td>
 
                           <td className={lastCellClass} style={{ padding: '0.35rem 1rem 0.35rem 0.75rem', textAlign: 'right', verticalAlign: 'middle' }} onClick={e => e.stopPropagation()}>

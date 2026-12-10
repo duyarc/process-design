@@ -349,7 +349,9 @@ function createContractsModule({
   getSignedUrl,
   PutObjectCommand,
   GetObjectCommand,
-  requirePermission
+  requirePermission,
+  onContractTemplatesRenamed,
+  onContractTemplatesDeleted
 }) {
   const guard = typeof requirePermission === 'function' ? requirePermission : () => (_req, _res, next) => next();
   const router = express.Router();
@@ -1053,6 +1055,13 @@ function createContractsModule({
           client.release();
         }
 
+        if (typeof onContractTemplatesRenamed === 'function') {
+          await onContractTemplatesRenamed([
+            { oldId: templateId, newId: newTemplateId },
+            ...renamedChildren.map(c => ({ oldId: c.oldChildId, newId: c.newChildId }))
+          ]);
+        }
+
         return res.json({ success: true, oldTemplateId: templateId, newTemplateId, renamedChildren });
       }
 
@@ -1123,6 +1132,12 @@ function createContractsModule({
       }
 
       writeOfflineStore(store);
+      if (typeof onContractTemplatesRenamed === 'function') {
+        await onContractTemplatesRenamed([
+          { oldId: templateId, newId: newTemplateId },
+          ...renamedChildren.map(c => ({ oldId: c.oldChildId, newId: c.newChildId }))
+        ]);
+      }
       return res.json({ success: true, oldTemplateId: templateId, newTemplateId, renamedChildren });
     } catch (err) {
       console.error('Error renaming contract template:', err);
@@ -2785,13 +2800,23 @@ function createContractsModule({
       const r = version
         ? await dbPool.query('DELETE FROM contract_templates WHERE template_id = $1 AND version = $2 AND deleted_at IS NOT NULL', [id, version])
         : await dbPool.query('DELETE FROM contract_templates WHERE template_id = $1 AND deleted_at IS NOT NULL', [id]);
-      return r.rowCount || 0;
+      const count = r.rowCount || 0;
+      if (count > 0 && typeof onContractTemplatesDeleted === 'function') {
+        const rem = await dbPool.query('SELECT 1 FROM contract_templates WHERE template_id = $1 LIMIT 1', [id]);
+        if (rem.rows.length === 0) await onContractTemplatesDeleted([id]);
+      }
+      return count;
     }
     const store = readOfflineStore();
     const prev = store.templates.length;
     store.templates = store.templates.filter(t => !(t.template_id === id && (!version || t.version === version) && t.deleted_at));
     const count = prev - store.templates.length;
-    if (count > 0) writeOfflineStore(store);
+    if (count > 0) {
+      writeOfflineStore(store);
+      if (typeof onContractTemplatesDeleted === 'function' && !store.templates.some(t => t.template_id === id)) {
+        await onContractTemplatesDeleted([id]);
+      }
+    }
     return count;
   }
 
@@ -2800,8 +2825,16 @@ function createContractsModule({
     let total = 0;
     if (dbPool) {
       if (typeFilter === 'all' || typeFilter === 'contract_template') {
+        const trashedRes = await dbPool.query('SELECT DISTINCT template_id FROM contract_templates WHERE deleted_at IS NOT NULL');
+        const candidateIds = trashedRes.rows.map(r => r.template_id).filter(Boolean);
         const r = await dbPool.query('DELETE FROM contract_templates WHERE deleted_at IS NOT NULL');
         total += r.rowCount || 0;
+        if ((r.rowCount || 0) > 0 && candidateIds.length > 0 && typeof onContractTemplatesDeleted === 'function') {
+          const rem = await dbPool.query('SELECT DISTINCT template_id FROM contract_templates WHERE template_id = ANY($1::text[])', [candidateIds]);
+          const remSet = new Set(rem.rows.map(row => row.template_id));
+          const goneIds = candidateIds.filter(tid => !remSet.has(tid));
+          if (goneIds.length > 0) await onContractTemplatesDeleted(goneIds);
+        }
       }
       if (typeFilter === 'all' || typeFilter === 'contract_record') {
         const r = await dbPool.query('DELETE FROM contract_records WHERE deleted_at IS NOT NULL');
@@ -2810,18 +2843,80 @@ function createContractsModule({
       return total;
     }
     const store = readOfflineStore();
+    let offlineGoneIds = [];
     if (typeFilter === 'all' || typeFilter === 'contract_template') {
       const prev = store.templates.length;
+      const candidateIds = [...new Set(store.templates.filter(t => Boolean(t.deleted_at)).map(t => t.template_id))];
       store.templates = store.templates.filter(t => !t.deleted_at);
       total += prev - store.templates.length;
+      const remSet = new Set(store.templates.map(t => t.template_id));
+      offlineGoneIds = candidateIds.filter(tid => !remSet.has(tid));
     }
     if (typeFilter === 'all' || typeFilter === 'contract_record') {
       const prev = store.records.length;
       store.records = store.records.filter(r => !r.deleted_at);
       total += prev - store.records.length;
     }
-    if (total > 0) writeOfflineStore(store);
+    if (total > 0) {
+      writeOfflineStore(store);
+      if (offlineGoneIds.length > 0 && typeof onContractTemplatesDeleted === 'function') {
+        await onContractTemplatesDeleted(offlineGoneIds);
+      }
+    }
     return total;
+  }
+
+  async function getTrashedTemplateIds() {
+    await ensureContractsSchema();
+    if (dbPool) {
+      const res = await dbPool.query(
+        'SELECT DISTINCT t.template_id FROM contract_templates t WHERE t.deleted_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM contract_templates a WHERE a.template_id = t.template_id AND a.deleted_at IS NULL)'
+      );
+      return res.rows.map(r => r.template_id);
+    }
+    const store = readOfflineStore();
+    const activeSet = new Set(store.templates.filter(t => !t.deleted_at).map(t => t.template_id));
+    return [...new Set(store.templates.filter(t => Boolean(t.deleted_at) && !activeSet.has(t.template_id)).map(t => t.template_id))];
+  }
+
+  async function getPublicTemplatesMetadata(templateIds) {
+    const cleanIds = [...new Set((templateIds || []).map(id => String(id || '').trim()).filter(Boolean))];
+    if (cleanIds.length === 0) return [];
+    await ensureContractsSchema();
+    if (dbPool) {
+      const res = await dbPool.query(
+        `SELECT DISTINCT ON (template_id) template_id, name, version, status, updated_at
+         FROM contract_templates
+         WHERE template_id = ANY($1::text[]) AND deleted_at IS NULL
+         ORDER BY template_id, (CASE WHEN status = 'ACTIVE' THEN 1 WHEN status = 'DRAFT' THEN 2 ELSE 3 END), updated_at DESC`,
+        [cleanIds]
+      );
+      return res.rows.map(r => ({
+        templateId: r.template_id,
+        name: r.name || r.template_id,
+        version: r.version || 'v1.0',
+        status: r.status || 'DRAFT',
+        updatedAt: r.updated_at || null
+      }));
+    }
+    const store = readOfflineStore();
+    const idSet = new Set(cleanIds);
+    const byId = new Map();
+    for (const t of store.templates) {
+      if (t.deleted_at || !idSet.has(t.template_id)) continue;
+      const prev = byId.get(t.template_id);
+      const rank = s => (s === 'ACTIVE' ? 1 : s === 'DRAFT' ? 2 : 3);
+      if (!prev || rank(t.status) < rank(prev.status)) {
+        byId.set(t.template_id, t);
+      }
+    }
+    return Array.from(byId.values()).map(t => ({
+      templateId: t.template_id,
+      name: t.name || t.template_id,
+      version: t.version || 'v1.0',
+      status: t.status || 'DRAFT',
+      updatedAt: t.updated_at || null
+    }));
   }
 
   return {
@@ -2830,7 +2925,9 @@ function createContractsModule({
     getContractsTrashItems,
     restoreContractsTrashItem,
     permanentDeleteContractsTrashItem,
-    emptyContractsTrash
+    emptyContractsTrash,
+    getTrashedTemplateIds,
+    getPublicTemplatesMetadata
   };
 }
 

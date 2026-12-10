@@ -22,6 +22,9 @@ import {
 } from './numberingUtils';
 import { formatIsoNumber, isValidPhoneNumber } from './formUtils';
 import { formatDateBySetting } from './dateFormatUtils';
+import { normalizeSearchText } from './searchUtils';
+
+export { normalizeSearchText };
 
 export interface ExtractedMergeChip {
   chipId: string;
@@ -31,19 +34,6 @@ export interface ExtractedMergeChip {
   label: string;
   textTransform?: TextTransformMode;
   dateFormat?: DateDisplayFormat;
-}
-
-/**
- * Strips Vietnamese diacritics and lowercases text for accent-insensitive search.
- */
-export function normalizeSearchText(input: string): string {
-  return (input || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'd')
-    .toLowerCase()
-    .trim();
 }
 
 /**

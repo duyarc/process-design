@@ -1,4 +1,4 @@
-import type { MasterFieldDef, MasterList } from '../types';
+import type { MasterFieldDef, MasterList, MasterRecord } from '../types';
 import { formatIsoNumber, isValidPhoneNumber } from './formUtils';
 import { formatDateBySetting, type SystemDateFormat } from './dateFormatUtils';
 
@@ -240,4 +240,30 @@ export function sortMasterListsSmart(lists: MasterList[]): MasterList[] {
   }
 
   return result;
+}
+
+export type PersonRoleFilterValue = 'COMPANY' | 'PARTNER' | 'INDIVIDUAL';
+
+export interface MasterFilterMeta {
+  label: string;
+  allLabel: string;
+  options: Array<{ value: string; label: string }>;
+}
+
+/**
+ * Classifies a People record by its linked Organization's org_type:
+ * Internal -> 'COMPANY', other active org -> 'PARTNER', unlinked -> 'INDIVIDUAL'.
+ */
+export function classifyPersonRole(
+  record: MasterRecord,
+  orgRelationKey: string,
+  orgRecordsById: Map<string, MasterRecord>
+): PersonRoleFilterValue {
+  const orgId = (record.data?.[orgRelationKey] || '').trim();
+  if (!orgId) return 'INDIVIDUAL';
+  const orgRec = orgRecordsById.get(orgId);
+  if (!orgRec) return 'INDIVIDUAL';
+  return (orgRec.data?.org_type || '').trim().toLowerCase() === 'internal'
+    ? 'COMPANY'
+    : 'PARTNER';
 }
