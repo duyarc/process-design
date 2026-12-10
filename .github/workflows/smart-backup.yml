@@ -1,0 +1,281 @@
+name: Smart Backup (Supabase DB + Cloudflare R2)
+
+on:
+  schedule:
+    # 02:00 AM GMT+7 daily
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      force_db_backup:
+        description: 'Force DB snapshot even if content hash is unchanged'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: smart-backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup-database:
+    name: Backup Supabase PostgreSQL (Content-Hash Gate)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install PostgreSQL 17 client & rclone
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common ca-certificates curl gnupg rclone
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          pg_dump --version
+          rclone version
+
+      - name: Configure isolated R2 backup remote
+        env:
+          R2_BACKUP_DEST_KEY_ID: ${{ secrets.R2_BACKUP_DEST_KEY_ID }}
+          R2_BACKUP_DEST_SECRET: ${{ secrets.R2_BACKUP_DEST_SECRET }}
+          R2_BACKUP_ENDPOINT: ${{ secrets.R2_BACKUP_ENDPOINT }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          set -e
+          DEST_ENDPOINT="${R2_BACKUP_ENDPOINT:-$R2_ENDPOINT}"
+          if [ -z "$R2_BACKUP_DEST_KEY_ID" ] || [ -z "$R2_BACKUP_DEST_SECRET" ] || [ -z "$DEST_ENDPOINT" ]; then
+            echo "Missing R2 backup destination credentials."
+            exit 1
+          fi
+          mkdir -p "$HOME/.config/rclone"
+          printf '%s\n' \
+            '[r2-backup]' \
+            'type = s3' \
+            'provider = Cloudflare' \
+            "access_key_id = ${R2_BACKUP_DEST_KEY_ID}" \
+            "secret_access_key = ${R2_BACKUP_DEST_SECRET}" \
+            "endpoint = ${DEST_ENDPOINT}" \
+            'acl = private' \
+            > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+
+      - name: Dump public schema & evaluate Content-Hash Gate
+        id: dump
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          R2_BACKUP_BUCKET_NAME: ${{ secrets.R2_BACKUP_BUCKET_NAME }}
+          FORCE_DB_BACKUP: ${{ inputs.force_db_backup || false }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ] || [ -z "$R2_BACKUP_BUCKET_NAME" ]; then
+            echo "Missing DATABASE_URL or R2_BACKUP_BUCKET_NAME secret."
+            exit 1
+          fi
+
+          # Switch Supabase pooler transaction port 6543 -> 5432 (Session mode) for pg_dump
+          DUMP_DB_URL=$(node -e '
+            const raw = process.env.DATABASE_URL;
+            try {
+              const u = new URL(raw);
+              if (u.hostname.includes("pooler.supabase.com") && (!u.port || u.port === "6543")) {
+                u.port = "5432";
+              }
+              process.stdout.write(u.toString());
+            } catch {
+              process.stdout.write(raw);
+            }
+          ')
+
+          pg_dump "$DUMP_DB_URL" \
+            --schema=public \
+            --format=plain \
+            --no-owner \
+            --no-privileges \
+            --no-comments \
+            --clean \
+            --if-exists \
+            > db_raw.sql
+
+          CURRENT_HASH=$({ grep -v '^--' db_raw.sql || true; } | sha256sum | awk '{print $1}')
+          PREVIOUS_HASH=$(rclone cat "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/latest.sha256" 2>/dev/null | tr -d '[:space:]' || true)
+
+          echo "current_hash=$CURRENT_HASH" >> "$GITHUB_OUTPUT"
+          echo "previous_hash=$PREVIOUS_HASH" >> "$GITHUB_OUTPUT"
+
+          if [ "$CURRENT_HASH" = "$PREVIOUS_HASH" ] && [ "$FORCE_DB_BACKUP" != "true" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Supabase DB Backup: Skipped (No Changes)"
+              echo "- **Content SHA-256:** \`${CURRENT_HASH}\`"
+              echo "- **Uploaded:** 0 bytes (identical to latest snapshot)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            rm -f db_raw.sql
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compress, encrypt, verify & upload DB snapshot
+        if: steps.dump.outputs.changed == 'true'
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          R2_BACKUP_BUCKET_NAME: ${{ secrets.R2_BACKUP_BUCKET_NAME }}
+          CURRENT_HASH: ${{ steps.dump.outputs.current_hash }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BACKUP_ENCRYPTION_KEY" ]; then
+            echo "Missing BACKUP_ENCRYPTION_KEY secret."
+            exit 1
+          fi
+
+          STAMP=$(TZ=Asia/Ho_Chi_Minh date +%Y%m%d_%H%M%S)
+          ARTIFACT_FILE="db_${STAMP}.sql.gz.enc"
+          echo "ARTIFACT_FILE=$ARTIFACT_FILE" >> "$GITHUB_ENV"
+
+          gzip -9 -n -c db_raw.sql > db_raw.sql.gz
+          node scripts/backupCrypto.cjs encrypt db_raw.sql.gz "$ARTIFACT_FILE"
+
+          # Verify round-trip decryption & gunzip before uploading
+          node scripts/restore-backup.cjs --verify "$ARTIFACT_FILE"
+
+          printf '%s\n' "$CURRENT_HASH" > latest.sha256
+          ENC_BYTES=$(wc -c < "$ARTIFACT_FILE" | tr -d ' ')
+          RAW_BYTES=$(wc -c < db_raw.sql | tr -d ' ')
+          TABLE_COUNT=$(grep -cE '^CREATE TABLE ' db_raw.sql || true)
+
+          RAW_BYTES="$RAW_BYTES" ENC_BYTES="$ENC_BYTES" TABLE_COUNT="$TABLE_COUNT" node -e '
+            const fs = require("fs");
+            fs.writeFileSync("latest.meta.json", JSON.stringify({
+              artifact: process.env.ARTIFACT_FILE,
+              sha256: process.env.CURRENT_HASH,
+              createdAt: new Date().toISOString(),
+              rawSqlBytes: Number(process.env.RAW_BYTES || 0),
+              encryptedBytes: Number(process.env.ENC_BYTES || 0),
+              tableCount: Number(process.env.TABLE_COUNT || 0)
+            }, null, 2) + "\n");
+          '
+
+          rclone copyto "$ARTIFACT_FILE" "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/snapshots/${ARTIFACT_FILE}"
+          rclone copyto latest.sha256 "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/latest.sha256"
+          rclone copyto latest.meta.json "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/latest.meta.json"
+
+          # Safe retention: ALWAYS keep at least the 15 newest snapshots; only prune #16+ if older than 90 days
+          CUTOFF_TS=$(date -d '90 days ago' +%s)
+          COUNT=0
+          PRUNED=0
+          while IFS=';' read -r ITEM_TIME ITEM_NAME; do
+            [ -z "$ITEM_NAME" ] && continue
+            COUNT=$((COUNT + 1))
+            if [ "$COUNT" -gt 15 ]; then
+              ITEM_TS=$(date -d "$ITEM_TIME" +%s 2>/dev/null || echo "$CUTOFF_TS")
+              if [ "$ITEM_TS" -lt "$CUTOFF_TS" ]; then
+                rclone deletefile "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/snapshots/${ITEM_NAME}"
+                PRUNED=$((PRUNED + 1))
+              fi
+            fi
+          done < <(rclone lsf --format "tp" --files-only --separator ";" "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/snapshots/" | sort -r)
+
+          {
+            echo "### Supabase DB Backup: Uploaded"
+            echo "- **Snapshot:** \`${ARTIFACT_FILE}\`"
+            echo "- **Tables:** ${TABLE_COUNT}"
+            echo "- **Raw SQL:** ${RAW_BYTES} bytes -> **Encrypted:** ${ENC_BYTES} bytes"
+            echo "- **Content SHA-256:** \`${CURRENT_HASH}\`"
+            echo "- **Pruned old snapshots (>90d beyond latest 15):** ${PRUNED}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          rm -f db_raw.sql db_raw.sql.gz
+
+      - name: Upload encrypted DB snapshot to GitHub Artifacts (30-day copy)
+        if: steps.dump.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-db-${{ github.run_number }}
+          path: |
+            ${{ env.ARTIFACT_FILE }}
+            latest.sha256
+            latest.meta.json
+          retention-days: 30
+          if-no-files-found: error
+
+  backup-r2-storage:
+    name: Backup Cloudflare R2 Files (Differential + Archive)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install rclone
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          rclone version
+
+      - name: Sync production R2 bucket to isolated backup bucket
+        env:
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BACKUP_SOURCE_KEY_ID: ${{ secrets.R2_BACKUP_SOURCE_KEY_ID }}
+          R2_BACKUP_SOURCE_SECRET: ${{ secrets.R2_BACKUP_SOURCE_SECRET }}
+          R2_BACKUP_BUCKET_NAME: ${{ secrets.R2_BACKUP_BUCKET_NAME }}
+          R2_BACKUP_ENDPOINT: ${{ secrets.R2_BACKUP_ENDPOINT }}
+          R2_BACKUP_DEST_KEY_ID: ${{ secrets.R2_BACKUP_DEST_KEY_ID }}
+          R2_BACKUP_DEST_SECRET: ${{ secrets.R2_BACKUP_DEST_SECRET }}
+        run: |
+          set -euo pipefail
+          DEST_ENDPOINT="${R2_BACKUP_ENDPOINT:-$R2_ENDPOINT}"
+          if [ -z "$R2_BUCKET_NAME" ] || [ -z "$R2_ENDPOINT" ] || [ -z "$R2_BACKUP_SOURCE_KEY_ID" ] || [ -z "$R2_BACKUP_SOURCE_SECRET" ]; then
+            echo "### R2 Storage Backup: Skipped (Production R2 Read-Only Secrets Not Configured)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$R2_BACKUP_BUCKET_NAME" ] || [ -z "$DEST_ENDPOINT" ] || [ -z "$R2_BACKUP_DEST_KEY_ID" ] || [ -z "$R2_BACKUP_DEST_SECRET" ]; then
+            echo "Missing R2 backup destination credentials."
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.config/rclone"
+          printf '%s\n' \
+            '[r2-prod]' \
+            'type = s3' \
+            'provider = Cloudflare' \
+            "access_key_id = ${R2_BACKUP_SOURCE_KEY_ID}" \
+            "secret_access_key = ${R2_BACKUP_SOURCE_SECRET}" \
+            "endpoint = ${R2_ENDPOINT}" \
+            'acl = private' \
+            '' \
+            '[r2-backup]' \
+            'type = s3' \
+            'provider = Cloudflare' \
+            "access_key_id = ${R2_BACKUP_DEST_KEY_ID}" \
+            "secret_access_key = ${R2_BACKUP_DEST_SECRET}" \
+            "endpoint = ${DEST_ENDPOINT}" \
+            'acl = private' \
+            > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+
+          BACKUP_DATE=$(TZ=Asia/Ho_Chi_Minh date +%Y-%m-%d)
+          rclone sync \
+            "r2-prod:${R2_BUCKET_NAME}" \
+            "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-mirror" \
+            --backup-dir "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-archive/${BACKUP_DATE}" \
+            --fast-list \
+            --transfers 8 \
+            --checkers 16 \
+            --stats-one-line \
+            --log-level INFO \
+            2>&1 | tee rclone_sync.log
+
+          {
+            echo "### Cloudflare R2 Differential Backup"
+            echo "- **Source:** \`${R2_BUCKET_NAME}\`"
+            echo "- **Mirror:** \`${R2_BACKUP_BUCKET_NAME}/r2-mirror\`"
+            echo "- **Archive dir for changed/deleted files:** \`${R2_BACKUP_BUCKET_NAME}/r2-archive/${BACKUP_DATE}\`"
+            echo '```text'
+            tail -n 15 rclone_sync.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

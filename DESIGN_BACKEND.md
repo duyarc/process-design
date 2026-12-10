@@ -9,7 +9,7 @@
 | **Module Name** | Backend & Persistence |
 | **Status** | Active Development |
 | **Document Version** | 1.3 |
-| **Verified At Commit** | (2026-12-08) — `GET /api/forms/*formId` (`?excludeHistory=1`, exact PK fast-path, `?version=` `revision_history` fallback), `GET /api/forms/*formId/history?fields=meta`, `POST /api/forms` historical `layoutBlocks` preservation merge, `GET /api/processes/:id?fields=form-context`, and `PATCH /api/processes/:id/unlink-form` verified against source |
+| **Verified At Commit** | (2026-12-10) — Smart Offsite Backup & Restore (`.github/workflows/smart-backup.yml` with DB SHA-256 Content-Hash Gate + `AES-256-GCM` encryption + 30d GitHub Artifacts + R2 `--backup-dir` differential sync, `scripts/backupCrypto.cjs`, `scripts/restore-backup.cjs`), API & Auth Security Hardening (`verifyAuthToken` without fallback/expiration bypass, production `JWT_SECRET` fail-fast, `scrypt` `hashPassword`/`verifyPassword` + `migrateLegacyPlaintextPasswords`, `requireAuth`/`requireAdmin`/`requirePermission`, anti-escalation `POST /api/users`, `isValidStorageKey`, `isFormPublic` guest guards, `PUT /api/submissions/:id` `accessToken`, SSRF host allowlist, removal of `/api/debug/submission-process`), plus `GET /api/forms/*formId` (`?excludeHistory=1`), `POST /api/forms`, `GET /api/processes/:id?fields=form-context`, and `PATCH /api/processes/:id/unlink-form` verified against source |
 
 ### Quick File Index
 
@@ -20,6 +20,9 @@
 | [`server/routes/contracts.cjs`](server/routes/contracts.cjs) | Modular router (`createContractsModule`), `contract_templates` & `document_sequences` lazy schema, R2 `.docx` presign + local binary fallback & proxy download, and Contracts trash helpers |
 | [`api/index.js`](api/index.js) | Vercel serverless entry point; re-exports the Express app from `server.cjs` |
 | [`vite.config.ts`](vite.config.ts) | Dev proxy (`/api` → `http://127.0.0.1:3001`) & Rolldown `codeSplitting` vendor groups (`vendor-react`, `vendor-tiptap`, `vendor-pdf`; BPMN left ungrouped so `Modeler` splits lazily from `Viewer`) |
+| [`scripts/backupCrypto.cjs`](scripts/backupCrypto.cjs) | Zero-dependency `AES-256-GCM` + `scrypt` (`PBK1`) file encryption/decryption CLI & library for offsite DB backup snapshots |
+| [`scripts/restore-backup.cjs`](scripts/restore-backup.cjs) | Cross-platform backup archive integrity verifier (`--verify`), SQL decryptor (`--decrypt`), and `psql` restore CLI (`--restore-db`, auto-switching port `6543 → 5432`) |
+| [`.github/workflows/smart-backup.yml`](.github/workflows/smart-backup.yml) | Daily GitHub Actions offsite backup: Supabase `pg_dump` with SHA-256 Content-Hash Gate (0-byte skip when unchanged, R2 + 30d GitHub Artifacts dual-destination) & R2 differential `--backup-dir` sync |
 
 > **Update rule:** Whenever `server.cjs` is modified, update the "Verified At Commit" field
 > and add an entry to the [Change Log](#8-change-log) at the bottom of this document.
@@ -39,9 +42,9 @@ the platform. It provides:
 - **Static hosting**: serves the built `dist/` bundle with SPA fallback routing.
 
 ### What This Module Does NOT Do
-- **Authorization & Demo Firewall:** `requirePermission` enforces persisted `role_permissions` RBAC on Master Data & Contracts routes; `enforceDemoAccessFirewall` strictly verifies `is_demo` JWTs (`exp` + live `(enabled, epoch)` in `demo_access_settings`) and confines demo sessions to their module's API prefixes + `GET /api/role-permissions` (while `DISABLE_ALL_DEMO=true` acts as an emergency server override). Note legacy non-Contracts routes still remain unauthenticated as noted in Section 5 & 7.
 - **No pagination or server-side filtering** — list endpoints return whole tables.
-- **No file proxying for uploads** — clients `PUT` directly to R2 using presigned URLs.
+- **No file proxying for standard uploads** — clients `PUT` directly to R2 using presigned URLs (only Contracts `.docx` templates use server-side proxy `/api/contracts/templates/upload-docx` when R2 is configured).
+- **Authentication & Demo Firewall:** `verifyAuthToken`, `requireAuth`, `requireAdmin`, and `requirePermission` protect all internal read/write/delete endpoints (`users`, `trash`, `processes`, `forms`, `reports`, `submissions`, `storage`, `settings`, `role-permissions`, `master-data`, `contracts`), while `enforceDemoAccessFirewall` strictly verifies `is_demo` JWTs and isolates demo sessions to their module's API prefixes.
 
 ---
 
@@ -172,36 +175,30 @@ Two consequences for anyone touching this area:
 
 ## 5. Authentication & Authorization
 
-### Token Issuance
-Three endpoints sign JWTs with payload `{ id, email, role_id }` and `expiresIn: '7d'`:
-`/api/auth/login`, `/api/auth/google`, `/api/auth/register`.
+### Token Issuance & Secret Enforcement
+Three endpoints sign JWTs with payload `{ id, email, role_id }` and `expiresIn: '90d'`:
+`/api/auth/login`, `/api/auth/google`, `/api/auth/register` (plus `2h` scoped tokens on `/api/auth/demo-session`).
+- `JWT_SECRET` is required in production (`VERCEL` or `NODE_ENV === 'production'`): server startup throws immediately if unset, with zero hardcoded fallback secret anywhere in source. In local development without `JWT_SECRET`, an ephemeral 256-bit secret is generated at boot.
 
-### Email-First Login Flow
+### Email-First Login Flow & `scrypt` Password Hashing
 `POST /api/auth/check-email` reports whether an email exists, letting the UI decide
 between a password prompt and self-service registration. `POST /api/auth/login` accepts
-either identifier: `WHERE (LOWER(email) = $1 OR LOWER(username) = $1)`. Inactive
-accounts are rejected with 403.
+either identifier (`WHERE LOWER(email) = $1 OR LOWER(username) = $1`) and verifies against salted `scrypt` hashes (`hashPassword` / `verifyPassword`, `scrypt$<salt>$<hash>` via `crypto.timingSafeEqual`).
+- **Transparent Legacy Migration:** `migrateLegacyPlaintextPasswords()` upgrades any pre-existing plaintext rows at `initDatabase()`, and `POST /api/auth/login` automatically upgrades matched legacy plaintext rows on sign-in. Inactive accounts are rejected with `403`.
 
-### ⚠️ Invariant: no endpoint verifies a JWT
-
-`jwt.sign` appears three times; **`jwt.verify` appears zero times**. There is no auth
-middleware. Every endpoint — including `GET /api/users`, `POST /api/users`, and
-`DELETE /api/users/:id` — is reachable unauthenticated by anyone who can reach the
-server. All role gating lives in the React UI (`AuthContext`), which an attacker does
-not have to use.
-
-Passwords are also stored and compared as **plaintext** (`AND password = $2`); no
-hashing library is imported.
-
-Treat both as known, documented gaps rather than bugs to be surprised by. Any change
-that appears to rely on server-side identity or permissions does not currently work —
-the middleware would have to be written first.
+### Verification Middlewares & Route Isolation
+- `verifyAuthToken(req)` runs strict `jwt.verify(token, JWT_SECRET)` (honoring `exp` with zero `ignoreExpiration` bypass) and surfaces typed codes (`MISSING_TOKEN`, `TOKEN_EXPIRED`, `INVALID_TOKEN`).
+- `requireAuth` protects internal list/detail/trash/storage read endpoints.
+- `requirePermission([...])` validates the persisted `role_permissions` matrix (and `enforceDemoAccessFirewall` module scopes for demo tokens).
+- `requireAdmin` verifies `verifyAuthToken`, rejects demo tokens, and runs `verifyLiveAdmin()` against `users` (`status === 'active' && role_id === 'admin'`) before allowing destructive or admin configuration routes (`DELETE /api/users/:id`, `DELETE /api/trash/permanent`, `DELETE /api/trash/empty`, `DELETE /api/submissions/:id`, `POST /api/storage/cleanup-orphaned`, `PUT /api/role-permissions`, `PUT /api/settings`, `/api/admin/demo-links*`).
+- `POST /api/users` enforces an anti-escalation check against caller live role so `Manager` accounts can only create/update `Operator` accounts.
+- Public anonymous sharing remains explicitly scoped via `is_public = true` (`isFormPublic()`, `/api/processes/resolve/*`, `/api/forms/resolve/*`, `PUT /api/submissions/:id` requiring timing-safe `accessToken` + `supervisor_signoff === null`).
 
 ---
 
 ## 6. API Surface
 
-30 endpoints. Auth column omitted deliberately: **none are authenticated** (Section 5).
+All non-public endpoints enforce JWT verification (`requireAuth`, `requirePermission`, or `requireAdmin`) per Section 5.
 
 ### Auth
 | Method | Endpoint | Purpose |
@@ -286,11 +283,8 @@ Template CRUD, publish/new-version/duplicate, optional R2 `.docx` presign, atomi
 
 | Issue | Impact | Notes |
 |---|---|---|
-| **No JWT verification middleware** | Every endpoint is open, including user CRUD | `jwt.verify` is never called. RBAC exists only in the React UI |
-| **Plaintext passwords** | Full credential compromise if the DB leaks | `WHERE … AND password = $2`; no bcrypt/argon2 import |
-| **`JWT_SECRET` has a hardcoded fallback** | Tokens are forgeable in any deployment missing the env var | Literal string is committed in [server.cjs](server.cjs) |
-| **RLS enabled with zero policies** | Provides no protection today | Server bypasses it with a privileged credential |
-| **Single 2,283-line file** | Hard to navigate; no route/handler separation | Schema, helpers, and all 30 handlers are co-located |
+| **RLS enabled with zero policies** | Defense-in-depth limit | Server connects as privileged credential; Postgres RLS offers no restriction on compromised DB URL |
+| **Single-file core (`server.cjs`)** | Hard to navigate | Schema, helpers, and legacy handlers remain co-located outside `server/routes/` |
 | **Every endpoint dual-implemented (DB + CSV)** | Doubles edit surface; branches drift | The `if (dbPool) … else …` pattern appears in every write path |
 | **List endpoints return whole tables** | Scales poorly | `/api/submissions` and `/api/processes` have no pagination or filter, despite indexes existing |
 | **`getLogoKeysFromForms()` reads the wrong source** | Landmine | Retained in source but reads `workflowFormsData`, which never contains `layoutBlocks`. See Section 4 |
@@ -307,8 +301,6 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 
 | Date | Commit | Change |
 |---|---|---|
-| 2026-11-03 | CURRENT | **Lean List Query Mode & Edge Cache Headers (`server.cjs`):** Added `?fields=list` metadata queries reducing payloads by ~95%. |
-| 2026-11-04 | CURRENT | **Form Resolve Payload Attachment (`server.cjs`):** Added full formTemplate JSON payload to `GET /api/forms/resolve/*identifier`. |
 | 2026-11-04 | CURRENT | **Process List Roles Restoration (`server.cjs`):** Restored roles and formFields in `GET /api/processes?fields=list`. |
 | 2026-11-05 | CURRENT | **Process & Form Sharing Endpoints & Schema Migration (`server.cjs`):** (1) Added `is_public BOOLEAN DEFAULT false` to `processes` table and `public_permission TEXT DEFAULT 'fill'` to `forms` table in schema initialization and idempotent `ALTER TABLE` migrations. (2) Added public `GET /api/processes/resolve/*identifier` endpoint resolving processes by ID or slug, guarding private processes with 403 (with Bearer auth pass-through for logged-in staff), and bundling attached forms metadata. (3) Added protected `PATCH /api/processes/:id/share` endpoint bulk-updating process public state and attached forms `is_public` and `public_permission`. (4) Updated `GET /api/forms/resolve/*identifier` to reflect authoritative DB `is_public` and `public_permission`. |
 | 2026-11-26 | CURRENT | **System-Wide Soft Delete & Recycle Bin (`server.cjs`):** (1) Added `deleted_at` and `deleted_by` columns across `processes`, `forms`, `submissions`, and `report_templates` with Vercel-safe lazy migration `ensureTrashColumns()` + CSV/JSON offline parity. (2) Upgraded all 4 `DELETE` endpoints to soft-delete by default (supporting `?permanent=true`), filtering active read/resolve routes with `deleted_at IS NULL` while keeping `isLogoKeyUsed()`, `orphaned-media` GC, `generateDailySequentialSubmissionId()`, and historical submission joins inclusive so trashed media and records remain protected. (3) Added `fetchGroupedTrashData()`, `purgeSubmissionMediaFromR2()`, `GET /api/trash`, `GET /api/trash/count`, `POST /api/trash/restore`, `DELETE /api/trash/permanent`, and `DELETE /api/trash/empty`. |
@@ -322,3 +314,5 @@ Architectural changes only — schema, endpoints, invariants. UI polish lives in
 | 2026-12-08 | CURRENT | **Trash ID Collision Guards, Idempotent Delete & Permanent Cascade (`server.cjs`):** Added `GET /api/trash/ids`, `cleanupDeletedFormReferences()` / `cleanupOrphanedFormIdsIfGone()` / `cleanupOrphanedFormIdsOffline()` invoked on permanent form deletion and Trash empty, pre-rename `409 IN_TRASH` checks in `POST /api/forms` and `POST /api/reports`, `inTrash` alignment on `GET /api/processes/check-id` & `POST /api/processes`, `alreadyTrashed` 200 idempotency in `DELETE /api/forms/*formId`, and `trashedFormIds` in `GET /api/processes/resolve/:identifier`. |
 | 2026-12-08 | CURRENT | **Process Detail Sibling `versions[]` & Vite BPMN Split (`server.cjs`, `vite.config.ts`):** Added parallel `versions[]` family summary query (`id, title, version, status, lastUpdated, parentProcessId, sopSignoffs`) in `GET /api/processes/:id` (PostgreSQL `dbPool` + CSV fallback) to eliminate full-list waterfall in `ProcessEditor`; removed monolithic `vendor-bpmn` group in `vite.config.ts` so `Modeler` chunks split lazily from `Viewer`. |
 | 2026-12-08 | CURRENT | **Slim Form Editor Endpoints & Process Unlink API (`server.cjs`):** Added `?excludeHistory=1` + exact-PK fast-path + legacy `revision_history` `?version=` fallback to `GET /api/forms/*formId`, `?fields=meta` (omitting `layoutBlocks`) to `GET /api/forms/*formId/history`, automatic `layoutBlocks` preservation on `POST /api/forms` when incoming `revisionHistory` is meta-only, `?fields=form-context` single-query mode to `GET /api/processes/:id`, and `PATCH /api/processes/:id/unlink-form` (DB + CSV). |
+| 2026-12-10 | CURRENT | **API & Auth Security Hardening (`server.cjs`):** Removed hardcoded `JWT_SECRET` fallback & `ignoreExpiration: true`, added `scrypt` `hashPassword`/`verifyPassword` + `migrateLegacyPlaintextPasswords()`, added `requireAuth`/`requireAdmin`/`requirePermission` across all internal routes (`users` with anti-escalation & self-delete guards, `trash`, `processes`, `forms`, `reports`, `submissions` with `accessToken` check, `storage` with `isValidStorageKey` & `uploads/contracts/` auth), restricted `/api/utils/unshorten-map` to Google Maps hosts (SSRF fix), and removed `/api/debug/submission-process`. |
+| 2026-12-10 | CURRENT | **Smart Offsite Backup & Restore (`.github/workflows/smart-backup.yml`, `scripts/backupCrypto.cjs`, `scripts/restore-backup.cjs`):** Added scheduled/manual backup workflow with Supabase `pg_dump` Content-Hash Gate (`SHA-256` skip when unchanged), `AES-256-GCM` encryption (`PBK1`), dual R2 Backup Bucket + 30-day GitHub Artifacts DB storage, R2 differential `--backup-dir` archive sync, and cross-platform `--verify`/`--decrypt`/`--restore-db` CLI. |

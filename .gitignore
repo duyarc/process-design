@@ -25,6 +25,8 @@ dist-ssr
 .env
 .env.local
 .env.*.local
+.backup-recovery.local.md
+*.local.md
 
 # Local runtime data & offline fallbacks (keep data/processes.csv seed tracked)
 data/submissions.csv
