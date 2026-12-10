@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { useAuth } from '../context/AuthContext';
-import { BookOpen, Lock, User, Mail, AlertCircle, ArrowLeft, FileText } from 'lucide-react';
+import { BookOpen, AlertCircle, ArrowLeft, FileText } from 'lucide-react';
 import { GoogleLogin } from '@react-oauth/google';
 
 type AuthStep = 'EMAIL' | 'LOGIN' | 'REGISTER';
@@ -234,7 +234,7 @@ const LoginPage: React.FC = () => {
               background: 'var(--neutral-bg)',
               border: '1px solid var(--neutral-border)',
               borderLeft: '2px solid var(--primary)',
-              borderRadius: '6px',
+              borderRadius: 'var(--component-radius)',
               padding: '0.6rem 0.8rem',
               marginBottom: '1.25rem',
               display: 'flex',
@@ -263,28 +263,22 @@ const LoginPage: React.FC = () => {
                 >
                   Email or username
                 </label>
-                <div style={{ position: 'relative' }}>
-                  <Mail size={15} style={{
-                    position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)', pointerEvents: 'none'
-                  }} />
-                  <input
-                    id="login-email"
-                    className="signin-input"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@company.com"
-                    autoComplete="email"
-                  />
-                </div>
+                <input
+                  id="login-email"
+                  className="signin-input"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  autoComplete="email"
+                />
               </div>
 
               {error && (
                 <div style={{
                   display: 'flex', alignItems: 'center', gap: '0.5rem',
                   background: '#fef2f2', border: '1px solid #fecaca',
-                  borderRadius: '6px', padding: '0.55rem 0.75rem',
+                  borderRadius: 'var(--component-radius)', padding: '0.55rem 0.75rem',
                   marginBottom: '1rem', color: 'var(--danger)', fontSize: '0.8rem',
                 }}>
                   <AlertCircle size={15} style={{ flexShrink: 0 }} />
@@ -351,7 +345,7 @@ const LoginPage: React.FC = () => {
               <div style={{
                 fontSize: '0.8rem', color: 'var(--text-secondary)',
                 background: 'var(--neutral-bg)', border: '1px solid var(--neutral-border)',
-                padding: '0.5rem 0.75rem', borderRadius: '6px', marginBottom: '1rem',
+                padding: '0.5rem 0.75rem', borderRadius: 'var(--component-radius)', marginBottom: '1rem',
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'
               }}>
                 <span style={{ fontFamily: 'monospace', color: 'var(--text-primary)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -373,29 +367,23 @@ const LoginPage: React.FC = () => {
                 >
                   Password
                 </label>
-                <div style={{ position: 'relative' }}>
-                  <Lock size={15} style={{
-                    position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)', pointerEvents: 'none'
-                  }} />
-                  <input
-                    id="login-password"
-                    className="signin-input"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="current-password"
-                    autoFocus
-                  />
-                </div>
+                <input
+                  id="login-password"
+                  className="signin-input"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  autoFocus
+                />
               </div>
 
               {error && (
                 <div style={{
                   display: 'flex', alignItems: 'center', gap: '0.5rem',
                   background: '#fef2f2', border: '1px solid #fecaca',
-                  borderRadius: '6px', padding: '0.55rem 0.75rem',
+                  borderRadius: 'var(--component-radius)', padding: '0.55rem 0.75rem',
                   marginBottom: '1rem', color: 'var(--danger)', fontSize: '0.8rem',
                 }}>
                   <AlertCircle size={15} style={{ flexShrink: 0 }} />
@@ -420,7 +408,7 @@ const LoginPage: React.FC = () => {
               <div style={{
                 fontSize: '0.78rem', color: 'var(--text-secondary)',
                 background: 'var(--neutral-bg)', border: '1px solid var(--neutral-border)',
-                padding: '0.5rem 0.75rem', borderRadius: '6px', marginBottom: '1rem',
+                padding: '0.5rem 0.75rem', borderRadius: 'var(--component-radius)', marginBottom: '1rem',
                 display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem'
               }}>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -443,21 +431,15 @@ const LoginPage: React.FC = () => {
                 >
                   Full name
                 </label>
-                <div style={{ position: 'relative' }}>
-                  <User size={15} style={{
-                    position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)', pointerEvents: 'none'
-                  }} />
-                  <input
-                    id="register-fullname"
-                    className="signin-input"
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Alex Nguyen"
-                    autoFocus
-                  />
-                </div>
+                <input
+                  id="register-fullname"
+                  className="signin-input"
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Alex Nguyen"
+                  autoFocus
+                />
               </div>
 
               {/* Password */}
@@ -468,20 +450,14 @@ const LoginPage: React.FC = () => {
                 >
                   Password
                 </label>
-                <div style={{ position: 'relative' }}>
-                  <Lock size={15} style={{
-                    position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)', pointerEvents: 'none'
-                  }} />
-                  <input
-                    id="register-password"
-                    className="signin-input"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                  />
-                </div>
+                <input
+                  id="register-password"
+                  className="signin-input"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                />
               </div>
 
               {/* Confirm Password */}
@@ -492,27 +468,21 @@ const LoginPage: React.FC = () => {
                 >
                   Confirm password
                 </label>
-                <div style={{ position: 'relative' }}>
-                  <Lock size={15} style={{
-                    position: 'absolute', left: '0.8rem', top: '50%', transform: 'translateY(-50%)',
-                    color: 'var(--text-muted)', pointerEvents: 'none'
-                  }} />
-                  <input
-                    id="register-confirm-password"
-                    className="signin-input"
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
-                  />
-                </div>
+                <input
+                  id="register-confirm-password"
+                  className="signin-input"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                />
               </div>
 
               {error && (
                 <div style={{
                   display: 'flex', alignItems: 'center', gap: '0.5rem',
                   background: '#fef2f2', border: '1px solid #fecaca',
-                  borderRadius: '6px', padding: '0.55rem 0.75rem',
+                  borderRadius: 'var(--component-radius)', padding: '0.55rem 0.75rem',
                   marginBottom: '1rem', color: 'var(--danger)', fontSize: '0.8rem',
                 }}>
                   <AlertCircle size={15} style={{ flexShrink: 0 }} />

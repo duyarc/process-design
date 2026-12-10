@@ -9,7 +9,7 @@
 | **Module Name** | Platform Shell |
 | **Status** | Active Development |
 | **Document Version** | 1.2 |
-| **Verified At Commit** | (2026-12-10) — Global `installAuthFetchInterceptor()` (`src/utils/authHeaders.ts`, wired in `src/main.tsx`) + `auth:session-expired` auto-logout listener in `AuthContext.tsx`, `FormBuilderRoute`, `Dashboard` hover prefetch, `BPMNGuide` lazy split, `ToastContext`, and `SystemTrashView` verified against source |
+| **Verified At Commit** | (2026-12-10) — Clean iconless `LoginPage` inputs & `4px` (`--component-radius`) parity verified against `LoginPage.tsx`; global `installAuthFetchInterceptor()` (`src/utils/authHeaders.ts`, wired in `src/main.tsx`) + `auth:session-expired` auto-logout listener in `AuthContext.tsx`, `FormBuilderRoute`, `Dashboard` hover prefetch, `BPMNGuide` lazy split, `ToastContext`, and `SystemTrashView` verified against source |
 
 ### Quick File Index
 
