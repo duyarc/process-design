@@ -268,7 +268,7 @@ jobs:
             "r2-prod:${R2_BUCKET_NAME}" \
             "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-mirror" \
             --backup-dir "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-archive/${BACKUP_DATE}" \
-            --disable Copy \
+            --server-side-across-configs=false \
             --fast-list \
             --transfers 8 \
             --checkers 16 \
