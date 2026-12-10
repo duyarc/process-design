@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import ReactDOM from 'react-dom';
-import { Check } from 'lucide-react';
+import { Check, Trash2 } from 'lucide-react';
 import type { ProcessVersionSummary } from '../../types';
 import { formatDateBySetting, type SystemDateFormat } from '../../utils/dateFormatUtils';
 
@@ -17,6 +17,9 @@ interface ProcessVersionsPopoverProps {
   dateFormat: SystemDateFormat;
   onSelectVersion: (id: string) => void;
   onClose: () => void;
+  onRetire?: () => void;
+  onDelete?: () => void;
+  actionLoading?: boolean;
 }
 
 function normalizeProcessVersionLabel(raw?: string): string {
@@ -40,7 +43,10 @@ export default function ProcessVersionsPopover({
   currentProcessId,
   dateFormat,
   onSelectVersion,
-  onClose
+  onClose,
+  onRetire,
+  onDelete,
+  actionLoading = false
 }: ProcessVersionsPopoverProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -240,6 +246,98 @@ export default function ProcessVersionsPopover({
             })
           )}
         </div>
+
+        {(onRetire || onDelete) && (
+          <div
+            style={{
+              borderTop: '1px solid var(--neutral-border)',
+              padding: '0.35rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.15rem',
+              flexShrink: 0
+            }}
+          >
+            {onRetire && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => {
+                  onClose();
+                  onRetire();
+                }}
+                style={{
+                  width: '100%',
+                  border: 'none',
+                  background: 'transparent',
+                  borderRadius: '6px',
+                  padding: '0.45rem 0.6rem',
+                  margin: 0,
+                  textAlign: 'left',
+                  fontSize: '0.79rem',
+                  fontWeight: 500,
+                  color: 'var(--text-secondary)',
+                  cursor: actionLoading ? 'not-allowed' : 'pointer',
+                  opacity: actionLoading ? 0.6 : 1,
+                  transition: 'background 0.12s ease, color 0.12s ease'
+                }}
+                onMouseEnter={(e) => {
+                  if (!actionLoading) {
+                    e.currentTarget.style.background = 'var(--neutral-bg)';
+                    e.currentTarget.style.color = 'var(--text-primary)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'transparent';
+                  e.currentTarget.style.color = 'var(--text-secondary)';
+                }}
+              >
+                Retire
+              </button>
+            )}
+            {onDelete && (
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => {
+                  onClose();
+                  onDelete();
+                }}
+                style={{
+                  width: '100%',
+                  border: 'none',
+                  background: 'transparent',
+                  borderRadius: '6px',
+                  padding: '0.45rem 0.6rem',
+                  margin: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  textAlign: 'left',
+                  fontSize: '0.79rem',
+                  fontWeight: 500,
+                  color: 'var(--text-muted)',
+                  cursor: actionLoading ? 'not-allowed' : 'pointer',
+                  opacity: actionLoading ? 0.6 : 1,
+                  transition: 'background 0.12s ease, color 0.12s ease'
+                }}
+                onMouseEnter={(e) => {
+                  if (!actionLoading) {
+                    e.currentTarget.style.background = 'rgba(239, 68, 68, 0.08)';
+                    e.currentTarget.style.color = 'var(--danger)';
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'transparent';
+                  e.currentTarget.style.color = 'var(--text-muted)';
+                }}
+              >
+                <Trash2 size={13} />
+                <span>Delete</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </>,
     document.body

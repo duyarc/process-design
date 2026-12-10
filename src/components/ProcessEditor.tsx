@@ -1,16 +1,27 @@
 import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
-import type { Process, ProcessStep, ProcessVersionSummary, FormField, FormDesignerField, SOPSignOff, SOPSignOffs } from '../types';
-import { Check, ChevronDown, ChevronRight, Copy, Download, Eye, GripVertical, MoreHorizontal, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react';
+import type { Process, ProcessReaderPreloadData, ProcessStep, ProcessVersionSummary, FormField, FormDesignerField, SOPSignOff, SOPSignOffs, StepDocumentRef } from '../types';
+import { BarChart2, Check, ChevronDown, ChevronRight, Copy, Download, Eye, FileText, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react';
 import { ArrowLeft } from 'lucide-react';
 import AutoSaveButton from './common/AutoSaveButton';
 import ConfirmModal from './common/ConfirmModal';
-import StepFormPickerModal from './common/StepFormPickerModal';
-import type { FormOptionItem } from './common/StepFormPickerModal';
+import StepDocumentPickerModal from './common/StepDocumentPickerModal';
+import type { FormOptionItem, ReportOptionItem, ContractOptionItem } from './common/StepDocumentPickerModal';
 import ProcessVersionsPopover from './process/ProcessVersionsPopover';
 import ProcessGeneralSidebar from './process/ProcessGeneralSidebar';
 import ProcessFormsSidebar from './process/ProcessFormsSidebar';
 import { generateBPMNXML } from '../utils/bpmnXmlGenerator';
-import { extractLinkedWorkSteps, renameFormInSteps, filterTrashedFormsFromSteps } from '../utils/formUtils';
+import { extractLinkedWorkSteps, renameFormInSteps } from '../utils/formUtils';
+import {
+  addDocumentToStep,
+  buildProcessDocumentsLookup,
+  extractWorkflowDocuments,
+  filterTrashedDocumentsFromSteps,
+  getStepDocumentAssocId,
+  getStepDocumentBpmnId,
+  getStepDocumentLayoutKey,
+  getStepDocuments,
+  removeDocumentFromStep
+} from '../utils/processDocumentUtils';
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
 import { useToast } from '../context/ToastContext';
@@ -189,9 +200,11 @@ function getProcessSnapshot(data: {
 interface ProcessEditorProps {
   processId: string | null; // null means create new
   onCancel: () => void;
-  onPreview?: (id: string) => void;
+  onPreview?: (id: string, preload?: ProcessReaderPreloadData) => void;
   onSaveSuccess: (id: string, opts?: { silent?: boolean }) => void;
   onOpenDraft?: (id: string) => void;
+  onOpenReportBuilder?: (reportId?: string, linkedFormId?: string) => void;
+  onOpenContractBuilder?: (templateId?: string, version?: string) => void;
   initialTab?: 'general' | 'description' | 'workflow' | 'form' | 'versions';
   initialFormToBuild?: string | null;
   onClearInitialEditOpts?: () => void;
@@ -204,19 +217,21 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   onPreview,
   onSaveSuccess,
   onOpenDraft,
+  onOpenReportBuilder,
+  onOpenContractBuilder,
   initialTab,
   initialFormToBuild,
   onClearInitialEditOpts,
   exitOnCloseForm
 }) => {
   const { hasPermission, currentUser } = useAuth();
+  const canViewContracts = hasPermission('view_contracts') || hasPermission('design_contracts') || hasPermission('create_contract');
+  const canDesignContracts = hasPermission('design_contracts');
   const { dateFormat } = useSettings();
   const { showToast } = useToast();
   const [showDeleteProcessModal, setShowDeleteProcessModal] = useState(false);
   const [versionsPopoverOpen, setVersionsPopoverOpen] = useState(false);
   const [versionsAnchorRect, setVersionsAnchorRect] = useState<DOMRect | null>(null);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [moreAnchorRect, setMoreAnchorRect] = useState<DOMRect | null>(null);
   const [lifecycleConfirmModal, setLifecycleConfirmModal] = useState<{
     title: string;
     message: string;
@@ -225,7 +240,6 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     onConfirm: () => Promise<void>;
   } | null>(null);
   const versionsBtnRef = useRef<HTMLButtonElement | null>(null);
-  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const modelerRef = useRef<BpmnModelerRef | null>(null);
   const viewerRef = useRef<BpmnViewerRef | null>(null);
   const [activeSidebar, setActiveSidebar] = useState<'left' | 'right' | null>('left');
@@ -362,25 +376,46 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
   const [debouncedXml, setDebouncedXml] = useState('');
   const hasHydratedDiagramRef = useRef(false);
   const [allForms, setAllForms] = useState<any[]>([]);
+  const [allReports, setAllReports] = useState<any[]>([]);
+  const [allContractTemplates, setAllContractTemplates] = useState<any[]>([]);
   const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
+  const [trashedReportIds, setTrashedReportIds] = useState<string[]>([]);
+  const [trashedContractTemplateIds, setTrashedContractTemplateIds] = useState<string[]>([]);
   const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
+  const trashedReportIdSet = useMemo(() => new Set(trashedReportIds), [trashedReportIds]);
+  const trashedContractTemplateIdSet = useMemo(() => new Set(trashedContractTemplateIds), [trashedContractTemplateIds]);
 
   const refreshFormsAndTrash = async () => {
     try {
-      const [formsRes, trashRes] = await Promise.all([
+      const [formsRes, reportsRes, contractsRes, trashRes] = await Promise.all([
         fetch('/api/forms?fields=list'),
+        fetch('/api/reports?fields=list').catch(() => null),
+        canViewContracts ? fetch('/api/contracts/templates?fields=list').catch(() => null) : Promise.resolve(null),
         fetch('/api/trash/ids').catch(() => null)
       ]);
       if (formsRes.ok) {
         const data = await formsRes.json();
         setAllForms(data);
+        try { sessionStorage.setItem('swr_forms', JSON.stringify(data)); } catch (_) {}
+      }
+      if (reportsRes && reportsRes.ok) {
+        const reportsData = await reportsRes.json();
+        setAllReports(reportsData);
+        try { sessionStorage.setItem('swr_reports', JSON.stringify(reportsData)); } catch (_) {}
+      }
+      if (contractsRes && contractsRes.ok) {
+        const contractsData = await contractsRes.json();
+        setAllContractTemplates(contractsData);
+        try { sessionStorage.setItem('swr_contract_templates', JSON.stringify(contractsData)); } catch (_) {}
       }
       if (trashRes && trashRes.ok) {
         const trashData = await trashRes.json();
         setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
+        setTrashedReportIds(Array.isArray(trashData.reports) ? trashData.reports : []);
+        setTrashedContractTemplateIds(Array.isArray(trashData.contractTemplates) ? trashData.contractTemplates : []);
       }
     } catch (err) {
-      console.error('Error refreshing forms and trash IDs:', err);
+      console.error('Error refreshing documents and trash IDs:', err);
     }
   };
 
@@ -417,42 +452,23 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const closeMenu = () => setMoreMenuOpen(false);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMoreMenuOpen(false);
-    };
-    window.addEventListener('click', closeMenu);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('click', closeMenu);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [moreMenuOpen]);
-
   // Debounce diagram updates to prevent flickering when typing step action commands
   useEffect(() => {
     if (loading) return;
 
-    // Build combined lookup map from allForms and workflowFormsData for human-readable BPMN labels
-    const formsLookup: Record<string, { formTitle?: string; formName?: string }> = {};
-    allForms.forEach((f: any) => {
-      const fid = f.form_id || f.id;
-      if (fid) {
-        formsLookup[fid] = { formTitle: f.form_title || f.title || f.name };
-      }
-    });
-    Object.entries(workflowFormsData).forEach(([fid, val]: [string, any]) => {
-      formsLookup[fid] = {
-        ...formsLookup[fid],
-        formTitle: val?.formTitle || val?.form_title || formsLookup[fid]?.formTitle,
-        formName: val?.formName || formsLookup[fid]?.formName
-      };
-    });
+    const docsLookup = buildProcessDocumentsLookup(
+      allForms,
+      workflowFormsData,
+      allReports,
+      allContractTemplates
+    );
 
-    const visibleStepsForBpmn = filterTrashedFormsFromSteps(steps, trashedFormIdSet);
-    const xml = generateBPMNXML(visibleStepsForBpmn, title || 'Untitled Process', roles || [], undefined, formsLookup);
+    const visibleStepsForBpmn = filterTrashedDocumentsFromSteps(steps, {
+      forms: trashedFormIdSet,
+      reports: trashedReportIdSet,
+      contractTemplates: trashedContractTemplateIdSet
+    });
+    const xml = generateBPMNXML(visibleStepsForBpmn, title || 'Untitled Process', roles || [], undefined, docsLookup);
 
     // Render immediately on first hydrated dataset to eliminate initial 500ms mount lag
     if (!hasHydratedDiagramRef.current) {
@@ -466,7 +482,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [steps, title, roles, workflowFormsData, allForms, trashedFormIdSet, loading]);
+  }, [steps, title, roles, workflowFormsData, allForms, allReports, allContractTemplates, trashedFormIdSet, trashedReportIdSet, trashedContractTemplateIdSet, loading]);
 
   const isReadOnly = status !== 'Draft';
   const currentProcessSnapshot = useMemo(() => getProcessSnapshot({
@@ -652,41 +668,46 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     return Array.from(uniqueFormsMap.values());
   }, [allForms, workflowFormsData]);
 
-  const handleRemoveFormFromStep = (stepIndex: number, formIdToRemove: string) => {
+  const availableReportsList: ReportOptionItem[] = useMemo(() => {
+    return (allReports || [])
+      .map((r: any): ReportOptionItem => ({
+        reportId: r.reportId || r.report_id,
+        reportTitle: r.reportTitle || r.report_title,
+        linkedFormId: r.linkedFormId || r.linked_form_id,
+        version: r.version,
+        status: r.status,
+        updatedAt: r.updatedAt || r.updated_at
+      }))
+      .filter((r) => Boolean(r.reportId) && !trashedReportIdSet.has(r.reportId));
+  }, [allReports, trashedReportIdSet]);
+
+  const availableContractsList: ContractOptionItem[] = useMemo(() => {
+    return (allContractTemplates || [])
+      .map((c: any): ContractOptionItem => ({
+        templateId: c.templateId || c.template_id,
+        name: c.name,
+        parentTemplateId: c.parentTemplateId ?? c.parent_template_id ?? null,
+        version: c.version,
+        status: c.status,
+        updatedAt: c.updatedAt || c.updated_at
+      }))
+      .filter((c) => Boolean(c.templateId) && !trashedContractTemplateIdSet.has(c.templateId));
+  }, [allContractTemplates, trashedContractTemplateIdSet]);
+
+  const handleRemoveDocumentFromStep = (stepIndex: number, ref: StepDocumentRef) => {
     setSteps(prev => {
       const updated = [...prev];
-      const step = updated[stepIndex];
-      const currentNames = step.formNames && step.formNames.length > 0
-        ? step.formNames
-        : (step.formName ? [step.formName] : []);
-      const nextNames = currentNames.filter(n => n !== formIdToRemove);
-      
-      updated[stepIndex] = {
-        ...step,
-        producesForm: nextNames.length > 0,
-        formName: nextNames[0] || '',
-        formNames: nextNames
-      };
+      updated[stepIndex] = removeDocumentFromStep(updated[stepIndex], ref);
       return enforceStepShapes(updated);
     });
   };
 
-  const handleAddFormToStep = (stepIndex: number, formIdToAdd: string) => {
+  const handleToggleDocumentOnStep = (stepIndex: number, ref: StepDocumentRef, currentlyLinked: boolean) => {
     setSteps(prev => {
       const updated = [...prev];
-      const step = updated[stepIndex];
-      const currentNames = step.formNames && step.formNames.length > 0
-        ? step.formNames.filter(Boolean)
-        : (step.formName ? [step.formName] : []);
-      if (currentNames.includes(formIdToAdd)) return prev;
-
-      const nextNames = [...currentNames, formIdToAdd];
-      updated[stepIndex] = {
-        ...step,
-        producesForm: true,
-        formName: nextNames[0],
-        formNames: nextNames
-      };
+      updated[stepIndex] = currentlyLinked
+        ? removeDocumentFromStep(updated[stepIndex], ref)
+        : addDocumentToStep(updated[stepIndex], ref);
       return enforceStepShapes(updated);
     });
   };
@@ -702,7 +723,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         layoutBlocks: []
       }
     }));
-    handleAddFormToStep(stepIndex, newId);
+    handleToggleDocumentOnStep(stepIndex, { type: 'form', id: newId }, false);
   };
 
   // Helper to migrate legacy form-name keys to strictly formId keys
@@ -812,6 +833,22 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             setAllForms(parsedForms);
           }
         }
+        const rawReports = sessionStorage.getItem('swr_reports');
+        if (rawReports) {
+          const parsedReports = JSON.parse(rawReports);
+          if (Array.isArray(parsedReports)) {
+            setAllReports(parsedReports);
+          }
+        }
+        if (canViewContracts) {
+          const rawContracts = sessionStorage.getItem('swr_contract_templates');
+          if (rawContracts) {
+            const parsedContracts = JSON.parse(rawContracts);
+            if (Array.isArray(parsedContracts)) {
+              setAllContractTemplates(parsedContracts);
+            }
+          }
+        }
         const rawProcs = sessionStorage.getItem('swr_processes');
         if (rawProcs) {
           const parsedProcs = JSON.parse(rawProcs);
@@ -832,8 +869,10 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
       }
 
       if (!hydratedFromCache) setLoading(true);
-      const [formsRes, trashRes, procRes] = await Promise.all([
+      const [formsRes, reportsRes, contractsRes, trashRes, procRes] = await Promise.all([
         fetch('/api/forms?fields=list'),
+        fetch('/api/reports?fields=list').catch(() => null),
+        canViewContracts ? fetch('/api/contracts/templates?fields=list').catch(() => null) : Promise.resolve(null),
         fetch('/api/trash/ids').catch(() => null),
         fetch(`/api/processes/${encodeURIComponent(id)}`)
       ]);
@@ -844,9 +883,21 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         setAllForms(formsList);
         try { sessionStorage.setItem('swr_forms', JSON.stringify(formsList)); } catch (_) {}
       }
+      if (reportsRes && reportsRes.ok) {
+        const reportsList = await reportsRes.json();
+        setAllReports(reportsList);
+        try { sessionStorage.setItem('swr_reports', JSON.stringify(reportsList)); } catch (_) {}
+      }
+      if (contractsRes && contractsRes.ok) {
+        const contractsList = await contractsRes.json();
+        setAllContractTemplates(contractsList);
+        try { sessionStorage.setItem('swr_contract_templates', JSON.stringify(contractsList)); } catch (_) {}
+      }
       if (trashRes && trashRes.ok) {
         const trashData = await trashRes.json();
         setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
+        setTrashedReportIds(Array.isArray(trashData.reports) ? trashData.reports : []);
+        setTrashedContractTemplateIds(Array.isArray(trashData.contractTemplates) ? trashData.contractTemplates : []);
       }
 
       const proc: Process | null = procRes.ok
@@ -1194,16 +1245,17 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {
           ...(updatedStep.formLayouts || {})
         };
-        const rawForms = updatedStep.formNames && updatedStep.formNames.length > 0
-          ? updatedStep.formNames
-          : (updatedStep.formName ? [updatedStep.formName] : []);
-        const forms = rawForms.filter(n => n && !trashedFormIdSet.has(n.trim()));
+        const visibleStepForPos = filterTrashedDocumentsFromSteps([updatedStep], {
+          forms: trashedFormIdSet,
+          reports: trashedReportIdSet,
+          contractTemplates: trashedContractTemplateIdSet
+        })[0];
 
-        forms.forEach((formName, idx) => {
-          const doRefId = `DataObjectRef_${updatedStep.id}_${idx}`;
+        getStepDocuments(visibleStepForPos).forEach((docRef, idx) => {
+          const doRefId = getStepDocumentBpmnId(updatedStep.id, docRef, idx);
           const doMatch = positions.find(pos => pos.id === doRefId);
           if (doMatch) {
-            const assocId = `DataOutputAssoc_${updatedStep.id}_${idx}`;
+            const assocId = getStepDocumentAssocId(updatedStep.id, docRef, idx);
             const assocFlow = waypoints.find(wp => wp.id === assocId);
             const layoutItem: any = { 
               x: Math.round(doMatch.x), 
@@ -1216,7 +1268,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
               layoutItem.labelW = doMatch.labelW;
               layoutItem.labelH = doMatch.labelH;
             }
-            formLayouts[formName] = layoutItem;
+            formLayouts[getStepDocumentLayoutKey(docRef)] = layoutItem;
           }
         });
         if (Object.keys(formLayouts).length > 0) {
@@ -1427,16 +1479,17 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         const formLayouts: Record<string, { x: number; y: number; waypoints?: { x: number; y: number }[]; labelX?: number; labelY?: number; labelW?: number; labelH?: number }> = {
           ...(updatedStep.formLayouts || {})
         };
-        const rawForms = updatedStep.formNames && updatedStep.formNames.length > 0
-          ? updatedStep.formNames
-          : (updatedStep.formName ? [updatedStep.formName] : []);
-        const forms = rawForms.filter(n => n && !trashedFormIdSet.has(n.trim()));
+        const visibleStepForSave = filterTrashedDocumentsFromSteps([updatedStep], {
+          forms: trashedFormIdSet,
+          reports: trashedReportIdSet,
+          contractTemplates: trashedContractTemplateIdSet
+        })[0];
 
-        forms.forEach((formName, idx) => {
-          const doRefId = `DataObjectRef_${updatedStep.id}_${idx}`;
+        getStepDocuments(visibleStepForSave).forEach((docRef, idx) => {
+          const doRefId = getStepDocumentBpmnId(updatedStep.id, docRef, idx);
           const doMatch = positions.find(pos => pos.id === doRefId);
           if (doMatch) {
-            const assocId = `DataOutputAssoc_${updatedStep.id}_${idx}`;
+            const assocId = getStepDocumentAssocId(updatedStep.id, docRef, idx);
             const assocFlow = waypoints.find(wp => wp.id === assocId);
             const layoutItem: any = { 
               x: Math.round(doMatch.x), 
@@ -1449,7 +1502,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
               layoutItem.labelW = doMatch.labelW;
               layoutItem.labelH = doMatch.labelH;
             }
-            formLayouts[formName] = layoutItem;
+            formLayouts[getStepDocumentLayoutKey(docRef)] = layoutItem;
           }
         });
         if (Object.keys(formLayouts).length > 0) {
@@ -1698,20 +1751,12 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     );
   }
 
-  const workflowForms: string[] = [];
-  steps.forEach(s => {
-    if (s.bpmnShape === 'task' && s.producesForm) {
-      const names = s.formNames && s.formNames.length > 0
-        ? s.formNames.map((n: string) => n.trim()).filter(Boolean)
-        : (s.formName ? [s.formName.trim()] : []);
-      names.forEach((name: string) => {
-        // Only match by form_id — exclude forms currently in Trash (Cách A)
-        if (name && !trashedFormIdSet.has(name) && !workflowForms.includes(name)) {
-          workflowForms.push(name);
-        }
-      });
-    }
+  const visibleStepsForSidebar = filterTrashedDocumentsFromSteps(steps, {
+    forms: trashedFormIdSet,
+    reports: trashedReportIdSet,
+    contractTemplates: trashedContractTemplateIdSet
   });
+  const workflowDocuments = extractWorkflowDocuments(visibleStepsForSidebar);
 
 
   const { major, minor } = parseVersion(version);
@@ -1819,8 +1864,50 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
     else onSaveSuccess(targetId, { silent: true });
   };
 
+  const flushAndNavigateExternal = async (navigateAction: () => void) => {
+    if (isProcessEditable) {
+      const ok = await autoSave.flushBeforeAction({ silent: true });
+      if (!ok) {
+        setUnsavedConfirmModal({
+          title: 'Thoát không lưu?',
+          message: 'Quy trình có thay đổi chưa thể lưu. Bạn có chắc muốn chuyển trang mà không lưu?',
+          onConfirm: () => {
+            setUnsavedConfirmModal(null);
+            navigateAction();
+          }
+        });
+        return;
+      }
+    }
+    navigateAction();
+  };
+
   const handlePreviewProcess = async () => {
     if (!processId || !onPreview) return;
+    const preloadData: ProcessReaderPreloadData = {
+      process: {
+        id: processId,
+        parentProcessId: parentProcessId || processId,
+        status,
+        title,
+        description,
+        version,
+        lastUpdated: new Date().toISOString(),
+        roles,
+        steps,
+        formFields,
+        sopSignoffs,
+        workflowFormsData: workflowFormsData as Process['workflowFormsData'],
+        versions: allVersions
+      },
+      allVersions,
+      allForms,
+      allReports,
+      allContractTemplates,
+      trashedFormIds,
+      trashedReportIds,
+      trashedContractTemplateIds
+    };
     if (isProcessEditable) {
       const ok = await autoSave.flushBeforeAction({ silent: true });
       if (!ok) {
@@ -1829,20 +1916,16 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
           message: 'Quy trình có thay đổi chưa thể lưu. Bạn có chắc muốn chuyển sang chế độ xem mà không lưu?',
           onConfirm: () => {
             setUnsavedConfirmModal(null);
-            onPreview(processId);
+            onPreview(processId, preloadData);
           }
         });
         return;
       }
     }
-    onPreview(processId);
+    onPreview(processId, preloadData);
   };
 
   const normalizedVerDisplay = `v${major}.${minor}`;
-  const hasOverflowActions = Boolean(
-    (processId && status === 'Active') ||
-    (processId && hasPermission('version_document') && !isReadOnly)
-  );
 
   return (
     <div
@@ -2171,25 +2254,6 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             )}
           </div>
 
-          {hasOverflowActions && (
-            <button
-              ref={moreBtnRef}
-              type="button"
-              className="header-icon-btn"
-              title="More"
-              aria-label="More"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!moreMenuOpen && moreBtnRef.current) {
-                  setMoreAnchorRect(moreBtnRef.current.getBoundingClientRect());
-                }
-                setMoreMenuOpen(v => !v);
-              }}
-            >
-              <MoreHorizontal size={15} />
-            </button>
-          )}
-
           <span style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', margin: '0 0.05rem', flexShrink: 0 }} />
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
@@ -2199,6 +2263,8 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                 className="header-icon-btn"
                 title="View"
                 aria-label="View"
+                onMouseEnter={() => { void import('./ProcessReader'); }}
+                onFocus={() => { void import('./ProcessReader'); }}
                 onClick={() => { void handlePreviewProcess(); }}
               >
                 <Eye size={15} />
@@ -2217,8 +2283,8 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             <button
               type="button"
               className={`header-icon-btn ${activeSidebar === 'right' ? 'header-icon-btn--active' : ''}`}
-              title={activeSidebar === 'right' ? 'Hide Forms' : `Forms (${workflowForms.length})`}
-              aria-label="Toggle Forms sidebar"
+              title={activeSidebar === 'right' ? 'Hide Documents' : `Documents (${workflowDocuments.length})`}
+              aria-label="Toggle Documents sidebar"
               aria-pressed={activeSidebar === 'right'}
               onClick={toggleRightSidebar}
             >
@@ -2516,19 +2582,34 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                             />
                           {/* Form Chips inside the Action column, rendered inline right below it */}
                           {hasFormOption && (() => {
-                            const rawFormNames = step.formNames && step.formNames.length > 0 
-                              ? step.formNames.filter(Boolean)
-                              : (step.formName ? [step.formName] : []);
-                            const currentFormNames = rawFormNames.filter(n => !trashedFormIdSet.has(n.trim()));
+                            const filteredStep = filterTrashedDocumentsFromSteps([step], {
+                              forms: trashedFormIdSet,
+                              reports: trashedReportIdSet,
+                              contractTemplates: trashedContractTemplateIdSet
+                            })[0];
+                            const visibleStepDocs = getStepDocuments(filteredStep);
 
                             return (
                               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.3rem', width: '100%', paddingLeft: '0.45rem' }}>
-                                {step.producesForm && currentFormNames.map((fId) => {
-                                  const formData: any = workflowFormsData[fId] || allForms.find(f => f.form_id === fId);
-                                  const formTitleText = formData?.formTitle || formData?.form_title || fId;
+                                {visibleStepDocs.map((doc) => {
+                                  const matchedForm: any = doc.type === 'form'
+                                    ? (workflowFormsData[doc.id] || allForms.find(f => f.form_id === doc.id))
+                                    : null;
+                                  const matchedReport = doc.type === 'report'
+                                    ? allReports.find((r: any) => (r.reportId || r.report_id) === doc.id)
+                                    : null;
+                                  const matchedContract = doc.type === 'contract'
+                                    ? allContractTemplates.find((c: any) => (c.templateId || c.template_id) === doc.id)
+                                    : null;
+                                  const docTitle = doc.type === 'form'
+                                    ? (matchedForm?.formTitle || matchedForm?.form_title || doc.id)
+                                    : doc.type === 'report'
+                                    ? (matchedReport?.reportTitle || matchedReport?.report_title || doc.id)
+                                    : (matchedContract?.name || doc.id);
+
                                   return (
                                     <span
-                                      key={fId}
+                                      key={`${doc.type}:${doc.id}`}
                                       style={{
                                         display: 'inline-flex',
                                         alignItems: 'center',
@@ -2543,19 +2624,29 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                         lineHeight: 1.2
                                       }}
                                     >
+                                      {doc.type === 'report' && <BarChart2 size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />}
+                                      {doc.type === 'contract' && <FileText size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />}
                                       <span
-                                        onClick={() => handleOpenFormBuilder(fId)}
-                                        title={`${fId} — ${formTitleText}`}
+                                        onClick={() => {
+                                          if (doc.type === 'form') {
+                                            handleOpenFormBuilder(doc.id);
+                                          } else if (doc.type === 'report') {
+                                            flushAndNavigateExternal(() => onOpenReportBuilder?.(doc.id, matchedReport?.linkedFormId || matchedReport?.linked_form_id));
+                                          } else {
+                                            flushAndNavigateExternal(() => onOpenContractBuilder?.(doc.id, matchedContract?.version));
+                                          }
+                                        }}
+                                        title={`${doc.id} — ${docTitle}`}
                                         style={{ cursor: 'pointer', fontWeight: 500 }}
                                         onMouseEnter={(e) => { e.currentTarget.style.textDecoration = 'underline'; }}
                                         onMouseLeave={(e) => { e.currentTarget.style.textDecoration = 'none'; }}
                                       >
-                                        {fId}
+                                        {doc.id}
                                       </span>
                                       {!isReadOnly && (
                                         <button
                                           type="button"
-                                          onClick={() => handleRemoveFormFromStep(index, fId)}
+                                          onClick={() => handleRemoveDocumentFromStep(index, doc)}
                                           title="Remove"
                                           style={{
                                             border: 'none',
@@ -2580,9 +2671,9 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                 {!isReadOnly && (
                                   <button
                                     type="button"
-                                    className={`contract-ghost-btn ${step.producesForm && currentFormNames.length > 0 ? '' : 'process-hover-reveal'}`}
+                                    className={`contract-ghost-btn ${visibleStepDocs.length > 0 ? '' : 'process-hover-reveal'}`}
                                     onClick={() => setStepFormPickerIndex(index)}
-                                    title="Link form"
+                                    title="Link document"
                                     style={{
                                       display: 'inline-flex',
                                       alignItems: 'center',
@@ -2594,7 +2685,7 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
                                       lineHeight: 1.2
                                     }}
                                   >
-                                    <Plus size={11} /> Form
+                                    <Plus size={11} /> Document
                                   </button>
                                 )}
                               </div>
@@ -3064,11 +3155,14 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         <ProcessFormsSidebar
           isOpen={activeSidebar === 'right'}
           onClose={closeSidebars}
-          workflowForms={workflowForms}
+          workflowDocuments={workflowDocuments}
           workflowFormsData={workflowFormsData}
           allForms={allForms}
+          allReports={allReports}
+          allContractTemplates={allContractTemplates}
           isReadOnly={isReadOnly}
           canDesignDocument={hasPermission('design_document')}
+          canDesignContracts={canDesignContracts}
           printingFormId={printingFormId}
           onPrintForm={handlePrintForm}
           onOpenFormBuilder={(formId) => {
@@ -3078,6 +3172,12 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             }
             handleOpenFormBuilder(formId);
           }}
+          onOpenReportBuilder={(reportId, linkedFormId) =>
+            flushAndNavigateExternal(() => onOpenReportBuilder?.(reportId, linkedFormId))
+          }
+          onOpenContractBuilder={(templateId, ver) =>
+            flushAndNavigateExternal(() => onOpenContractBuilder?.(templateId, ver))
+          }
           quota={quota}
           formatBytes={formatBytes}
         />
@@ -3295,19 +3395,24 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         onCancel={() => setRoleDeleteWarning({ isOpen: false, message: '' })}
       />
 
-      <StepFormPickerModal
+      <StepDocumentPickerModal
         isOpen={stepFormPickerIndex !== null}
         onClose={() => setStepFormPickerIndex(null)}
         availableForms={availableFormsList}
+        availableReports={availableReportsList}
+        availableContracts={availableContractsList}
         trashedFormIds={trashedFormIds}
-        linkedFormIds={
+        linkedDocuments={
           stepFormPickerIndex !== null && steps[stepFormPickerIndex]
-            ? (steps[stepFormPickerIndex].formNames || (steps[stepFormPickerIndex].formName ? [steps[stepFormPickerIndex].formName!] : []))
+            ? getStepDocuments(steps[stepFormPickerIndex])
             : []
         }
-        onSelectForm={(formId) => {
+        canViewContracts={canViewContracts}
+        canDesignContracts={canDesignContracts}
+        canDesignDocument={hasPermission('design_document')}
+        onToggleDocument={(docRef, currentlyLinked) => {
           if (stepFormPickerIndex !== null) {
-            handleAddFormToStep(stepFormPickerIndex, formId);
+            handleToggleDocumentOnStep(stepFormPickerIndex, docRef, currentlyLinked);
           }
         }}
         onCreateForm={(newId, newTitle) => {
@@ -3315,6 +3420,8 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
             handleCreateAndLinkNewForm(stepFormPickerIndex, newId, newTitle);
           }
         }}
+        onCreateReport={() => flushAndNavigateExternal(() => onOpenReportBuilder?.())}
+        onCreateContractTemplate={() => flushAndNavigateExternal(() => onOpenContractBuilder?.())}
       />
 
       <ConfirmModal
@@ -3368,81 +3475,12 @@ export const ProcessEditor: React.FC<ProcessEditorProps> = ({
         dateFormat={dateFormat}
         onSelectVersion={(id) => { void handleSwitchVersion(id); }}
         onClose={() => setVersionsPopoverOpen(false)}
+        onRetire={processId && status === 'Active' ? handleRetireVersion : undefined}
+        onDelete={processId && hasPermission('version_document') && !isReadOnly ? handleDeleteProcess : undefined}
+        actionLoading={saving || versionActionLoading}
       />
 
-      {moreMenuOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: 'fixed',
-            top: `${Math.min(window.innerHeight - 100, (moreAnchorRect?.bottom ?? 52) + 6)}px`,
-            right: `${Math.max(12, window.innerWidth - (moreAnchorRect?.right ?? window.innerWidth - 16))}px`,
-            minWidth: '148px',
-            background: 'var(--neutral-card)',
-            border: '1px solid var(--neutral-border)',
-            borderRadius: '8px',
-            boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
-            padding: '0.3rem',
-            zIndex: 9990,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.15rem'
-          }}
-        >
-          {processId && status === 'Active' && (
-            <button
-              type="button"
-              disabled={versionActionLoading}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                handleRetireVersion();
-              }}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                borderRadius: '6px',
-                padding: '0.45rem 0.65rem',
-                margin: 0,
-                textAlign: 'left',
-                fontSize: '0.8rem',
-                fontWeight: 500,
-                color: 'var(--text-primary)',
-                cursor: 'pointer'
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--neutral-bg)'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-            >
-              Retire
-            </button>
-          )}
-          {processId && hasPermission('version_document') && !isReadOnly && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => {
-                setMoreMenuOpen(false);
-                handleDeleteProcess();
-              }}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                borderRadius: '6px',
-                padding: '0.45rem 0.65rem',
-                margin: 0,
-                textAlign: 'left',
-                fontSize: '0.8rem',
-                fontWeight: 500,
-                color: 'var(--danger)',
-                cursor: 'pointer'
-              }}
-              onMouseEnter={(e) => { e.currentTarget.style.background = '#fef2f2'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-            >
-              Delete
-            </button>
-          )}
-        </div>
-      )}
+
     </div>
   );
 };

@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import BpmnViewer from 'bpmn-js/lib/Viewer';
+import { customDocumentRendererModule } from '../utils/layout/customDocumentRenderer';
 import { Copy, Download, Check } from 'lucide-react';
 import { copyBpmnToClipboard, downloadBpmnVectorFile } from '../utils/bpmnExportUtils';
 import 'bpmn-js/dist/assets/diagram-js.css';
@@ -87,6 +88,7 @@ export const BpmnViewerComponent = forwardRef<BpmnViewerRef, BpmnViewerComponent
     const viewer = new BpmnViewer({
       container: containerRef.current,
       additionalModules: [
+        customDocumentRendererModule,
         {
           zoomScroll: [ 'value', null ],
           moveCanvas: [ 'value', null ]

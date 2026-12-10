@@ -17,9 +17,10 @@ import type { ProcessStep } from '../types';
 import { DEFAULT_LAYOUT_CONSTANTS }    from './layout/types';
 import { computeGridLayout, computeNumRows } from './layout/gridLayout';
 import { synthesizeLinkEvents }         from './layout/linkEvents';
-import { computeNodePositions, computeMaxRightEdge } from './layout/nodePositioner';
+import { computeNodePositions, computeMaxRightEdge, buildLaneGeometry } from './layout/nodePositioner';
 import { routeEdges }                   from './layout/edgeRouter';
-import { placeDocuments, getFormDisplayName, formatBPMNFormLabel } from './layout/documentPlacer';
+import { placeDocuments, computeRequiredLaneExpansions, reconcileLaneExpansions, getFormDisplayName, formatBPMNFormLabel } from './layout/documentPlacer';
+import { getStepDocuments, getStepDocumentLayoutKey, getStepDocumentBpmnId, getStepDocumentAssocId } from './processDocumentUtils';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // XML helpers
@@ -88,10 +89,9 @@ export function generateBPMNXML(
     layoutNodes, steps, stepRows, originalFlows
   );
 
-  // ── Phase 3: Node positions ────────────────────────────────────────────────
-  // Compute max right edge on the FULL (un-filtered) node set for uniform pool width
+  // ── Phase 3–5: Node positions, Edge routing & Two-Pass Document Placement ─
+  const hasCustomLayout = steps.some((s) => s.layoutX !== undefined || s.layoutY !== undefined);
   const maxRightEdge = computeMaxRightEdge(allNodes, C);
-  const poolWidth = maxRightEdge - 68;
 
   // Filter nodes and flows for the requested page row (if any)
   let renderNodes = allNodes;
@@ -104,24 +104,109 @@ export function generateBPMNXML(
     );
   }
 
-  const { nodePositions, labelPositions } = computeNodePositions(
-    renderNodes, uniqueRoles, C, rowFilter
+  let laneGeometry = buildLaneGeometry(Math.max(1, numRows), uniqueRoles.length, C);
+
+  let { nodePositions, labelPositions } = computeNodePositions(
+    renderNodes, uniqueRoles, C, rowFilter, laneGeometry
   );
 
-  // ── Phase 4: Edge routing ─────────────────────────────────────────────────
-  const { edgeWaypoints, allEdgeSegments } = routeEdges(
+  let { edgeWaypoints, allEdgeSegments } = routeEdges(
     renderFlows, nodePositions, renderNodes, steps, rowFilter, rowOffset
   );
 
-  // ── Phase 5: Document placement (collision-aware) ──────────────────────────
-  const docPlacements = placeDocuments(
-    renderNodes, nodePositions, allEdgeSegments, rowFilter, rowOffset, formsData, uniqueRoles
+  let docPlacements = placeDocuments(
+    renderNodes,
+    nodePositions,
+    allEdgeSegments,
+    rowFilter,
+    rowOffset,
+    formsData,
+    uniqueRoles,
+    labelPositions,
+    laneGeometry,
+    { allowLaneExpansion: !hasCustomLayout }
   );
 
-  // Index document placements by nodeId+idx for fast lookup during XML render
+  // If auto-placed top/bottom documents extend past default lane borders, expand only those
+  // congested lanes and re-run positioning, routing, and strict bounds-checked doc placement.
+  if (!hasCustomLayout) {
+    const expansion = computeRequiredLaneExpansions(
+      docPlacements, renderNodes, uniqueRoles, laneGeometry, rowFilter
+    );
+    if (expansion.needsExpansion) {
+      laneGeometry = buildLaneGeometry(
+        Math.max(1, numRows),
+        uniqueRoles.length,
+        C,
+        expansion.extraTopsByRow,
+        expansion.extraBottomsByRow
+      );
+      ({ nodePositions, labelPositions } = computeNodePositions(
+        renderNodes, uniqueRoles, C, rowFilter, laneGeometry
+      ));
+      ({ edgeWaypoints, allEdgeSegments } = routeEdges(
+        renderFlows, nodePositions, renderNodes, steps, rowFilter, rowOffset
+      ));
+      docPlacements = placeDocuments(
+        renderNodes,
+        nodePositions,
+        allEdgeSegments,
+        rowFilter,
+        rowOffset,
+        formsData,
+        uniqueRoles,
+        labelPositions,
+        laneGeometry,
+        { allowLaneExpansion: false }
+      );
+
+      // Trim any tentative Pass-1 lane padding no longer needed after Pass 2 re-layout
+      const reconciled = reconcileLaneExpansions(
+        docPlacements, renderNodes, uniqueRoles, laneGeometry, rowFilter
+      );
+      const changed =
+        JSON.stringify(reconciled.extraTopsByRow) !== JSON.stringify(expansion.extraTopsByRow) ||
+        JSON.stringify(reconciled.extraBottomsByRow) !== JSON.stringify(expansion.extraBottomsByRow);
+      if (changed) {
+        laneGeometry = buildLaneGeometry(
+          Math.max(1, numRows),
+          uniqueRoles.length,
+          C,
+          reconciled.extraTopsByRow,
+          reconciled.extraBottomsByRow
+        );
+        ({ nodePositions, labelPositions } = computeNodePositions(
+          renderNodes, uniqueRoles, C, rowFilter, laneGeometry
+        ));
+        ({ edgeWaypoints, allEdgeSegments } = routeEdges(
+          renderFlows, nodePositions, renderNodes, steps, rowFilter, rowOffset
+        ));
+        docPlacements = placeDocuments(
+          renderNodes,
+          nodePositions,
+          allEdgeSegments,
+          rowFilter,
+          rowOffset,
+          formsData,
+          uniqueRoles,
+          labelPositions,
+          laneGeometry,
+          { allowLaneExpansion: false }
+        );
+      }
+    }
+  }
+
+  const maxDocRightEdge = docPlacements.reduce(
+    (maxX, dp) => Math.max(maxX, dp.x + 36, dp.labelX + dp.labelW),
+    0
+  );
+  const poolWidth = (maxDocRightEdge > 0 ? Math.max(maxRightEdge, maxDocRightEdge + 24) : maxRightEdge) - 68;
+
+  // Index document placements by nodeId+layoutKey for fast lookup during XML render
   const docPlacementMap = new Map<string, typeof docPlacements[0]>();
   docPlacements.forEach((dp) => {
-    docPlacementMap.set(`${dp.nodeId}::${dp.idx}`, dp);
+    docPlacementMap.set(`${dp.nodeId}::${dp.layoutKey ?? dp.formName}`, dp);
   });
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -131,10 +216,8 @@ export function generateBPMNXML(
   const idSuffix = rowFilter !== undefined ? `_Row_${rowFilter}` : '';
   const totalHeight =
     rowFilter !== undefined
-      ? uniqueRoles.length * C.laneHeight
-      : numRows > 1
-      ? numRows * uniqueRoles.length * C.laneHeight + (numRows - 1) * C.rowSpacing
-      : uniqueRoles.length * C.laneHeight;
+      ? (laneGeometry.rows[rowFilter]?.rowHeight ?? uniqueRoles.length * C.laneHeight)
+      : laneGeometry.totalHeight;
 
   let xml = `<?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" 
@@ -258,29 +341,23 @@ export function generateBPMNXML(
     }
   });
 
-  // 2.5 Data objects and associations
+  // 2.5 Data objects and associations (Forms, Reports, and Contract Templates)
   renderNodes.forEach((node) => {
-    if (
-      node.type !== 'step' ||
-      !node.stepRef?.producesForm ||
-      node.bpmnShape !== 'task'
-    ) return;
+    if (node.type !== 'step' || node.bpmnShape !== 'task' || !node.stepRef) return;
+    const stepDocs = getStepDocuments(node.stepRef);
+    if (stepDocs.length === 0) return;
 
-    const forms =
-      node.stepRef.formNames && node.stepRef.formNames.length > 0
-        ? node.stepRef.formNames
-        : node.stepRef.formName
-        ? [node.stepRef.formName]
-        : ['Completed Form'];
-
-    forms.forEach((formName, idx) => {
-      const fullDisplayName = getFormDisplayName(formName, formsData);
+    stepDocs.forEach((doc, idx) => {
+      const layoutKey = getStepDocumentLayoutKey(doc);
+      const doId = getStepDocumentBpmnId(node.id, doc, idx);
+      const assocId = getStepDocumentAssocId(node.id, doc, idx);
+      const fullDisplayName = getFormDisplayName(layoutKey, formsData);
       const displayName = formatBPMNFormLabel(fullDisplayName);
-      const escapedFormName = escapeXml(displayName);
+      const escapedDocName = escapeXml(displayName);
       xml += `
-    <bpmn:dataObjectReference id="DataObjectRef_${node.id}_${idx}" name="${escapedFormName}" dataObjectRef="DataObject_${node.id}_${idx}" />
+    <bpmn:dataObjectReference id="${doId}" name="${escapedDocName}" dataObjectRef="DataObject_${node.id}_${idx}" />
     <bpmn:dataObject id="DataObject_${node.id}_${idx}" />
-    <bpmn:association id="DataOutputAssoc_${node.id}_${idx}" sourceRef="${node.id}" targetRef="DataObjectRef_${node.id}_${idx}" />`;
+    <bpmn:association id="${assocId}" sourceRef="${node.id}" targetRef="${doId}" />`;
     });
   });
 
@@ -303,13 +380,15 @@ export function generateBPMNXML(
 
   // 4. Lane shapes DI
   for (const r of renderRowSet) {
+    const rowGeom = laneGeometry.rows[r];
+    const rowOriginY = rowFilter !== undefined ? 0 : (laneGeometry.rowTops[r] ?? r * rowOffset);
     uniqueRoles.forEach((_, idx) => {
       const roleId = `Lane_Role_${idx}_Row_${r}`;
-      let yStart = r * rowOffset + idx * C.laneHeight;
-      if (rowFilter !== undefined) yStart -= rowFilter * rowOffset;
+      const yStart = rowOriginY + (rowGeom?.laneTops[idx] ?? idx * C.laneHeight);
+      const laneH = rowGeom?.laneHeights[idx] ?? C.laneHeight;
       xml += `
       <bpmndi:BPMNShape id="${roleId}_di" bpmnElement="${roleId}" isHorizontal="true">
-        <dc:Bounds x="150" y="${yStart}" width="${poolWidth - 30}" height="${C.laneHeight}" />
+        <dc:Bounds x="150" y="${yStart}" width="${poolWidth - 30}" height="${laneH}" />
       </bpmndi:BPMNShape>`;
     });
   }
@@ -342,24 +421,16 @@ export function generateBPMNXML(
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>`;
 
-    // Document shapes DI (from docPlacements)
-    if (
-      node.type === 'step' &&
-      node.stepRef?.producesForm &&
-      node.bpmnShape === 'task'
-    ) {
-      const forms =
-        node.stepRef.formNames && node.stepRef.formNames.length > 0
-          ? node.stepRef.formNames
-          : node.stepRef.formName
-          ? [node.stepRef.formName]
-          : ['Completed Form'];
-
-      forms.forEach((_, idx) => {
-        const dp = docPlacementMap.get(`${node.id}::${idx}`);
+    // Document shapes DI (from docPlacements: Forms, Reports, Contracts)
+    if (node.type === 'step' && node.bpmnShape === 'task' && node.stepRef) {
+      const stepDocs = getStepDocuments(node.stepRef);
+      stepDocs.forEach((doc, idx) => {
+        const layoutKey = getStepDocumentLayoutKey(doc);
+        const dp = docPlacementMap.get(`${node.id}::${layoutKey}`);
         if (!dp) return;
+        const doId = getStepDocumentBpmnId(node.id, doc, idx);
         xml += `
-      <bpmndi:BPMNShape id="DataObjectRef_${node.id}_${idx}_di" bpmnElement="DataObjectRef_${node.id}_${idx}">
+      <bpmndi:BPMNShape id="${doId}_di" bpmnElement="${doId}">
         <dc:Bounds x="${dp.x}" y="${dp.y}" width="36" height="50" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="${dp.labelX}" y="${dp.labelY}" width="${dp.labelW}" height="${dp.labelH}" />
@@ -428,26 +499,18 @@ export function generateBPMNXML(
   renderNodes.forEach((node) => {
     const pos = nodePositions.get(node.id);
 
-    if (
-      node.type === 'step' &&
-      node.stepRef?.producesForm &&
-      node.bpmnShape === 'task'
-    ) {
-      const forms =
-        node.stepRef.formNames && node.stepRef.formNames.length > 0
-          ? node.stepRef.formNames
-          : node.stepRef.formName
-          ? [node.stepRef.formName]
-          : ['Completed Form'];
-
-      forms.forEach((_, idx) => {
-        const dp = docPlacementMap.get(`${node.id}::${idx}`);
+    if (node.type === 'step' && node.bpmnShape === 'task' && node.stepRef) {
+      const stepDocs = getStepDocuments(node.stepRef);
+      stepDocs.forEach((doc, idx) => {
+        const layoutKey = getStepDocumentLayoutKey(doc);
+        const dp = docPlacementMap.get(`${node.id}::${layoutKey}`);
         if (!dp) return;
+        const assocId = getStepDocumentAssocId(node.id, doc, idx);
         const assocPoints = dp.waypoints && dp.waypoints.length >= 2
           ? dp.waypoints
           : [dp.waypointFrom, ...(dp.waypointMid ? [dp.waypointMid] : []), dp.waypointTo];
         xml += `
-      <bpmndi:BPMNEdge id="DataOutputAssoc_${node.id}_${idx}_di" bpmnElement="DataOutputAssoc_${node.id}_${idx}">
+      <bpmndi:BPMNEdge id="${assocId}_di" bpmnElement="${assocId}">
         ${assocPoints.map(wp => `<di:waypoint x="${Math.round(wp.x)}" y="${Math.round(wp.y)}" />`).join('\n        ')}
       </bpmndi:BPMNEdge>`;
       });

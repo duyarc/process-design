@@ -1,13 +1,17 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router';
-import type { Process } from '../types';
+import type { Process, ProcessReaderPreloadData, ProcessVersionSummary } from '../types';
 import {
   sanitizeLabel,
   to5SFileName,
   toFormSlug,
-  filterTrashedFormsFromSteps,
   normalizeCompactFormVersion
 } from '../utils/formUtils';
+import {
+  buildProcessDocumentsLookup,
+  extractWorkflowDocuments,
+  filterTrashedDocumentsFromSteps
+} from '../utils/processDocumentUtils';
 import { formatDateBySetting } from '../utils/dateFormatUtils';
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
@@ -23,24 +27,33 @@ import {
   Printer,
   Share2
 } from 'lucide-react';
-import { ShareProcessModal, type AttachedFormShareItem } from './common/ShareProcessModal';
+import type { AttachedFormShareItem } from './common/ShareProcessModal';
 import ProcessVersionsPopover from './process/ProcessVersionsPopover';
 import ProcessInfoSidebar from './process/ProcessInfoSidebar';
 import ProcessReaderFormsSidebar from './process/ProcessReaderFormsSidebar';
 import { generateBPMNXML, getNumRows } from '../utils/bpmnXmlGenerator';
 import { BpmnViewerComponent, type BpmnViewerRef } from './BpmnViewerComponent';
-import PrintBlankForm from './print/PrintBlankForm';
+
+const ShareProcessModal = lazy(() =>
+  import('./common/ShareProcessModal').then(m => ({ default: m.ShareProcessModal }))
+);
+const PrintBlankForm = lazy(() => import('./print/PrintBlankForm'));
 
 interface ProcessReaderProps {
   processId: string;
   onBack: () => void;
   onEdit: (id: string, tab?: 'description' | 'workflow' | 'form', formName?: string | null) => void;
   onOpenFormFiller?: (processId: string, formName: string, preloadedTemplate?: any) => void;
+  onOpenReportSubmissions?: (linkedFormId?: string, reportId?: string) => void;
+  onEditReport?: (reportId: string, linkedFormId?: string) => void;
+  onCreateContract?: (templateId: string) => void;
+  onEditContract?: (templateId: string, version?: string) => void;
   initialPrintFormName?: string | null;
   onClearPrintForm?: () => void;
   onSwitchVersion?: (id: string) => void;
   initialTriggerPrint?: boolean;
   isSharedView?: boolean;
+  preloadedData?: ProcessReaderPreloadData | null;
 }
 
 function parseProcessVersion(rawVersion?: string): { major: number; minor: number } {
@@ -56,25 +69,90 @@ function parseProcessVersion(rawVersion?: string): { major: number; minor: numbe
   return { major: 1, minor: 0 };
 }
 
+function sortProcessVersions(versions: ProcessVersionSummary[]): ProcessVersionSummary[] {
+  return [...versions].sort((a, b) => {
+    const aVer = parseFloat((a.version || '').replace(/[^0-9.]/g, '')) || 0;
+    const bVer = parseFloat((b.version || '').replace(/[^0-9.]/g, '')) || 0;
+    if (bVer !== aVer) return bVer - aVer;
+    const timeA = a.lastUpdated ? new Date(a.lastUpdated).getTime() : 0;
+    const timeB = b.lastUpdated ? new Date(b.lastUpdated).getTime() : 0;
+    return timeB - timeA;
+  });
+}
+
+function readSwrReaderSnapshot(processId: string): ProcessReaderPreloadData | null {
+  try {
+    const rawProcs = sessionStorage.getItem('swr_processes');
+    if (!rawProcs) return null;
+    const parsedProcs = JSON.parse(rawProcs);
+    if (!Array.isArray(parsedProcs)) return null;
+    const found = parsedProcs.find((p: Process) => p.id === processId);
+    if (!found) return null;
+    const pid = found.parentProcessId || found.id;
+    const siblings = parsedProcs.filter((p: Process) => p.parentProcessId === pid || p.id === pid);
+    let cachedForms: any[] = [];
+    const rawForms = sessionStorage.getItem('swr_forms');
+    if (rawForms) {
+      const parsedForms = JSON.parse(rawForms);
+      if (Array.isArray(parsedForms)) cachedForms = parsedForms;
+    }
+    let cachedReports: any[] = [];
+    const rawReports = sessionStorage.getItem('swr_reports');
+    if (rawReports) {
+      const parsedReports = JSON.parse(rawReports);
+      if (Array.isArray(parsedReports)) cachedReports = parsedReports;
+    }
+    return {
+      process: found,
+      allVersions: sortProcessVersions(siblings.length > 0 ? siblings : [found]),
+      allForms: cachedForms,
+      allReports: cachedReports
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const ProcessReader: React.FC<ProcessReaderProps> = ({
   processId,
   onBack,
   onEdit,
   onOpenFormFiller,
+  onOpenReportSubmissions,
+  onEditReport,
+  onCreateContract,
+  onEditContract,
   initialPrintFormName,
   onClearPrintForm,
   onSwitchVersion,
   initialTriggerPrint,
-  isSharedView = false
+  isSharedView = false,
+  preloadedData = null
 }) => {
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
+  const canViewContracts = !isSharedView && (hasPermission('view_contracts') || hasPermission('design_contracts') || hasPermission('create_contract'));
+  const canDesignContracts = !isSharedView && hasPermission('design_contracts');
+  const canCreateContract = !isSharedView && hasPermission('create_contract');
   const { dateFormat } = useSettings();
   const { showToast } = useToast();
 
-  const [process, setProcess] = useState<Process | null>(null);
-  const [allVersions, setAllVersions] = useState<Process[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialBoot] = useState<ProcessReaderPreloadData | null>(() => {
+    if (isSharedView) return null;
+    if (preloadedData?.process?.id === processId) return preloadedData;
+    return readSwrReaderSnapshot(processId);
+  });
+  const [process, setProcess] = useState<Process | null>(() => initialBoot?.process ?? null);
+  const [allVersions, setAllVersions] = useState<ProcessVersionSummary[]>(() =>
+    initialBoot?.allVersions
+      ? sortProcessVersions(initialBoot.allVersions)
+      : initialBoot?.process?.versions
+        ? sortProcessVersions(initialBoot.process.versions)
+        : initialBoot?.process
+          ? [initialBoot.process]
+          : []
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialBoot?.process);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   const [activeSidebar, setActiveSidebar] = useState<'left' | 'right' | null>(null);
@@ -88,9 +166,27 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
   const [printTemplateData, setPrintTemplateData] = useState<any | null>(null);
   const [isDirectPrint, setIsDirectPrint] = useState(false);
   const [printingFormId, setPrintingFormId] = useState<string | null>(null);
-  const [allForms, setAllForms] = useState<any[]>([]);
-  const [trashedFormIds, setTrashedFormIds] = useState<string[]>([]);
+  const [allForms, setAllForms] = useState<any[]>(() => initialBoot?.allForms ?? []);
+  const [allReports, setAllReports] = useState<any[]>(() => initialBoot?.allReports ?? []);
+  const [allContractTemplates, setAllContractTemplates] = useState<any[]>(() => {
+    if (!canViewContracts) return [];
+    if (Array.isArray(initialBoot?.allContractTemplates)) return initialBoot.allContractTemplates;
+    try {
+      const raw = sessionStorage.getItem('swr_contract_templates');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [trashedFormIds, setTrashedFormIds] = useState<string[]>(() => initialBoot?.trashedFormIds ?? []);
+  const [trashedReportIds, setTrashedReportIds] = useState<string[]>(() => initialBoot?.trashedReportIds ?? []);
+  const [trashedContractTemplateIds, setTrashedContractTemplateIds] = useState<string[]>(
+    () => initialBoot?.trashedContractTemplateIds ?? []
+  );
   const trashedFormIdSet = useMemo(() => new Set(trashedFormIds), [trashedFormIds]);
+  const trashedReportIdSet = useMemo(() => new Set(trashedReportIds), [trashedReportIds]);
+  const trashedContractTemplateIdSet = useMemo(() => new Set(trashedContractTemplateIds), [trashedContractTemplateIds]);
 
   const toggleLeftSidebar = () => setActiveSidebar(prev => (prev === 'left' ? null : 'left'));
   const toggleRightSidebar = () => setActiveSidebar(prev => (prev === 'right' ? null : 'right'));
@@ -107,62 +203,39 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     };
   }, [process?.title]);
 
-  const formsLookup = useMemo(() => {
-    const lookup: Record<string, { formTitle?: string; formName?: string }> = {};
-    if (allForms && Array.isArray(allForms)) {
-      allForms.forEach((f: any) => {
-        const fid = f.form_id || f.id;
-        if (fid) {
-          lookup[fid] = { formTitle: f.form_title || f.title || f.name };
-        }
-      });
-    }
-    if (process?.workflowFormsData) {
-      Object.entries(process.workflowFormsData).forEach(([fid, val]: [string, any]) => {
-        lookup[fid] = {
-          ...lookup[fid],
-          formTitle: val?.formTitle || val?.form_title || lookup[fid]?.formTitle,
-          formName: val?.formName || lookup[fid]?.formName
-        };
-      });
-    }
-    return lookup;
-  }, [allForms, process?.workflowFormsData]);
-
-  const visibleSteps = useMemo(
-    () => filterTrashedFormsFromSteps(process?.steps || [], trashedFormIdSet),
-    [process?.steps, trashedFormIdSet]
+  const formsLookup = useMemo(
+    () => buildProcessDocumentsLookup(allForms, process?.workflowFormsData, allReports, allContractTemplates),
+    [allForms, process?.workflowFormsData, allReports, allContractTemplates]
   );
 
-  // Calculate workflow output forms (excluding trashed forms)
-  const workflowForms = useMemo(() => {
-    const list: string[] = [];
-    visibleSteps.forEach((s: any) => {
-      if (s.bpmnShape === 'task' && s.producesForm) {
-        const names = s.formNames && s.formNames.length > 0
-          ? s.formNames.map((n: string) => n.trim()).filter(Boolean)
-          : (s.formName ? [s.formName.trim()] : []);
-        names.forEach((name: string) => {
-          if (!trashedFormIdSet.has(name) && !list.includes(name)) {
-            list.push(name);
-          }
-        });
-      }
-    });
-    return list;
-  }, [visibleSteps, trashedFormIdSet]);
+  const visibleSteps = useMemo(
+    () =>
+      filterTrashedDocumentsFromSteps(process?.steps || [], {
+        forms: trashedFormIdSet,
+        reports: trashedReportIdSet,
+        contractTemplates: trashedContractTemplateIdSet
+      }),
+    [process?.steps, trashedFormIdSet, trashedReportIdSet, trashedContractTemplateIdSet]
+  );
 
-  // Open right Forms sidebar automatically on desktop when forms are linked
+  const workflowDocuments = useMemo(() => extractWorkflowDocuments(visibleSteps), [visibleSteps]);
+
+  const workflowForms = useMemo(
+    () => workflowDocuments.filter((d) => d.type === 'form').map((d) => d.id),
+    [workflowDocuments]
+  );
+
+  // Open right Documents sidebar automatically on desktop when documents are linked
   useEffect(() => {
     if (!loading && process && hasAutoOpenedSidebarRef.current !== process.id) {
       hasAutoOpenedSidebarRef.current = process.id;
-      if (workflowForms.length > 0 && window.innerWidth >= 1024) {
+      if (workflowDocuments.length > 0 && window.innerWidth >= 1024) {
         setActiveSidebar('right');
       } else {
         setActiveSidebar(null);
       }
     }
-  }, [loading, process, workflowForms.length]);
+  }, [loading, process, workflowDocuments.length]);
 
   const modalAttachedForms: AttachedFormShareItem[] = useMemo(() => {
     const list: AttachedFormShareItem[] = [];
@@ -199,7 +272,8 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     if (isSharedView) {
       navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
     } else if (onOpenFormFiller) {
-      onOpenFormFiller(process?.id || processId, targetFormId, liveForm || formData);
+      const preloadedTemplate = liveForm?.layout_blocks ? liveForm : (formData?.layoutBlocks ? formData : undefined);
+      onOpenFormFiller(process?.id || processId, targetFormId, preloadedTemplate);
     } else {
       navigate('/f/' + slug + '?fromProcess=' + encodeURIComponent(process?.id || processId));
     }
@@ -302,87 +376,133 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     }
   };
 
-  const fetchFormsList = async () => {
-    try {
-      const [res, trashRes] = await Promise.all([
-        fetch('/api/forms'),
-        fetch('/api/trash/ids').catch(() => null)
-      ]);
-      if (res.ok) {
-        const data = await res.json();
-        setAllForms(data);
-      }
-      if (trashRes && trashRes.ok) {
-        const trashData = await trashRes.json();
-        setTrashedFormIds(Array.isArray(trashData.forms) ? trashData.forms : []);
-      }
-    } catch (err) {
-      console.error('Error fetching forms list:', err);
-    }
-  };
-
-  const handleDownloadPdf = async (pdfKey: string) => {
-    try {
-      const res = await fetch(`/api/storage/download-url?key=${encodeURIComponent(pdfKey)}`);
-      if (!res.ok) throw new Error('Failed to get download URL');
-      const { downloadUrl } = await res.json();
-      window.open(downloadUrl, '_blank');
-    } catch (err) {
-      console.error(err);
-      showToast('Failed to load PDF attachment.', 'error');
-    }
-  };
-
-  const fetchProcess = async () => {
-    try {
-      setLoading(true);
-      if (isSharedView) {
-        const res = await fetch('/api/processes/resolve/' + encodeURIComponent(processId));
-        if (!res.ok) throw new Error('Failed to fetch process');
-        const data = await res.json();
-        if (data.exists && data.process) {
-          setProcess(data.process);
-          setAllVersions([data.process]);
-          if (data.allForms) {
-            setAllForms(data.allForms);
-          }
-          if (Array.isArray(data.trashedFormIds)) {
-            setTrashedFormIds(data.trashedFormIds);
-          }
-        } else {
-          onBack();
-        }
-      } else {
-        const res = await fetch('/api/processes');
-        if (!res.ok) throw new Error('Failed to fetch');
-        const list: Process[] = await res.json();
-        const found = list.find(p => p.id === processId);
-        if (found) {
-          setProcess(found);
-          const pid = found.parentProcessId || found.id;
-          const siblings = list.filter(p => p.parentProcessId === pid || p.id === pid);
-          siblings.sort((a, b) => {
-            const aVer = parseFloat(a.version.replace(/[^0-9.]/g, '')) || 0;
-            const bVer = parseFloat(b.version.replace(/[^0-9.]/g, '')) || 0;
-            return bVer - aVer;
-          });
-          setAllVersions(siblings);
-        } else {
-          onBack();
-        }
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    Promise.all([fetchProcess(), fetchFormsList()]);
+    let active = true;
+
+    const loadProcessData = async () => {
+      let hydratedLocally = false;
+      try {
+        if (isSharedView) {
+          setLoading(true);
+          const res = await fetch('/api/processes/resolve/' + encodeURIComponent(processId));
+          if (!active) return;
+          if (!res.ok) throw new Error('Failed to fetch process');
+          const data = await res.json();
+          if (!active) return;
+          if (data.exists && data.process) {
+            setProcess(data.process);
+            setAllVersions([data.process]);
+            if (data.allForms) setAllForms(data.allForms);
+            if (Array.isArray(data.allReports)) setAllReports(data.allReports);
+            if (Array.isArray(data.allContractTemplates)) setAllContractTemplates(data.allContractTemplates);
+            if (Array.isArray(data.trashedFormIds)) setTrashedFormIds(data.trashedFormIds);
+            if (Array.isArray(data.trashedReportIds)) setTrashedReportIds(data.trashedReportIds);
+            if (Array.isArray(data.trashedContractTemplateIds)) setTrashedContractTemplateIds(data.trashedContractTemplateIds);
+          } else {
+            onBack();
+          }
+          return;
+        }
+
+        const localSnapshot =
+          preloadedData?.process?.id === processId
+            ? preloadedData
+            : readSwrReaderSnapshot(processId);
+
+        if (localSnapshot?.process) {
+          hydratedLocally = true;
+          setProcess(localSnapshot.process);
+          const initialVers = localSnapshot.allVersions ?? localSnapshot.process.versions ?? [localSnapshot.process];
+          setAllVersions(sortProcessVersions(initialVers));
+          if (Array.isArray(localSnapshot.allForms)) setAllForms(localSnapshot.allForms);
+          if (Array.isArray(localSnapshot.allReports)) setAllReports(localSnapshot.allReports);
+          if (canViewContracts && Array.isArray(localSnapshot.allContractTemplates)) setAllContractTemplates(localSnapshot.allContractTemplates);
+          if (Array.isArray(localSnapshot.trashedFormIds)) setTrashedFormIds(localSnapshot.trashedFormIds);
+          if (Array.isArray(localSnapshot.trashedReportIds)) setTrashedReportIds(localSnapshot.trashedReportIds);
+          if (Array.isArray(localSnapshot.trashedContractTemplateIds)) setTrashedContractTemplateIds(localSnapshot.trashedContractTemplateIds);
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
+
+        const [procRes, formsRes, reportsRes, contractsRes, trashRes] = await Promise.all([
+          fetch(`/api/processes/${encodeURIComponent(processId)}`),
+          fetch('/api/forms?fields=list'),
+          fetch('/api/reports?fields=list').catch(() => null),
+          canViewContracts ? fetch('/api/contracts/templates?fields=list').catch(() => null) : Promise.resolve(null),
+          fetch('/api/trash/ids').catch(() => null)
+        ]);
+        if (!active) return;
+
+        const [procData, formsData, reportsData, contractsData, trashData] = await Promise.all([
+          procRes.ok ? procRes.json() : null,
+          formsRes.ok ? formsRes.json() : null,
+          reportsRes && reportsRes.ok ? reportsRes.json() : null,
+          contractsRes && contractsRes.ok ? contractsRes.json() : null,
+          trashRes && trashRes.ok ? trashRes.json() : null
+        ]);
+        if (!active) return;
+
+        if (Array.isArray(formsData)) {
+          setAllForms(formsData);
+          try { sessionStorage.setItem('swr_forms', JSON.stringify(formsData)); } catch (_) {}
+        }
+        if (Array.isArray(reportsData)) {
+          setAllReports(reportsData);
+          try { sessionStorage.setItem('swr_reports', JSON.stringify(reportsData)); } catch (_) {}
+        }
+        if (Array.isArray(contractsData)) {
+          setAllContractTemplates(contractsData);
+          try { sessionStorage.setItem('swr_contract_templates', JSON.stringify(contractsData)); } catch (_) {}
+        }
+        if (trashData) {
+          if (Array.isArray(trashData.forms)) setTrashedFormIds(trashData.forms);
+          if (Array.isArray(trashData.reports)) setTrashedReportIds(trashData.reports);
+          if (Array.isArray(trashData.contractTemplates)) setTrashedContractTemplateIds(trashData.contractTemplates);
+        }
+
+        const resolvedProc: Process | null = procData || (hydratedLocally ? localSnapshot?.process ?? null : null);
+        if (resolvedProc) {
+          setProcess(resolvedProc);
+          if (Array.isArray(resolvedProc.versions) && resolvedProc.versions.length > 0) {
+            setAllVersions(sortProcessVersions(resolvedProc.versions));
+          } else if (procData) {
+            setAllVersions(prev => (prev.length > 0 ? prev : [resolvedProc]));
+          }
+
+          if (procData) {
+            try {
+              const rawProcs = sessionStorage.getItem('swr_processes');
+              if (rawProcs) {
+                const parsed = JSON.parse(rawProcs);
+                if (Array.isArray(parsed)) {
+                  const procEntry = { ...procData };
+                  delete procEntry.versions;
+                  const idx = parsed.findIndex((p: any) => p.id === procData.id);
+                  const next = idx >= 0
+                    ? parsed.map((p: any, i: number) => (i === idx ? { ...p, ...procEntry } : p))
+                    : [...parsed, procEntry];
+                  sessionStorage.setItem('swr_processes', JSON.stringify(next));
+                }
+              }
+            } catch (_) {}
+          }
+        } else {
+          onBack();
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void loadProcessData();
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processId]);
+  }, [processId, isSharedView]);
 
   useEffect(() => {
     const loadPrintTemplate = async () => {
@@ -440,17 +560,43 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
     window.print();
   };
 
+  const handleDownloadPdf = async (pdfKey: string) => {
+    try {
+      const res = await fetch(`/api/storage/download-url?key=${encodeURIComponent(pdfKey)}`);
+      if (!res.ok) throw new Error('Failed to get download URL');
+      const { downloadUrl } = await res.json();
+      window.open(downloadUrl, '_blank');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to load PDF attachment.', 'error');
+    }
+  };
+
+  const numFlowchartRows = useMemo(
+    () => (process ? getNumRows(visibleSteps, process.roles) : 0),
+    [process, visibleSteps]
+  );
+
+  const rowXmls = useMemo(() => {
+    if (!process || numFlowchartRows <= 0) return [];
+    return Array.from({ length: numFlowchartRows }, (_, r) =>
+      generateBPMNXML(visibleSteps, process.title, process.roles || [], r, formsLookup)
+    );
+  }, [process, numFlowchartRows, visibleSteps, formsLookup]);
+
   if (printTemplateData) {
     return (
-      <PrintBlankForm
-        template={printTemplateData}
-        onClose={() => {
-          setPrintTemplateData(null);
-          if (isDirectPrint) {
-            onBack();
-          }
-        }}
-      />
+      <Suspense fallback={null}>
+        <PrintBlankForm
+          template={printTemplateData}
+          onClose={() => {
+            setPrintTemplateData(null);
+            if (isDirectPrint) {
+              onBack();
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -501,7 +647,6 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
   const status = process.status || 'Active';
   const { major, minor } = parseProcessVersion(process.version);
   const normalizedVerDisplay = `v${major}.${minor}`;
-  const numFlowchartRows = getNumRows(visibleSteps, process.roles);
 
   const getPrintVersionLabel = (proc: Process) => {
     const parsed = parseProcessVersion(proc.version);
@@ -761,6 +906,8 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
                 className="header-icon-btn"
                 title="Edit"
                 aria-label="Edit"
+                onMouseEnter={() => { void import('./ProcessEditor'); }}
+                onFocus={() => { void import('./ProcessEditor'); }}
                 onClick={() => onEdit(process.id)}
               >
                 <Edit2 size={15} />
@@ -781,8 +928,8 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
             <button
               type="button"
               className={`header-icon-btn ${activeSidebar === 'right' ? 'header-icon-btn--active' : ''}`}
-              title={activeSidebar === 'right' ? 'Hide Forms' : `Forms (${workflowForms.length})`}
-              aria-label="Toggle Forms sidebar"
+              title={activeSidebar === 'right' ? 'Hide Documents' : `Documents (${workflowDocuments.length})`}
+              aria-label="Toggle Documents sidebar"
               aria-pressed={activeSidebar === 'right'}
               onClick={toggleRightSidebar}
             >
@@ -849,8 +996,7 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
             </div>
 
             {/* 2. Flowchart Hero Sheet(s) */}
-            {Array.from({ length: numFlowchartRows }).map((_, r) => {
-              const rowXml = generateBPMNXML(visibleSteps, process.title, process.roles || [], r, formsLookup);
+            {rowXmls.map((rowXml, r) => {
               return (
                 <div
                   key={r}
@@ -917,31 +1063,60 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
               );
             })}
 
-            {/* 3. Print-Only Attached Forms Reference Table (since Forms live in Right Sidebar on screen) */}
-            {workflowForms.length > 0 && (
+            {/* 3. Print-Only Attached Documents Reference Table */}
+            {workflowDocuments.length > 0 && (
               <div className="print-only sop-print-card full-width" style={{ marginTop: '8px' }}>
                 <h3 style={{ margin: '0 0 6px 0', fontSize: '9.5pt', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                  Attached Forms ({workflowForms.length})
+                  Attached Documents ({workflowDocuments.length})
                 </h3>
                 <table>
                   <thead>
                     <tr>
-                      <th style={{ width: '20%', textAlign: 'left' }}>Form ID</th>
-                      <th style={{ width: '66%', textAlign: 'left' }}>Form Title</th>
+                      <th style={{ width: '14%', textAlign: 'left' }}>Type</th>
+                      <th style={{ width: '20%', textAlign: 'left' }}>Document ID</th>
+                      <th style={{ width: '52%', textAlign: 'left' }}>Title</th>
                       <th style={{ width: '14%', textAlign: 'left' }}>Version</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {workflowForms.map(formId => {
-                      const formData = (process.workflowFormsData || {})[formId] || {};
-                      const liveForm = allForms
-                        .filter(f => f.form_id === formId || f.form_name === formId || f.form_title === formId || (formData.formId && f.form_id === formData.formId))
-                        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
-                      const displayName = formData.formTitle || liveForm?.form_title || liveForm?.form_name || formId;
-                      const verLabel = normalizeCompactFormVersion(liveForm ? liveForm.version : formData.version);
+                    {workflowDocuments.map((doc) => {
+                      if (doc.type === 'form') {
+                        const formData = (process.workflowFormsData || {})[doc.id] || {};
+                        const liveForm = allForms
+                          .filter(f => f.form_id === doc.id || f.form_name === doc.id || f.form_title === doc.id || (formData.formId && f.form_id === formData.formId))
+                          .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())[0];
+                        const displayName = formData.formTitle || liveForm?.form_title || liveForm?.form_name || doc.id;
+                        const verLabel = normalizeCompactFormVersion(liveForm ? liveForm.version : formData.version);
+                        return (
+                          <tr key={`form:${doc.id}`}>
+                            <td>Form</td>
+                            <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{doc.id}</td>
+                            <td>{displayName}</td>
+                            <td style={{ fontFamily: 'monospace' }}>{verLabel}</td>
+                          </tr>
+                        );
+                      }
+                      if (doc.type === 'report') {
+                        const matchedReport = allReports.find((r: any) => (r.reportId || r.report_id) === doc.id);
+                        const displayName = matchedReport?.reportTitle || matchedReport?.report_title || doc.id;
+                        const verLabel = normalizeCompactFormVersion(matchedReport?.version);
+                        return (
+                          <tr key={`report:${doc.id}`}>
+                            <td>Report</td>
+                            <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{doc.id}</td>
+                            <td>{displayName}</td>
+                            <td style={{ fontFamily: 'monospace' }}>{verLabel}</td>
+                          </tr>
+                        );
+                      }
+                      const candidates = allContractTemplates.filter((c: any) => (c.templateId || c.template_id) === doc.id);
+                      const matchedContract = candidates.find((c: any) => c.status === 'ACTIVE') || candidates[0];
+                      const displayName = matchedContract?.name || doc.id;
+                      const verLabel = normalizeCompactFormVersion(matchedContract?.version);
                       return (
-                        <tr key={formId}>
-                          <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{formId}</td>
+                        <tr key={`contract:${doc.id}`}>
+                          <td>Contract</td>
+                          <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{doc.id}</td>
                           <td>{displayName}</td>
                           <td style={{ fontFamily: 'monospace' }}>{verLabel}</td>
                         </tr>
@@ -1012,16 +1187,24 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
         <ProcessReaderFormsSidebar
           isOpen={activeSidebar === 'right'}
           onClose={closeSidebars}
-          workflowForms={workflowForms}
+          workflowDocuments={workflowDocuments}
           workflowFormsData={process.workflowFormsData || {}}
           allForms={allForms}
+          allReports={allReports}
+          allContractTemplates={allContractTemplates}
           isSharedView={isSharedView}
           canDesignDocument={hasPermission('design_document')}
+          canDesignContracts={canDesignContracts}
+          canCreateContract={canCreateContract}
           printingFormId={printingFormId}
           onFillForm={handleFillForm}
           onEditForm={(formId) => onEdit(processId, 'form', formId)}
           onPrintForm={handlePrintForm}
           onDownloadPdf={handleDownloadPdf}
+          onOpenReportSubmissions={onOpenReportSubmissions}
+          onEditReport={onEditReport}
+          onCreateContract={onCreateContract}
+          onEditContract={onEditContract}
         />
       </div>
 
@@ -1048,15 +1231,17 @@ export const ProcessReader: React.FC<ProcessReaderProps> = ({
       )}
 
       {isShareModalOpen && process && (
-        <ShareProcessModal
-          isOpen={isShareModalOpen}
-          onClose={() => setIsShareModalOpen(false)}
-          processId={process.id}
-          processTitle={process.title}
-          initialIsPublic={process.is_public === true || (process as any).isPublic === true}
-          attachedForms={modalAttachedForms}
-          onSaveShareSettings={handleSaveShareSettings}
-        />
+        <Suspense fallback={null}>
+          <ShareProcessModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            processId={process.id}
+            processTitle={process.title}
+            initialIsPublic={process.is_public === true || (process as any).isPublic === true}
+            attachedForms={modalAttachedForms}
+            onSaveShareSettings={handleSaveShareSettings}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import type { ProcessStep } from '../../types';
+import type { ProcessStep, StepDocumentType } from '../../types';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal types used across BPMN auto-layout sub-modules.
@@ -88,6 +88,30 @@ export interface DocumentPlacement {
   waypointTo: { x: number; y: number };
   /** Optional full orthogonal waypoint path (takes precedence over waypointFrom/Mid/To when present) */
   waypoints?: { x: number; y: number }[];
+  /** Chosen side relative to host task */
+  side?: 'left' | 'right' | 'top' | 'bottom';
+  /** Document classification & namespaced layout key */
+  docType?: StepDocumentType;
+  layoutKey?: string;
+}
+
+/**
+ * Per-row lane Y offsets and dynamic heights after accommodating top/bottom documents.
+ */
+export interface LaneRowGeometry {
+  laneTops: number[];
+  laneHeights: number[];
+  laneExtraTops: number[];
+  rowHeight: number;
+}
+
+/**
+ * Complete multi-row pool geometry map computed by nodePositioner.buildLaneGeometry.
+ */
+export interface LaneGeometryMap {
+  rows: LaneRowGeometry[];
+  rowTops: number[];
+  totalHeight: number;
 }
 
 /**
