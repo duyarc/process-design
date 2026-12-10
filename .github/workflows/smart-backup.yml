@@ -106,9 +106,11 @@ jobs:
             --if-exists \
             > db_raw.sql
 
-          CURRENT_HASH=$({ grep -v '^--' db_raw.sql || true; } | sha256sum | awk '{print $1}')
+          CURRENT_HASH=$({ grep -vE '^(--|\\restrict |\\unrestrict )' db_raw.sql || true; } | sha256sum | awk '{print $1}')
           PREVIOUS_HASH=$(rclone cat "r2-backup:${R2_BACKUP_BUCKET_NAME}/db/latest.sha256" 2>/dev/null | tr -d '[:space:]' || true)
 
+          echo "Current hash:  $CURRENT_HASH"
+          echo "Previous hash: $PREVIOUS_HASH"
           echo "current_hash=$CURRENT_HASH" >> "$GITHUB_OUTPUT"
           echo "previous_hash=$PREVIOUS_HASH" >> "$GITHUB_OUTPUT"
 

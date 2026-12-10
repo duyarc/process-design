@@ -78,7 +78,9 @@ function unpackArchive(archivePath) {
 
   const sqlText = sqlBuf.toString('utf8');
   const lines = sqlText.split(/\r?\n/);
-  const deterministicLines = lines.filter((line) => !line.startsWith('--'));
+  const deterministicLines = lines.filter(
+    (line) => !line.startsWith('--') && !line.startsWith('\\restrict ') && !line.startsWith('\\unrestrict ')
+  );
   const contentHash = crypto.createHash('sha256').update(deterministicLines.join('\n')).digest('hex');
 
   const createTableCount = (sqlText.match(/CREATE TABLE\b/gi) || []).length;
