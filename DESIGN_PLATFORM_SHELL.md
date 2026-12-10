@@ -9,7 +9,7 @@
 | **Module Name** | Platform Shell |
 | **Status** | Active Development |
 | **Document Version** | 1.2 |
-| **Verified At Commit** | (2026-12-08) — `FormBuilderRoute` (`/forms/:formId/edit` promoted to direct edge-to-edge fullscreen shell bypassing `ProcessEditor`), `Dashboard` `Edit` hover `prefetchFormBuilderChunk`/`prefetchFormTemplate`, `BPMNGuide` `React.lazy` split, `ToastContext` variants, and `SystemTrashView` verified against source |
+| **Verified At Commit** | (2026-12-10) — Global `installAuthFetchInterceptor()` (`src/utils/authHeaders.ts`, wired in `src/main.tsx`) + `auth:session-expired` auto-logout listener in `AuthContext.tsx`, `FormBuilderRoute`, `Dashboard` hover prefetch, `BPMNGuide` lazy split, `ToastContext`, and `SystemTrashView` verified against source |
 
 ### Quick File Index
 
@@ -27,7 +27,7 @@
 | [`src/hooks/useAutoSave.ts`](src/hooks/useAutoSave.ts) | Unified debounced auto-save state machine (`useAutoSave`, `AUTO_SAVE_SKIPPED`) supporting both event (`markDirty`) and snapshot-diff (`snapshot`) editors with race-free serialization and `flushBeforeAction` |
 | [`src/components/common/AutoSaveButton.tsx`](src/components/common/AutoSaveButton.tsx) | Shared `32×32px` `[💾↻]` `.header-icon-btn` Auto-Save + manual save trigger (`Ctrl+S` / `Cmd+S`, optional `shortcutEnabled` & `errorMessage`) used across all 5 builders |
 | [`src/utils/routeUtils.ts`](src/utils/routeUtils.ts) | Pure URL helpers (`sanitizeRedirectPath`, `buildLoginUrl`, `buildFormFillPath`, `buildFormEditPath`) |
-| [`src/utils/authHeaders.ts`](src/utils/authHeaders.ts) | JWT Authorization header helper (`getAuthHeaders`) prioritizing `sessionStorage` demo JWTs over `localStorage` user tokens |
+| [`src/utils/authHeaders.ts`](src/utils/authHeaders.ts) | JWT Authorization helper (`getAuthHeaders`) and global same-origin `/api/*` fetch interceptor (`installAuthFetchInterceptor`) dispatching `auth:session-expired` on invalid/expired JWTs |
 | [`src/utils/dateFormatUtils.ts`](src/utils/dateFormatUtils.ts) | Pure workspace date formatting, calendar validation, and progressive masking (`SystemDateFormat`, `formatDateBySetting`, `parseDisplayDateToIso`, `autoMaskDateInput`) |
 | [`src/context/SettingsContext.tsx`](src/context/SettingsContext.tsx) | React context (`SettingsProvider`, `useSettings`) syncing workspace `dateFormat` and `standardizeContractFooter` with `/api/settings` and `localStorage` |
 | [`src/components/common/DateInput.tsx`](src/components/common/DateInput.tsx) | Shared locale-independent `DateInput` displaying/masking in configured `dateFormat` while storing ISO `YYYY-MM-DD` and exposing a native calendar picker trigger |
@@ -36,7 +36,7 @@
 | [`src/components/common/SystemTrashView.tsx`](src/components/common/SystemTrashView.tsx) | Unified system-wide Recycle Bin table with entity filters, 1-click restore, and Admin-only permanent delete |
 | [`src/components/LoginPage.tsx`](src/components/LoginPage.tsx) | Authentication UI (Credentials & Google OAuth) |
 | [`src/components/UserManagement.tsx`](src/components/UserManagement.tsx) | English `Administration` workspace (`Users`, `Roles & Permissions` in chronological order, and Admin-only module-grouped `Demo Links` toggle/copy/rotate) |
-| [`src/context/AuthContext.tsx`](src/context/AuthContext.tsx) | Auth logic, JWT storage, RBAC definitions |
+| [`src/context/AuthContext.tsx`](src/context/AuthContext.tsx) | Auth logic, JWT storage, `auth:session-expired` auto-logout handler, RBAC definitions |
 
 > **Update rule:** Whenever any of the above files is modified in a session, update
 > the "Verified At Commit" field and add an entry to the [Change Log](#8-change-log) at the
@@ -222,7 +222,7 @@ Self-contained component. Relies entirely on `useAuth()` to get the current list
 
 | Issue | Impact | Notes |
 |---|---|---|
-| **Passwords handled in plain text in UI** | Security risk | `User` interface expects `password`. When editing users, the password is submitted. |
+| **Passwords omitted from `GET /api/users` and hashed server-side** | Minimal exposure | Passwords are stored and verified with salted `scrypt` in `server.cjs`; UI only sends an optional password string on account creation or explicit password reset. |
 | **Roles are hardcoded** | Extensibility limit | `RolePermissionsMatrix` is defined statically in `AuthContext.tsx`. Creating new roles requires a code change. |
 
 ---
@@ -237,7 +237,6 @@ lives in `git log`; run `git show <commit>` for the full diff of any entry below
 | 2026-12-07 | `CURRENT` | **Workspace `Standardize Word footer` Toggle (`SettingsContext`, `UserManagement`, `server.cjs`):** Extended `workspace_settings` and `SettingsContext` with `standardizeContractFooter` (default `true`, partial-merge `PUT /api/settings`), surfacing a clean second hairline row (`role="switch"`) inside `Administration → General`. |
 | 2026-12-08 | `CURRENT` | **Shared Auto-Save & Unified Header `[←] [💾↻]` (`useAutoSave`, `common/AutoSaveButton`, `WorkspaceRoutes`):** Extracted `useAutoSave` + `common/AutoSaveButton` into Platform Shell, migrated all 5 builders (`ContractBuilder`, `ContractFiller`, `FormBuilder`, `ReportBuilder`, `ProcessEditor`), and suppressed toast spam on silent auto-save callbacks in `ProcessEditorRoute` & `ReportBuilderRoute`. |
 | 2026-12-08 | `CURRENT` | **Edge-to-Edge Studio Route Parity (`router.tsx`, `WorkspaceRoutes.tsx`, `ProcessEditor`):** Promoted `/processes/new` and `/processes/:processId/edit` out of `AppLayout` into fullscreen authoring routes matching Contracts/Reports and wired `onPreview` navigation. |
-| 2026-12-04 | `CURRENT` | **Top-Level `Workspace` / `Master Data` Header Navigation (`SystemTrashView.tsx`):** Added `master_list` / `master_record` entity support in `SystemTrashView`. |
 | 2026-12-04 | `CURRENT` | **`Contracts` Dashboard Tab & `ContractBuilder` Overlay (`Dashboard.tsx`, `SystemTrashView.tsx`):** Added 4th segmented tab `Contracts`, lazy-loaded `ContractBuilder`, and `contract_template` Trash support. |
 | 2026-12-05 | `CURRENT` | **Consolidate `Master Data` inside `Contracts` Tab (`Dashboard.tsx`, `DashboardToolbar.tsx`, `MasterDataHub.tsx`):** Embedded `MasterDataHub` (`isEmbedded`) inside `Dashboard`'s `Contracts` tab with `[ Templates | Master Data ]` sub-tabs and contextual CTA. |
 | 2026-12-05 | `CURRENT` | **URL-Based Routing (`router.tsx`, `routes/*`, `routeUtils.ts`, `ToastContext`, `useUnsavedNavigationGuard`, `App.tsx`, `Dashboard.tsx`, `LoginPage.tsx`):** Replaced `PageId` state routing with `react-router` Data Mode (`createBrowserRouter` + `RouterProvider`), `<Link>` multi-tab navigation, `?redirect=` auth preservation, `location.state` preload/print handoff, and `useBlocker` + `ConfirmModal` unsaved guards. |
@@ -249,3 +248,4 @@ lives in `git log`; run `git show <commit>` for the full diff of any entry below
 | 2026-12-08 | `CURRENT` | **Process View Fullscreen Studio Route Promotion (`router.tsx`, `PublicRoutes.tsx`):** Moved `/processes/:processId` out of `AppLayout` into fullscreen studio routes alongside `ProcessEditor` and Contracts, and removed the redundant `.app-container` wrapper around `SharedProcessRoute` (`/p/:slug`). |
 | 2026-12-08 | `CURRENT` | **Lazy-Load `BPMNGuide` in Shell (`Dashboard.tsx`):** Converted `BPMNGuide` to `React.lazy` + `<Suspense>` so `bpmn-js/lib/Viewer` and its stylesheets stay isolated from the root `index` bundle. |
 | 2026-12-08 | `CURRENT` | **Direct `FormBuilderRoute` & Form Prefetch (`WorkspaceRoutes.tsx`, `router.tsx`, `Dashboard.tsx`):** Added standalone `FormBuilderRoute` loading `FormBuilder` directly (prefetching `formCache` + `?fields=form-context` + `PATCH /api/processes/:id/unlink-form`) for `/forms/:formId/edit` without mounting `ProcessEditor`, and added hover prefetch on Dashboard form `Edit` menu trigger. |
+| 2026-12-10 | `CURRENT` | **Global Same-Origin API Auth Interceptor & Session Expiry (`authHeaders.ts`, `main.tsx`, `AuthContext.tsx`):** Added `installAuthFetchInterceptor()` attaching `Authorization: Bearer` tokens strictly to same-origin `/api/*` requests (skipping R2/external URLs & public auth routes) and clearing local/demo sessions upon `401` `TOKEN_EXPIRED` / `INVALID_TOKEN` / `ACCOUNT_INACTIVE` (`auth:session-expired`). |

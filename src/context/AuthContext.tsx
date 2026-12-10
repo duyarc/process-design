@@ -219,6 +219,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => { active = false; };
   }, [currentUser, isDemoSession, hydrateMatrixFromServer, clearDemoStorage]);
 
+  // Auto-logout when backend rejects an expired, forged, or deactivated JWT
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      try {
+        if (sessionStorage.getItem('demo_jwt_token')) {
+          clearDemoStorage();
+          setCurrentUser(null);
+          return;
+        }
+        localStorage.removeItem('jwt_token');
+        localStorage.removeItem('currentUser');
+      } catch {
+        // ignore storage errors
+      }
+      setCurrentUser(null);
+    };
+    window.addEventListener('auth:session-expired', handleSessionExpired);
+    return () => window.removeEventListener('auth:session-expired', handleSessionExpired);
+  }, [clearDemoStorage]);
+
   // Fetch users when logged in as real admin or supervisor
   useEffect(() => {
     if (isDemoSession) {

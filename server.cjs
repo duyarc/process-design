@@ -18,7 +18,79 @@ const PORT = process.env.PORT || 3001;
 const CSV_PATH = path.join(__dirname, 'data', 'processes.csv');
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
-const JWT_SECRET = process.env.JWT_SECRET || 'process_optimization_secure_jwt_secret_key_2026';
+const JWT_SECRET = (() => {
+  const envSecret = typeof process.env.JWT_SECRET === 'string' ? process.env.JWT_SECRET.trim() : '';
+  if (envSecret) return envSecret;
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET environment variable is required in production.');
+  }
+  console.warn('[SECURITY] JWT_SECRET not set — generating ephemeral local dev secret (tokens reset on restart).');
+  return crypto.randomBytes(32).toString('hex');
+})();
+
+const PASSWORD_HASH_PREFIX = 'scrypt$';
+let legacyPasswordMigrationPromise = null;
+
+function hashPassword(plainPassword) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(plainPassword), salt, 64).toString('hex');
+  return `${PASSWORD_HASH_PREFIX}${salt}$${derived}`;
+}
+
+function verifyPassword(plainPassword, storedPassword) {
+  if (typeof plainPassword !== 'string' || !plainPassword || typeof storedPassword !== 'string' || !storedPassword) {
+    return { valid: false, needsUpgrade: false };
+  }
+  if (storedPassword.startsWith(PASSWORD_HASH_PREFIX)) {
+    const parts = storedPassword.slice(PASSWORD_HASH_PREFIX.length).split('$');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { valid: false, needsUpgrade: false };
+    }
+    try {
+      const expected = Buffer.from(parts[1], 'hex');
+      const actual = crypto.scryptSync(plainPassword, parts[0], 64);
+      if (expected.length !== actual.length) return { valid: false, needsUpgrade: false };
+      return { valid: crypto.timingSafeEqual(expected, actual), needsUpgrade: false };
+    } catch {
+      return { valid: false, needsUpgrade: false };
+    }
+  }
+  // Legacy plaintext row — compare in constant time and signal transparent scrypt upgrade
+  const a = Buffer.from(plainPassword, 'utf8');
+  const b = Buffer.from(storedPassword, 'utf8');
+  if (a.length !== b.length) return { valid: false, needsUpgrade: false };
+  const matched = crypto.timingSafeEqual(a, b);
+  return { valid: matched, needsUpgrade: matched };
+}
+
+async function migrateLegacyPlaintextPasswords(queryable) {
+  const target = queryable || dbPool;
+  if (!target) return;
+  try {
+    const res = await target.query(
+      `SELECT id, password FROM users WHERE password IS NOT NULL AND password <> '' AND password NOT LIKE $1`,
+      [`${PASSWORD_HASH_PREFIX}%`]
+    );
+    for (const row of res.rows) {
+      await target.query('UPDATE users SET password = $1 WHERE id = $2', [hashPassword(row.password), row.id]);
+    }
+    if (res.rows.length > 0) {
+      console.log(`[Security] Migrated ${res.rows.length} legacy user password(s) to scrypt hashes.`);
+    }
+  } catch (err) {
+    console.warn('[Security] Legacy password migration warning:', err.message);
+  }
+}
+
+function ensureLegacyPasswordsMigrated() {
+  if (!dbPool) return Promise.resolve();
+  if (!legacyPasswordMigrationPromise) {
+    legacyPasswordMigrationPromise = migrateLegacyPlaintextPasswords(dbPool).catch(() => {
+      legacyPasswordMigrationPromise = null;
+    });
+  }
+  return legacyPasswordMigrationPromise;
+}
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -466,37 +538,135 @@ async function getWorkspaceSettings() {
   return result;
 }
 
-function decodeAuthToken(req) {
+function verifyAuthToken(req) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { decoded: null, errorCode: 'MISSING_TOKEN' };
+  }
   const jwtToken = authHeader.split(' ')[1];
-  if (!jwtToken) return null;
-  const preDecoded = jwt.decode(jwtToken);
-  if (preDecoded && typeof preDecoded === 'object' && preDecoded.is_demo) {
-    try {
-      return jwt.verify(jwtToken, JWT_SECRET);
-    } catch (_) {
-      return null;
-    }
+  if (!jwtToken) {
+    return { decoded: null, errorCode: 'MISSING_TOKEN' };
   }
   try {
-    return jwt.verify(jwtToken, JWT_SECRET, { ignoreExpiration: true });
-  } catch (_) {
-    try {
-      return jwt.verify(jwtToken, 'process_optimization_secure_jwt_secret_key_2026', { ignoreExpiration: true });
-    } catch (_) {
-      return null;
+    const decoded = jwt.verify(jwtToken, JWT_SECRET);
+    return { decoded, errorCode: null };
+  } catch (err) {
+    if (err && err.name === 'TokenExpiredError') {
+      return { decoded: null, errorCode: 'TOKEN_EXPIRED' };
     }
+    return { decoded: null, errorCode: 'INVALID_TOKEN' };
   }
+}
+
+function decodeAuthToken(req) {
+  return verifyAuthToken(req).decoded;
+}
+
+function requireAuth(req, res, next) {
+  const { decoded, errorCode } = verifyAuthToken(req);
+  if (!decoded || !decoded.id) {
+    return res.status(401).json({
+      error: 'Authentication required',
+      code: errorCode || 'INVALID_TOKEN'
+    });
+  }
+  req.authUser = decoded;
+  return next();
+}
+
+async function verifyLiveAdmin(decoded) {
+  if (!decoded || !decoded.id || decoded.is_demo || decoded.role_id !== 'admin') {
+    return { ok: false, status: 403, error: 'Admin privileges required' };
+  }
+  if (!dbPool) {
+    return { ok: true };
+  }
+  const userRes = await dbPool.query('SELECT role_id, status FROM users WHERE id = $1 LIMIT 1', [decoded.id]);
+  if (userRes.rows.length === 0) {
+    return { ok: false, status: 401, code: 'INVALID_TOKEN', error: 'User account no longer exists' };
+  }
+  const row = userRes.rows[0];
+  if (row.status !== 'active') {
+    return { ok: false, status: 401, code: 'ACCOUNT_INACTIVE', error: 'User account is inactive' };
+  }
+  if (row.role_id !== 'admin') {
+    return { ok: false, status: 403, error: 'Admin privileges required' };
+  }
+  return { ok: true };
+}
+
+async function requireAdmin(req, res, next) {
+  try {
+    const { decoded, errorCode } = verifyAuthToken(req);
+    if (!decoded || !decoded.id) {
+      return res.status(401).json({
+        error: 'Authentication required',
+        code: errorCode || 'INVALID_TOKEN'
+      });
+    }
+    const check = await verifyLiveAdmin(decoded);
+    if (!check.ok) {
+      return res.status(check.status).json({
+        error: check.error,
+        ...(check.code ? { code: check.code } : {})
+      });
+    }
+    req.authUser = decoded;
+    return next();
+  } catch (err) {
+    console.error('Admin verification failed:', err);
+    return res.status(500).json({ error: 'Authorization check failed' });
+  }
+}
+
+function isValidStorageKey(key) {
+  return (
+    typeof key === 'string' &&
+    key.startsWith('uploads/') &&
+    !key.includes('..') &&
+    !key.includes('\\') &&
+    key.length <= 512
+  );
+}
+
+async function isFormPublic(formIdOrName, requireFill = false) {
+  if (!formIdOrName || typeof formIdOrName !== 'string') return false;
+  if (dbPool) {
+    await ensureTrashColumns();
+    const res = await dbPool.query(
+      `SELECT is_public, public_permission FROM forms
+       WHERE (form_id = $1 OR form_name = $1 OR LOWER(form_id) = LOWER($1) OR LOWER(form_name) = LOWER($1))
+         AND deleted_at IS NULL
+       ORDER BY updated_at DESC LIMIT 1`,
+      [formIdOrName]
+    );
+    if (res.rows.length === 0) return false;
+    const row = res.rows[0];
+    if (row.is_public !== true || row.public_permission === 'internal') return false;
+    if (requireFill && row.public_permission && row.public_permission !== 'fill') return false;
+    return true;
+  }
+  const forms = readFormsOffline().filter(f => !f.deleted_at);
+  const lower = formIdOrName.toLowerCase();
+  const match = forms.find(f =>
+    (f.form_id && f.form_id.toLowerCase() === lower) ||
+    (f.form_name && f.form_name.toLowerCase() === lower)
+  );
+  if (!match || match.is_public !== true || match.public_permission === 'internal') return false;
+  if (requireFill && match.public_permission && match.public_permission !== 'fill') return false;
+  return true;
 }
 
 function requirePermission(allowedKeys) {
   const required = Array.isArray(allowedKeys) ? allowedKeys : [allowedKeys];
   return async (req, res, next) => {
     try {
-      const decoded = decodeAuthToken(req);
+      const { decoded, errorCode } = verifyAuthToken(req);
       if (!decoded || !decoded.id) {
-        return res.status(401).json({ error: 'Authentication required' });
+        return res.status(401).json({
+          error: 'Authentication required',
+          code: errorCode || 'INVALID_TOKEN'
+        });
       }
       const roleId = VALID_ROLE_IDS.includes(decoded.role_id) ? decoded.role_id : 'operator';
       const matrix = await getRolePermissionsMap();
@@ -917,17 +1087,24 @@ async function initDatabase() {
     const usersCount = parseInt(usersCountRes.rows[0].count, 10);
     if (usersCount === 0) {
       console.log('Seeding default users...');
-      await client.query(`
-        INSERT INTO users (id, email, username, password, full_name, title, role_id, status)
-        VALUES 
-          ('u1', 'admin@wolver.vn', 'admin', 'admin123', 'Tran Duc Duy', 'Admin CNTT', 'admin', 'active'),
-          ('u2', 'supervisor@wolver.vn', 'supervisor01', 'sup123', 'Nguyen Van Binh', 'Truong ca san xuat', 'supervisor', 'active'),
-          ('u3', 'operator@wolver.vn', 'operator01', 'op123', 'Le Thi Cam', 'Cong nhan van hanh', 'operator', 'active'),
-          ('google_admin_seed', 'tranducduy@gmail.com', 'tranducduy', 'dev123', 'Tran Duc Duy', 'Admin Google', 'admin', 'active')
-      `);
+      await client.query(
+        `INSERT INTO users (id, email, username, password, full_name, title, role_id, status)
+         VALUES 
+           ('u1', 'admin@wolver.vn', 'admin', $1, 'Tran Duc Duy', 'Admin CNTT', 'admin', 'active'),
+           ('u2', 'supervisor@wolver.vn', 'supervisor01', $2, 'Nguyen Van Binh', 'Truong ca san xuat', 'supervisor', 'active'),
+           ('u3', 'operator@wolver.vn', 'operator01', $3, 'Le Thi Cam', 'Cong nhan van hanh', 'operator', 'active'),
+           ('google_admin_seed', 'tranducduy@gmail.com', 'tranducduy', $4, 'Tran Duc Duy', 'Admin Google', 'admin', 'active')`,
+        [
+          hashPassword('admin123'),
+          hashPassword('sup123'),
+          hashPassword('op123'),
+          hashPassword('dev123')
+        ]
+      );
       console.log('Seeding default users completed.');
     } else {
       await client.query("UPDATE users SET full_name = 'Tran Duc Duy' WHERE full_name = 'Tran Duy Anh'");
+      await migrateLegacyPlaintextPasswords(client);
     }
 
     // Reset and reseed if RESET_DB=true OR if processes table is empty
@@ -1286,7 +1463,7 @@ function writeFormsOffline(forms) {
 // ─── API FORMS (INDEPENDENT LIFE CYCLE) ──────────────────────────────────────
 
 // GET /api/forms - List all form versions (each row is a distinct (form_id, version) snapshot)
-app.get('/api/forms', async (req, res) => {
+app.get('/api/forms', requireAuth, async (req, res) => {
   try {
     const isList = req.query.fields === 'list';
     const trashedOnly = req.query.trashed === 'only';
@@ -1320,7 +1497,7 @@ app.get('/api/forms', async (req, res) => {
 
 // GET /api/forms/:formId/history - Get the merged, de-duplicated revision timeline of a specific form_id
 // NOTE: This route MUST be defined BEFORE the wildcard GET /api/forms/*formId route
-app.get('/api/forms/*formId/history', async (req, res) => {
+app.get('/api/forms/*formId/history', requireAuth, async (req, res) => {
   try {
     const formId = Array.isArray(req.params.formId) ? req.params.formId[0] : req.params.formId;
     let allFormRows = [];
@@ -1643,7 +1820,12 @@ app.get('/api/forms/*formId', async (req, res) => {
       if (result.rows.length === 0) {
         return res.status(404).json({ error: 'Form not found' });
       }
-      res.json(result.rows[0]);
+      const formRow = result.rows[0];
+      const { decoded, errorCode } = verifyAuthToken(req);
+      if (!decoded && (formRow.is_public !== true || formRow.public_permission === 'internal')) {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
+      res.json(formRow);
     } else {
       const forms = readFormsOffline().filter(f => !f.deleted_at);
       const cleanReqVer = normalizeVerStr(version);
@@ -1661,6 +1843,10 @@ app.get('/api/forms/*formId', async (req, res) => {
         }
       }
       if (!form) return res.status(404).json({ error: 'Form not found' });
+      const { decoded, errorCode } = verifyAuthToken(req);
+      if (!decoded && (form.is_public !== true || form.public_permission === 'internal')) {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
       if (omitHistory) {
         const { revision_history, ...rest } = form;
         return res.json(rest);
@@ -1675,7 +1861,7 @@ app.get('/api/forms/*formId', async (req, res) => {
 
 
 // DELETE /api/forms/*formId - Soft-delete form (or specific ?version=), or hard-delete with ?permanent=true
-app.delete('/api/forms/*formId', async (req, res) => {
+app.delete('/api/forms/*formId', requirePermission(['version_document']), async (req, res) => {
   try {
     const formId = Array.isArray(req.params.formId) ? req.params.formId[0] : req.params.formId;
     const { version, permanent, deletedBy } = req.query;
@@ -1818,7 +2004,7 @@ app.delete('/api/forms/*formId', async (req, res) => {
 
 
 // POST /api/forms - Save or Update form template (upsert by form_id + version composite key)
-app.post('/api/forms', async (req, res) => {
+app.post('/api/forms', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const { formId, formName, formTitle, status, version, effectiveDate, layoutBlocks, revisionHistory, pdfName, pdfKey, pdfSize, pageSize, oldFormId, oldVersion } = req.body;
     
@@ -2066,7 +2252,7 @@ app.post('/api/forms', async (req, res) => {
 });
 
 // POST /api/forms/:formId/activate - Transition a specific form version to ACTIVE status
-app.post('/api/forms/:formId/activate', async (req, res) => {
+app.post('/api/forms/:formId/activate', requirePermission(['version_document']), async (req, res) => {
   try {
     const { formId } = req.params;
     const { version, revisionHistory } = req.body;
@@ -2100,7 +2286,7 @@ app.post('/api/forms/:formId/activate', async (req, res) => {
 });
 
 // POST /api/forms/:formId/archive - Archive a specific form version
-app.post('/api/forms/:formId/archive', async (req, res) => {
+app.post('/api/forms/:formId/archive', requirePermission(['version_document']), async (req, res) => {
   try {
     const { formId } = req.params;
     const { version } = req.body;
@@ -2176,7 +2362,7 @@ function formatReportRow(r) {
 }
 
 // GET /api/reports - List all report templates
-app.get('/api/reports', async (req, res) => {
+app.get('/api/reports', requireAuth, async (req, res) => {
   try {
     if (dbPool) {
       await ensureTrashColumns();
@@ -2195,6 +2381,13 @@ app.get('/api/reports', async (req, res) => {
 app.get('/api/reports/by-form/:formId', async (req, res) => {
   try {
     const { formId } = req.params;
+    const { decoded, errorCode } = verifyAuthToken(req);
+    if (!decoded) {
+      const pub = await isFormPublic(formId, false);
+      if (!pub) {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
+    }
     if (dbPool) {
       await ensureTrashColumns();
       const result = await dbPool.query(
@@ -2228,7 +2421,7 @@ app.get('/api/reports/by-form/:formId', async (req, res) => {
 });
 
 // GET /api/reports/:reportId - Get a specific report template by ID (optional ?version=...)
-app.get('/api/reports/:reportId', async (req, res) => {
+app.get('/api/reports/:reportId', requireAuth, async (req, res) => {
   try {
     const { reportId } = req.params;
     const { version } = req.query;
@@ -2273,7 +2466,7 @@ app.get('/api/reports/:reportId', async (req, res) => {
 });
 
 // POST /api/reports - Save or Update report template (upsert composite key (report_id, version))
-app.post('/api/reports', async (req, res) => {
+app.post('/api/reports', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const {
       reportId,
@@ -2403,7 +2596,7 @@ app.post('/api/reports', async (req, res) => {
 });
 
 // DELETE /api/reports/:reportId - Soft-delete report template (or permanent with ?permanent=true)
-app.delete('/api/reports/:reportId', async (req, res) => {
+app.delete('/api/reports/:reportId', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const { reportId } = req.params;
     const { version, permanent, deletedBy } = req.query;
@@ -2456,7 +2649,7 @@ app.delete('/api/reports/:reportId', async (req, res) => {
 });
 
 // GET /api/processes/check-id - Check process ID uniqueness across active and trashed rows
-app.get('/api/processes/check-id', async (req, res) => {
+app.get('/api/processes/check-id', requireAuth, async (req, res) => {
   try {
     const { id, exclude } = req.query;
     if (!id) {
@@ -2496,7 +2689,7 @@ app.get('/api/processes/check-id', async (req, res) => {
 });
 
 // GET /api/processes - List all processes
-app.get('/api/processes', async (req, res) => {
+app.get('/api/processes', requireAuth, async (req, res) => {
   try {
     const isList = req.query.fields === 'list';
     if (isList) {
@@ -2577,15 +2770,7 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
       }
 
       const isPublic = matched.is_public === true;
-      const authHeader = req.headers.authorization;
-      let isUserLoggedIn = false;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        try {
-          const token = authHeader.split(' ')[1];
-          jwt.verify(token, JWT_SECRET);
-          isUserLoggedIn = true;
-        } catch (_) {}
-      }
+      const isUserLoggedIn = Boolean(verifyAuthToken(req).decoded);
       if (!isPublic && !isUserLoggedIn) {
         return res.status(403).json({ error: 'Quy trình này đang ở chế độ riêng tư nội bộ.', isPrivate: true, processId: matched.id });
       }
@@ -2632,7 +2817,7 @@ app.get('/api/processes/resolve/*identifier', async (req, res) => {
 });
 
 // PATCH /api/processes/:id/share - Protected: Update share settings for process and bulk update attached forms
-app.patch('/api/processes/:id/share', async (req, res) => {
+app.patch('/api/processes/:id/share', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const { id } = req.params;
     const { isPublic, formPermissions } = req.body;
@@ -2702,17 +2887,22 @@ app.get('/api/processes/:id', async (req, res) => {
   try {
     const { id } = req.params;
     const isFormContext = req.query.fields === 'form-context';
+    const { decoded: authDecoded, errorCode: authErrorCode } = verifyAuthToken(req);
     if (dbPool) {
       await ensureTrashColumns();
       if (isFormContext) {
         const ctxRes = await dbPool.query(
-          'SELECT id, title, steps, "workflowFormsData" FROM processes WHERE id = $1 AND deleted_at IS NULL',
+          'SELECT id, title, steps, "workflowFormsData", is_public FROM processes WHERE id = $1 AND deleted_at IS NULL',
           [id]
         );
         if (ctxRes.rows.length === 0) {
           return res.status(404).json({ error: `Process ${id} not found` });
         }
-        return res.json(ctxRes.rows[0]);
+        const ctxRow = ctxRes.rows[0];
+        if (!authDecoded && ctxRow.is_public !== true) {
+          return res.status(401).json({ error: 'Authentication required', code: authErrorCode || 'INVALID_TOKEN' });
+        }
+        return res.json(ctxRow);
       }
       const [result, formsRes, versionsRes] = await Promise.all([
         dbPool.query('SELECT * FROM processes WHERE id = $1 AND deleted_at IS NULL', [id]),
@@ -2737,6 +2927,9 @@ app.get('/api/processes/:id', async (req, res) => {
       }
 
       const proc = result.rows[0];
+      if (!authDecoded && proc.is_public !== true) {
+        return res.status(401).json({ error: 'Authentication required', code: authErrorCode || 'INVALID_TOKEN' });
+      }
       const dbFormsData = proc.workflowFormsData || {};
       const mergedFormsData = { ...dbFormsData };
 
@@ -2758,6 +2951,9 @@ app.get('/api/processes/:id', async (req, res) => {
       const proc = processes.find(p => p.id === id);
       if (!proc) {
         return res.status(404).json({ error: `Process ${id} not found` });
+      }
+      if (!authDecoded && proc.is_public !== true) {
+        return res.status(401).json({ error: 'Authentication required', code: authErrorCode || 'INVALID_TOKEN' });
       }
       if (isFormContext) {
         return res.json({
@@ -2792,7 +2988,7 @@ app.get('/api/processes/:id', async (req, res) => {
 });
 
 // PATCH /api/processes/:id/unlink-form - Remove a form link from process steps, workflowFormsData, and process_forms
-app.patch('/api/processes/:id/unlink-form', async (req, res) => {
+app.patch('/api/processes/:id/unlink-form', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const { id } = req.params;
     const { formId } = req.body || {};
@@ -2860,7 +3056,7 @@ app.patch('/api/processes/:id/unlink-form', async (req, res) => {
 });
 
 // POST /api/processes - Save/Update a process
-app.post('/api/processes', async (req, res) => {
+app.post('/api/processes', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const processData = req.body;
     if (!processData.title) {
@@ -3130,7 +3326,7 @@ app.post('/api/processes', async (req, res) => {
 });
 
 // PUT /api/processes/:id - RESTful alias forwarding to POST /api/processes
-app.put('/api/processes/:id', (req, res, next) => {
+app.put('/api/processes/:id', requirePermission(['design_document', 'version_document']), (req, res, next) => {
   req.body = { ...req.body, id: req.params.id };
   req.url = '/api/processes';
   req.method = 'POST';
@@ -3138,7 +3334,7 @@ app.put('/api/processes/:id', (req, res, next) => {
 });
 
 // POST /api/processes/:id/new-version - Create a new draft version from an existing process version
-app.post('/api/processes/:id/new-version', async (req, res) => {
+app.post('/api/processes/:id/new-version', requirePermission(['version_document']), async (req, res) => {
   try {
     const id = req.params.id;
 
@@ -3288,7 +3484,7 @@ app.post('/api/processes/:id/new-version', async (req, res) => {
 });
 
 // DELETE /api/processes/:id - Soft-delete a process (or permanent with ?permanent=true)
-app.delete('/api/processes/:id', async (req, res) => {
+app.delete('/api/processes/:id', requirePermission(['version_document']), async (req, res) => {
   try {
     const id = req.params.id;
     const { permanent, deletedBy } = req.query;
@@ -3536,7 +3732,7 @@ function triggerOpportunisticGC(totalSize) {
 }
 
 // GET /api/storage/quota-status - Retrieve current storage usage and limit info
-app.get('/api/storage/quota-status', async (req, res) => {
+app.get('/api/storage/quota-status', requireAuth, async (req, res) => {
   try {
     const totalSize = await getTotalStorageUsage();
     triggerOpportunisticGC(totalSize);
@@ -3553,7 +3749,7 @@ app.get('/api/storage/quota-status', async (req, res) => {
 });
 
 // GET /api/storage/orphaned-media - Scan and list orphaned media files
-app.get('/api/storage/orphaned-media', async (req, res) => {
+app.get('/api/storage/orphaned-media', requireAuth, async (req, res) => {
   try {
     const result = await findOrphanedMedia();
     res.json(result);
@@ -3564,7 +3760,7 @@ app.get('/api/storage/orphaned-media', async (req, res) => {
 });
 
 // POST /api/storage/cleanup-orphaned - Purge orphaned media files from R2
-app.post('/api/storage/cleanup-orphaned', async (req, res) => {
+app.post('/api/storage/cleanup-orphaned', requireAdmin, async (req, res) => {
   try {
     const { orphanedFiles } = await findOrphanedMedia();
     if (!r2Client || orphanedFiles.length === 0) {
@@ -3666,7 +3862,7 @@ async function deleteLogoFromR2IfUnused(logoKey) {
 }
 
 // GET /api/storage/logos - List all logo files in R2 storage with usage metadata
-app.get('/api/storage/logos', async (req, res) => {
+app.get('/api/storage/logos', requireAuth, async (req, res) => {
   try {
     if (!r2Client) {
       return res.json({ logos: [] });
@@ -3692,7 +3888,7 @@ app.get('/api/storage/logos', async (req, res) => {
 });
 
 // GET /api/storage/images - List all image files in R2 storage
-app.get('/api/storage/images', async (req, res) => {
+app.get('/api/storage/images', requireAuth, async (req, res) => {
   try {
     if (!r2Client) {
       return res.json({ images: [] });
@@ -3723,7 +3919,7 @@ app.get('/api/storage/images', async (req, res) => {
 });
 
 // DELETE /api/storage/logos - Delete an unused logo from R2 storage
-app.delete('/api/storage/logos', async (req, res) => {
+app.delete('/api/storage/logos', requirePermission(['design_document', 'version_document', 'design_contracts']), async (req, res) => {
   try {
     if (!r2Client) {
       return res.status(503).json({ error: 'Cloudflare R2 is not configured.' });
@@ -3757,6 +3953,16 @@ app.post('/api/storage/presign-upload', async (req, res) => {
     }
 
     const { processId, formName, fileName, fileSize, fileType, isLogo, logoName } = req.body;
+    const { decoded, errorCode } = verifyAuthToken(req);
+    if (!decoded) {
+      if (isLogo || fileType === 'application/pdf') {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
+      const pubFill = await isFormPublic(formName, true);
+      if (!pubFill) {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
+    }
     
     if (!isLogo && (!processId || !formName || !fileName || !fileSize)) {
       return res.status(400).json({ error: 'Missing required upload parameters (processId, formName, fileName, fileSize).' });
@@ -3785,8 +3991,9 @@ app.post('/api/storage/presign-upload', async (req, res) => {
       const extension = fileName.split('.').pop().toLowerCase();
       pdfKey = `uploads/logo_${logoName.replace(/[^a-zA-Z0-9_-]/g, '_')}.${extension}`;
     } else {
+      const safeProcessId = String(processId).replace(/[^a-zA-Z0-9_-]/g, '_');
       const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_');
-      pdfKey = `uploads/${processId}/${formName.replace(/[^a-zA-Z0-9-]/g, '_')}_${Date.now()}_${sanitizedFileName}`;
+      pdfKey = `uploads/${safeProcessId}/${formName.replace(/[^a-zA-Z0-9-]/g, '_')}_${Date.now()}_${sanitizedFileName}`;
     }
 
     // 4. Generate presigned URL for PUT request
@@ -3806,7 +4013,7 @@ app.post('/api/storage/presign-upload', async (req, res) => {
 });
 
 // POST /api/storage/confirm-upload - Confirm file has been uploaded and update DB/CSV
-app.post('/api/storage/confirm-upload', async (req, res) => {
+app.post('/api/storage/confirm-upload', requirePermission(['design_document', 'version_document']), async (req, res) => {
   try {
     const { processId, formName, pdfName, pdfKey, pdfSize } = req.body;
     if (!processId || !formName || !pdfName || !pdfKey || !pdfSize) {
@@ -3866,7 +4073,7 @@ app.post('/api/storage/confirm-upload', async (req, res) => {
 });
 
 // DELETE /api/storage/delete-file - Remove file from R2 bucket and update DB/CSV
-app.delete('/api/storage/delete-file', async (req, res) => {
+app.delete('/api/storage/delete-file', requirePermission(['design_document', 'version_document', 'design_contracts']), async (req, res) => {
   try {
     const { processId, formName, pdfKey } = req.body;
     if (!processId || !formName) {
@@ -3935,7 +4142,7 @@ app.delete('/api/storage/delete-file', async (req, res) => {
 });
 
 // POST /api/storage/delete-media - Remove a single media file from R2 bucket
-app.post('/api/storage/delete-media', async (req, res) => {
+app.post('/api/storage/delete-media', requireAuth, async (req, res) => {
   try {
     const { key } = req.body;
     if (!key || typeof key !== 'string' || !key.startsWith('uploads/')) {
@@ -3974,8 +4181,11 @@ app.get('/api/storage/download-url', async (req, res) => {
     }
 
     const { key, redirect } = req.query;
-    if (!key) {
-      return res.status(400).json({ error: 'Missing required query parameter "key".' });
+    if (!isValidStorageKey(key)) {
+      return res.status(400).json({ error: 'Invalid or missing storage key.' });
+    }
+    if (key.startsWith('uploads/contracts/') && !verifyAuthToken(req).decoded) {
+      return res.status(401).json({ error: 'Authentication required' });
     }
 
     // Generate presigned URL for GET request (valid for 15 minutes)
@@ -4006,8 +4216,11 @@ app.get('/api/storage/view', async (req, res) => {
       return res.status(503).send('Cloudflare R2 is not configured on this server.');
     }
     const { key } = req.query;
-    if (!key) {
-      return res.status(400).send('Missing required query parameter "key".');
+    if (!isValidStorageKey(key)) {
+      return res.status(400).send('Invalid or missing storage key.');
+    }
+    if (key.startsWith('uploads/contracts/') && !verifyAuthToken(req).decoded) {
+      return res.status(401).send('Authentication required.');
     }
     const command = new GetObjectCommand({
       Bucket: R2_BUCKET_NAME,
@@ -4030,8 +4243,11 @@ app.get('/api/storage/download-inline', async (req, res) => {
     }
 
     const { key } = req.query;
-    if (!key) {
-      return res.status(400).json({ error: 'Missing required query parameter "key".' });
+    if (!isValidStorageKey(key)) {
+      return res.status(400).json({ error: 'Invalid or missing storage key.' });
+    }
+    if (key.startsWith('uploads/contracts/') && !verifyAuthToken(req).decoded) {
+      return res.status(401).json({ error: 'Authentication required' });
     }
 
     const command = new GetObjectCommand({
@@ -4060,7 +4276,7 @@ app.get('/api/storage/download-inline', async (req, res) => {
 
 
 // GET /api/submissions - Retrieve all submissions from Supabase with dynamic process link
-app.get('/api/submissions', async (req, res) => {
+app.get('/api/submissions', requireAuth, async (req, res) => {
   try {
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
@@ -4156,8 +4372,8 @@ function generateAccessToken() {
   return crypto.randomBytes(16).toString('hex');
 }
 
-// POST /api/submissions/batch-lookup - Public: get fresh status by submission IDs
-app.post('/api/submissions/batch-lookup', async (req, res) => {
+// POST /api/submissions/batch-lookup - Get fresh status by submission IDs
+app.post('/api/submissions/batch-lookup', requireAuth, async (req, res) => {
   try {
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
@@ -4194,7 +4410,7 @@ app.post('/api/submissions/batch-lookup', async (req, res) => {
 });
 
 // GET /api/submissions/:id - Retrieve single submission by ID
-app.get('/api/submissions/:id', async (req, res) => {
+app.get('/api/submissions/:id', requireAuth, async (req, res) => {
   try {
     if (!dbPool) return res.status(503).json({ error: 'Database not available' });
     const { id } = req.params;
@@ -4365,21 +4581,12 @@ app.get('/api/reports/view-auth/:submissionId', async (req, res) => {
   try {
     if (!dbPool) return res.status(503).json({ error: 'Database not available' });
     // Verify JWT
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Authorization header required' });
-    }
-    const jwtToken = authHeader.split(' ')[1];
-    let decoded = null;
-    try {
-      decoded = jwt.verify(jwtToken, JWT_SECRET, { ignoreExpiration: true });
-    } catch (e) {
-      try {
-        decoded = jwt.verify(jwtToken, 'process_optimization_secure_jwt_secret_key_2026', { ignoreExpiration: true });
-      } catch (_) {}
-    }
+    const { decoded, errorCode } = verifyAuthToken(req);
     if (!decoded || !decoded.id) {
-      return res.status(401).json({ error: 'Invalid or expired token' });
+      return res.status(401).json({
+        error: 'Invalid or expired token',
+        code: errorCode || 'INVALID_TOKEN'
+      });
     }
 
     const { submissionId } = req.params;
@@ -4442,6 +4649,13 @@ app.post('/api/submissions', async (req, res) => {
     if (!processId || !formId || !operatorId || !formData) {
       return res.status(400).json({ error: 'Missing required submission fields.' });
     }
+    const { decoded, errorCode } = verifyAuthToken(req);
+    if (!decoded) {
+      const pubFill = await isFormPublic(formId, true);
+      if (!pubFill) {
+        return res.status(401).json({ error: 'Authentication required', code: errorCode || 'INVALID_TOKEN' });
+      }
+    }
 
     // Auto-resolve current process_id from process_forms if unlinked or missing
     if (!processId || processId === 'unlinked') {
@@ -4497,33 +4711,22 @@ app.put('/api/submissions/:id', async (req, res) => {
       return res.status(400).json({ error: 'Missing required submission fields.' });
     }
 
-    // Check if request is authenticated as admin / supervisor via JWT
+    // Check if request is authenticated via JWT
     let isAdminRequest = false;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      try {
-        const decoded = jwt.verify(token, JWT_SECRET, { ignoreExpiration: true });
-        if (decoded && (decoded.role_id === 'admin' || decoded.role_id === 'supervisor' || decoded.id)) {
-          isAdminRequest = true;
-        }
-      } catch (e) {
-        try {
-          const fallbackSecret = 'process_optimization_secure_jwt_secret_key_2026';
-          const decoded = jwt.verify(token, fallbackSecret, { ignoreExpiration: true });
-          if (decoded && (decoded.role_id === 'admin' || decoded.role_id === 'supervisor' || decoded.id)) {
-            isAdminRequest = true;
-          }
-        } catch (_) {
-          // invalid jwt
-        }
+    let isAuthenticatedOperator = false;
+    const { decoded: authDecoded } = verifyAuthToken(req);
+    if (authDecoded && authDecoded.id) {
+      if (authDecoded.role_id === 'admin' || authDecoded.role_id === 'supervisor') {
+        isAdminRequest = true;
+      } else {
+        isAuthenticatedOperator = true;
       }
     }
 
-    // If not authenticated admin, check if submission is already signed off (locked)
+    // If not authenticated admin/supervisor, verify lock + (for unauthenticated guests) timing-safe accessToken
     if (!isAdminRequest) {
       const check = await dbPool.query(
-        `SELECT supervisor_signoff FROM submissions WHERE id = $1`,
+        `SELECT supervisor_signoff, access_token FROM submissions WHERE id = $1 AND deleted_at IS NULL`,
         [id]
       );
       if (check.rows.length === 0) {
@@ -4531,6 +4734,15 @@ app.put('/api/submissions/:id', async (req, res) => {
       }
       if (check.rows[0].supervisor_signoff !== null) {
         return res.status(409).json({ error: 'Submission has already been signed off and cannot be edited.' });
+      }
+      if (!isAuthenticatedOperator) {
+        const storedToken = String(check.rows[0].access_token || '');
+        const incomingToken = String(accessToken || '');
+        const tokA = Buffer.from(storedToken, 'utf8');
+        const tokB = Buffer.from(incomingToken, 'utf8');
+        if (!storedToken || tokA.length !== tokB.length || !crypto.timingSafeEqual(tokA, tokB)) {
+          return res.status(403).json({ error: 'Invalid or missing submission access token.' });
+        }
       }
     }
 
@@ -4606,7 +4818,7 @@ async function purgeSubmissionMediaFromR2(media_urls, form_data, id) {
 }
 
 // DELETE /api/submissions/:id - Soft-delete submission (preserves R2 media), or hard-delete with ?permanent=true
-app.delete('/api/submissions/:id', async (req, res) => {
+app.delete('/api/submissions/:id', requireAdmin, async (req, res) => {
   try {
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
@@ -4648,7 +4860,7 @@ app.delete('/api/submissions/:id', async (req, res) => {
 
 // POST /api/submissions/:id/signoff - Add supervisor sign-off to a submission
 
-app.post('/api/submissions/:id/signoff', async (req, res) => {
+app.post('/api/submissions/:id/signoff', requirePermission(['verify_records']), async (req, res) => {
   try {
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
@@ -4819,11 +5031,12 @@ app.post('/api/auth/register', async (req, res) => {
     const newId = 'u_' + Date.now();
     const username = cleanEmail.split('@')[0] + '_' + Date.now().toString().slice(-4);
 
+    const hashedPassword = hashPassword(password);
     const result = await dbPool.query(`
       INSERT INTO users (id, email, username, password, full_name, role_id, status)
       VALUES ($1, $2, $3, $4, $5, 'operator', 'active')
       RETURNING id, email, username, full_name, title, role_id, status
-    `, [newId, cleanEmail, username, password, full_name.trim()]);
+    `, [newId, cleanEmail, username, hashedPassword, full_name.trim()]);
 
     const user = result.rows[0];
 
@@ -4864,10 +5077,11 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const cleanInput = username.trim().toLowerCase();
+    await ensureLegacyPasswordsMigrated();
 
     const result = await dbPool.query(
-      'SELECT * FROM users WHERE (LOWER(email) = $1 OR LOWER(username) = $1) AND password = $2',
-      [cleanInput, password]
+      'SELECT * FROM users WHERE LOWER(email) = $1 OR LOWER(username) = $1 LIMIT 1',
+      [cleanInput]
     );
 
     if (result.rows.length === 0) {
@@ -4875,6 +5089,13 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const user = result.rows[0];
+    const pwCheck = verifyPassword(String(password), user.password || '');
+    if (!pwCheck.valid) {
+      return res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không đúng.' });
+    }
+    if (pwCheck.needsUpgrade) {
+      await dbPool.query('UPDATE users SET password = $1 WHERE id = $2', [hashPassword(String(password)), user.id]);
+    }
     if (user.status !== 'active') {
       return res.status(403).json({ error: 'Tài khoản của bạn đã bị khóa.' });
     }
@@ -4904,9 +5125,12 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// GET /api/users - Get all users
-app.get('/api/users', async (req, res) => {
+// GET /api/users - Get all users (Admin / Manager with manage_users)
+app.get('/api/users', requirePermission(['manage_users']), async (req, res) => {
   try {
+    if (req.authUser?.is_demo) {
+      return res.status(403).json({ error: 'Demo sessions cannot access user management.' });
+    }
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
     }
@@ -4918,22 +5142,44 @@ app.get('/api/users', async (req, res) => {
   }
 });
 
-// POST /api/users - Create or update user
-app.post('/api/users', async (req, res) => {
+// POST /api/users - Create or update user (Admin / Manager with anti-escalation guard)
+app.post('/api/users', requirePermission(['manage_users']), async (req, res) => {
   const { id, email, username, password, full_name, title, role_id, status } = req.body;
   try {
+    if (req.authUser?.is_demo) {
+      return res.status(403).json({ error: 'Demo sessions cannot manage users.' });
+    }
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
     }
 
+    const actorRes = await dbPool.query('SELECT role_id, status FROM users WHERE id = $1 LIMIT 1', [req.authUser.id]);
+    if (actorRes.rows.length === 0 || actorRes.rows[0].status !== 'active') {
+      return res.status(401).json({ error: 'Invalid or inactive session', code: 'ACCOUNT_INACTIVE' });
+    }
+    const actorRole = actorRes.rows[0].role_id;
+    const requestedRole = VALID_ROLE_IDS.includes(role_id) ? role_id : 'operator';
+
+    if (actorRole !== 'admin' && requestedRole !== 'operator') {
+      return res.status(403).json({ error: 'Only Admin can assign Manager or Admin roles.' });
+    }
+
+    const hashedPassword = (typeof password === 'string' && password.length > 0) ? hashPassword(password) : null;
+
     if (id) {
+      if (actorRole !== 'admin') {
+        const targetRes = await dbPool.query('SELECT role_id FROM users WHERE id = $1 LIMIT 1', [id]);
+        if (targetRes.rows.length > 0 && targetRes.rows[0].role_id !== 'operator') {
+          return res.status(403).json({ error: 'Only Admin can modify Manager or Admin accounts.' });
+        }
+      }
       // Update
       const result = await dbPool.query(`
         UPDATE users 
         SET email = $1, username = $2, password = COALESCE($3, password), full_name = $4, title = $5, role_id = $6, status = $7
         WHERE id = $8
         RETURNING id, email, username, full_name, title, role_id, status
-      `, [email, username, password || null, full_name, title, role_id, status, id]);
+      `, [email, username, hashedPassword, full_name, title, requestedRole, status, id]);
       
       if (result.rows.length === 0) {
         return res.status(404).json({ error: 'User not found.' });
@@ -4946,7 +5192,7 @@ app.post('/api/users', async (req, res) => {
         INSERT INTO users (id, email, username, password, full_name, title, role_id, status)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING id, email, username, full_name, title, role_id, status
-      `, [newId, email, username, password || null, full_name, title, role_id, status || 'active']);
+      `, [newId, email, username, hashedPassword, full_name, title, requestedRole, status || 'active']);
       res.json(result.rows[0]);
     }
   } catch (err) {
@@ -4955,10 +5201,13 @@ app.post('/api/users', async (req, res) => {
   }
 });
 
-// DELETE /api/users/:id - Delete user
-app.delete('/api/users/:id', async (req, res) => {
+// DELETE /api/users/:id - Delete user (Admin only, prevents self-deletion)
+app.delete('/api/users/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   try {
+    if (req.authUser?.id === id) {
+      return res.status(400).json({ error: 'Cannot delete your own account.' });
+    }
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
     }
@@ -5005,24 +5254,33 @@ app.get('/api/utils/unshorten-map', async (req, res) => {
       return res.json(result);
     }
 
-    // Validate URL scheme
-    if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+    // Strict URL + Google Maps host allowlist to prevent SSRF
+    let parsedMapUrl;
+    try {
+      parsedMapUrl = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'Invalid URL format' });
+    }
+    if (parsedMapUrl.protocol !== 'http:' && parsedMapUrl.protocol !== 'https:') {
       return res.status(400).json({ error: 'Invalid URL scheme' });
     }
+    const allowedMapHosts = new Set(['maps.app.goo.gl', 'goo.gl', 'maps.google.com', 'www.google.com', 'google.com']);
+    if (!allowedMapHosts.has(parsedMapUrl.hostname.toLowerCase())) {
+      return res.status(400).json({ error: 'Disallowed map host' });
+    }
 
-    let finalUrl = rawUrl;
+    let finalUrl = parsedMapUrl.toString();
     let lat = null;
     let lng = null;
-    if (rawUrl.includes('maps.app.goo.gl') || rawUrl.includes('goo.gl/maps') || rawUrl.includes('google.com/maps')) {
-      try {
-        const response = await fetch(rawUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-          }
-        });
-        finalUrl = response.url || rawUrl;
+    try {
+      const response = await fetch(parsedMapUrl.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        }
+      });
+      finalUrl = response.url || finalUrl;
         if (response.ok) {
           const htmlBody = await response.text();
           if (htmlBody) {
@@ -5044,7 +5302,6 @@ app.get('/api/utils/unshorten-map', async (req, res) => {
       } catch (fetchErr) {
         console.warn('[unshorten-map] Fetch redirect failed, fallback to rawUrl:', fetchErr.message);
       }
-    }
 
     const atMatch = finalUrl.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
     const dMatch = finalUrl.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
@@ -5304,7 +5561,7 @@ async function fetchGroupedTrashData(typeFilter = 'all') {
 }
 
 // GET /api/trash/ids - Trashed entity IDs without any active version (for UI filtering & ID collision checks)
-app.get('/api/trash/ids', async (req, res) => {
+app.get('/api/trash/ids', requireAuth, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
     if (dbPool) {
@@ -5350,7 +5607,7 @@ app.get('/api/trash/ids', async (req, res) => {
 });
 
 // GET /api/trash/count - Lightweight counts across all entity types
-app.get('/api/trash/count', async (req, res) => {
+app.get('/api/trash/count', requireAuth, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
     const { counts } = await fetchGroupedTrashData('all');
@@ -5362,7 +5619,7 @@ app.get('/api/trash/count', async (req, res) => {
 });
 
 // GET /api/trash - Unified system trash items sorted newest-deleted first
-app.get('/api/trash', async (req, res) => {
+app.get('/api/trash', requireAuth, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
     const typeFilter = req.query.type || 'all';
@@ -5375,7 +5632,7 @@ app.get('/api/trash', async (req, res) => {
 });
 
 // POST /api/trash/restore - Restore a soft-deleted entity from Trash
-app.post('/api/trash/restore', async (req, res) => {
+app.post('/api/trash/restore', requirePermission(['version_document', 'design_contracts', 'create_contract', 'manage_users']), async (req, res) => {
   try {
     const { entityType, id, version } = req.body || {};
     if (!entityType || !id) {
@@ -5445,7 +5702,7 @@ app.post('/api/trash/restore', async (req, res) => {
 });
 
 // DELETE /api/trash/permanent - Permanently delete a single trashed item (Admin only)
-app.delete('/api/trash/permanent', async (req, res) => {
+app.delete('/api/trash/permanent', requireAdmin, async (req, res) => {
   try {
     const entityType = req.body?.entityType || req.query.entityType;
     const id = req.body?.id || req.query.id;
@@ -5530,7 +5787,7 @@ app.delete('/api/trash/permanent', async (req, res) => {
 });
 
 // DELETE /api/trash/empty - Permanently empty all trashed items (Admin only, optional ?type=...)
-app.delete('/api/trash/empty', async (req, res) => {
+app.delete('/api/trash/empty', requireAdmin, async (req, res) => {
   try {
     const typeFilter = req.query.type || 'all';
     let deletedCount = 0;
@@ -5633,15 +5890,8 @@ app.get('/api/role-permissions', async (_req, res) => {
   }
 });
 
-app.put('/api/role-permissions', async (req, res) => {
+app.put('/api/role-permissions', requireAdmin, async (req, res) => {
   try {
-    const decoded = decodeAuthToken(req);
-    if (!decoded || !decoded.id) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
-    if (decoded.role_id !== 'admin') {
-      return res.status(403).json({ error: 'Only Admin can modify role permissions' });
-    }
     await ensureRolePermissionsSchema();
     const payload = req.body || {};
     const nextMatrix = {};
@@ -5684,16 +5934,8 @@ app.get('/api/settings', async (_req, res) => {
   }
 });
 
-app.put('/api/settings', async (req, res) => {
+app.put('/api/settings', requireAdmin, async (req, res) => {
   try {
-    const decoded = decodeAuthToken(req);
-    if (!decoded || !decoded.id) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
-    if (decoded.role_id !== 'admin') {
-      return res.status(403).json({ error: 'Only Admin can modify workspace settings' });
-    }
-
     const currentSettings = await getWorkspaceSettings();
     const nextSettings = { ...currentSettings };
     let hasUpdate = false;
@@ -5792,14 +6034,9 @@ app.post('/api/auth/demo-session', async (req, res) => {
 });
 
 // Admin Demo Link Management API
-app.get('/api/admin/demo-links', async (req, res) => {
+app.get('/api/admin/demo-links', requireAdmin, async (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
-    const decoded = decodeAuthToken(req);
-    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
-    if (decoded.role_id !== 'admin' || decoded.is_demo) {
-      return res.status(403).json({ error: 'Only Admin can manage demo links' });
-    }
     const rows = await getAllDemoSettings();
     res.json(rows);
   } catch (err) {
@@ -5808,13 +6045,8 @@ app.get('/api/admin/demo-links', async (req, res) => {
   }
 });
 
-app.put('/api/admin/demo-links', async (req, res) => {
+app.put('/api/admin/demo-links', requireAdmin, async (req, res) => {
   try {
-    const decoded = decodeAuthToken(req);
-    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
-    if (decoded.role_id !== 'admin' || decoded.is_demo) {
-      return res.status(403).json({ error: 'Only Admin can manage demo links' });
-    }
     const { moduleKey, roleId, enabled } = req.body || {};
     const scope = DEMO_MODULE_SCOPES[moduleKey];
     if (!scope || !scope.roles.includes(roleId)) {
@@ -5829,13 +6061,8 @@ app.put('/api/admin/demo-links', async (req, res) => {
   }
 });
 
-app.post('/api/admin/demo-links/rotate', async (req, res) => {
+app.post('/api/admin/demo-links/rotate', requireAdmin, async (req, res) => {
   try {
-    const decoded = decodeAuthToken(req);
-    if (!decoded || !decoded.id) return res.status(401).json({ error: 'Authentication required' });
-    if (decoded.role_id !== 'admin' || decoded.is_demo) {
-      return res.status(403).json({ error: 'Only Admin can rotate demo links' });
-    }
     const { moduleKey, roleId } = req.body || {};
     const scope = DEMO_MODULE_SCOPES[moduleKey];
     if (!scope || !scope.roles.includes(roleId)) {
@@ -5878,19 +6105,6 @@ if (require.main === module) {
     initDatabase();
   }
 }
-
-// TEMP DIAGNOSTIC: GET /api/debug/submission-process - show raw join data for debugging
-app.get('/api/debug/submission-process', async (req, res) => {
-  if (!dbPool) return res.status(503).json({ error: 'No DB' });
-  try {
-    const subs = await dbPool.query('SELECT id, process_id, form_id FROM submissions ORDER BY submitted_at DESC LIMIT 10');
-    const pf = await dbPool.query('SELECT process_id, form_name, form_id FROM process_forms ORDER BY updated_at DESC LIMIT 20');
-    const procs = await dbPool.query('SELECT id, title, jsonb_object_keys("workflowFormsData") as wfd_key FROM processes WHERE id <> \'unlinked\' LIMIT 20');
-    res.json({ submissions: subs.rows, process_forms: pf.rows, process_wfd_keys: procs.rows });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 
 module.exports = app;
 
