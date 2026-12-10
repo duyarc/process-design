@@ -32,13 +32,14 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Install PostgreSQL 17 client & rclone
+      - name: Install PostgreSQL 17 client & latest rclone
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y postgresql-common ca-certificates curl gnupg rclone
+          sudo apt-get install -y postgresql-common ca-certificates curl gnupg unzip
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-17
+          curl -fsSL https://rclone.org/install.sh | sudo bash
           pg_dump --version
           rclone version
 
@@ -63,7 +64,8 @@ jobs:
             "access_key_id = ${R2_BACKUP_DEST_KEY_ID}" \
             "secret_access_key = ${R2_BACKUP_DEST_SECRET}" \
             "endpoint = ${DEST_ENDPOINT}" \
-            'acl = private' \
+            'region = auto' \
+            'no_check_bucket = true' \
             > "$HOME/.config/rclone/rclone.conf"
           chmod 600 "$HOME/.config/rclone/rclone.conf"
 
@@ -209,11 +211,12 @@ jobs:
     name: Backup Cloudflare R2 Files (Differential + Archive)
     runs-on: ubuntu-latest
     steps:
-      - name: Install rclone
+      - name: Install latest rclone
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y rclone
+          sudo apt-get install -y curl unzip
+          curl -fsSL https://rclone.org/install.sh | sudo bash
           rclone version
 
       - name: Sync production R2 bucket to isolated backup bucket
@@ -246,7 +249,8 @@ jobs:
             "access_key_id = ${R2_BACKUP_SOURCE_KEY_ID}" \
             "secret_access_key = ${R2_BACKUP_SOURCE_SECRET}" \
             "endpoint = ${R2_ENDPOINT}" \
-            'acl = private' \
+            'region = auto' \
+            'no_check_bucket = true' \
             '' \
             '[r2-backup]' \
             'type = s3' \
@@ -254,7 +258,8 @@ jobs:
             "access_key_id = ${R2_BACKUP_DEST_KEY_ID}" \
             "secret_access_key = ${R2_BACKUP_DEST_SECRET}" \
             "endpoint = ${DEST_ENDPOINT}" \
-            'acl = private' \
+            'region = auto' \
+            'no_check_bucket = true' \
             > "$HOME/.config/rclone/rclone.conf"
           chmod 600 "$HOME/.config/rclone/rclone.conf"
 
@@ -263,6 +268,7 @@ jobs:
             "r2-prod:${R2_BUCKET_NAME}" \
             "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-mirror" \
             --backup-dir "r2-backup:${R2_BACKUP_BUCKET_NAME}/r2-archive/${BACKUP_DATE}" \
+            --disable Copy \
             --fast-list \
             --transfers 8 \
             --checkers 16 \
