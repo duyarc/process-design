@@ -89,7 +89,7 @@ const DEFAULT_PAGE_SETUP: ContractPageSetup = {
   marginBottomMm: 20,
   marginLeftMm: 20,
   marginRightMm: 20,
-  fontFamily: 'serif',
+  fontFamily: 'sans',
   fontSizePt: 12,
   lineHeight: 1.4
 };
@@ -1514,7 +1514,7 @@ export default function ContractFiller({
 
   const baseEditorFont = effectivePageSetup.fontFamily === 'serif'
     ? "'Times New Roman', Times, Georgia, serif"
-    : "'Be Vietnam Pro', Arial, sans-serif";
+    : "Arial, 'Be Vietnam Pro', sans-serif";
   const editorFontFamily = effectivePageSetup.defaultFontName
     ? `'${effectivePageSetup.defaultFontName}', ${baseEditorFont}`
     : baseEditorFont;

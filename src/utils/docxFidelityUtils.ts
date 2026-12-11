@@ -346,7 +346,7 @@ function parseStylesXml(xmlText: string | null): {
   defaultLineHeight: number;
 } {
   const styles = new Map<string, ParsedStyle>();
-  let defaultFontName = 'Times New Roman';
+  let defaultFontName = 'Arial';
   let defaultFontSizePt = 12;
   let defaultLineHeight = 1.35;
 
@@ -810,7 +810,9 @@ export async function parseDocxToFidelityHtml(arrayBuffer: ArrayBuffer): Promise
       let wrapped = escapeHtml(rawText);
       const styleParts: string[] = [];
       if (inlineStyles.fontSizePt) styleParts.push(`font-size:${inlineStyles.fontSizePt}pt`);
-      if (inlineStyles.fontFamily) styleParts.push(`font-family:'${inlineStyles.fontFamily}', serif`);
+      if (inlineStyles.fontFamily) {
+        styleParts.push(`font-family:'${inlineStyles.fontFamily}', ${isSerifFontName(inlineStyles.fontFamily) ? 'serif' : 'sans-serif'}`);
+      }
       if (inlineStyles.color) styleParts.push(`color:${inlineStyles.color}`);
       if (inlineStyles.backgroundColor) styleParts.push(`background-color:${inlineStyles.backgroundColor}`);
       if (styleParts.length > 0) {

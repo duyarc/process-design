@@ -333,6 +333,11 @@ export const DocxBlockAttributesExtension = Extension.create({
             default: null,
             parseHTML: el => el.getAttribute('data-docx-num') || null,
             renderHTML: attrs => (attrs.listPrefix ? { 'data-docx-num': attrs.listPrefix } : {})
+          },
+          styleModified: {
+            default: false,
+            parseHTML: el => el.getAttribute('data-style-modified') === 'true',
+            renderHTML: attrs => (attrs.styleModified ? { 'data-style-modified': 'true' } : {})
           }
         }
       }
@@ -1115,4 +1120,183 @@ export function computeDocumentPaginationSpec(
   ].join('|');
 
   return { spec, hardBreakLayouts: nextHardLayouts, signature };
+}
+
+export interface ContractFontOption {
+  label: string;
+  value: string;
+  cssStack: string;
+}
+
+export const CONTRACT_FONT_OPTIONS: ContractFontOption[] = [
+  { label: 'Arial', value: 'Arial', cssStack: 'Arial, Helvetica, sans-serif' },
+  { label: 'Times New Roman', value: 'Times New Roman', cssStack: "'Times New Roman', Times, serif" }
+];
+
+export const CONTRACT_FONT_SIZE_OPTIONS = [9, 10, 11, 12, 13, 14, 16, 18] as const;
+
+export interface SelectionTextStyleState {
+  fontFamily: string | null | 'mixed';
+  fontSizePt: number | null | 'mixed';
+}
+
+/**
+ * Normalizes a CSS `font-family` string to its primary clean font name.
+ */
+export function normalizeDocxFontName(raw?: string | null): string | null {
+  if (!raw) return null;
+  const primary = String(raw).split(',')[0].replace(/['"]/g, '').trim();
+  return primary || null;
+}
+
+/**
+ * Parses a CSS `font-size` string (`pt` or `px`) into numeric points rounded to `0.5pt`.
+ */
+export function parseDocxFontSizePt(raw?: string | null): number | null {
+  if (!raw) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return null;
+  if (s.endsWith('pt')) {
+    const n = parseFloat(s.slice(0, -2));
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : null;
+  }
+  if (s.endsWith('px')) {
+    const px = parseFloat(s.slice(0, -2));
+    return Number.isFinite(px) && px > 0 ? Math.round(px * 0.75 * 2) / 2 : null;
+  }
+  const n = parseFloat(s);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : null;
+}
+
+/**
+ * Reads the effective `fontFamily` and `fontSizePt` across the current editor selection
+ * (both plain text runs and `mergeField` chips), returning `'mixed'` when spans differ.
+ */
+export function getSelectionTextStyleState(editor: Editor): SelectionTextStyleState {
+  const { from, to, empty } = editor.state.selection;
+  if (empty || to <= from) {
+    const mark = editor.getAttributes('docxTextStyle');
+    return {
+      fontFamily: normalizeDocxFontName(mark?.fontFamily),
+      fontSizePt: parseDocxFontSizePt(mark?.fontSize)
+    };
+  }
+
+  let hasSample = false;
+  let commonFont: string | null | 'mixed' = null;
+  let commonSize: number | null | 'mixed' = null;
+
+  editor.state.doc.nodesBetween(from, to, (node) => {
+    if (!node.isText && node.type.name !== 'mergeField') return;
+    const styleMark = node.marks.find(m => m.type.name === 'docxTextStyle');
+    const font = normalizeDocxFontName(styleMark?.attrs?.fontFamily);
+    const size = parseDocxFontSizePt(styleMark?.attrs?.fontSize);
+
+    if (!hasSample) {
+      hasSample = true;
+      commonFont = font;
+      commonSize = size;
+      return;
+    }
+    if (commonFont !== 'mixed' && commonFont !== font) {
+      commonFont = 'mixed';
+    }
+    if (commonSize !== 'mixed' && commonSize !== size) {
+      commonSize = 'mixed';
+    }
+  });
+
+  if (!hasSample) {
+    return { fontFamily: null, fontSizePt: null };
+  }
+
+  return { fontFamily: commonFont, fontSizePt: commonSize };
+}
+
+/**
+ * Flags all `paragraph` and `heading` blocks intersecting the current selection as `styleModified`
+ * so `.docx` export updates formatting-only edits even when plain text did not change.
+ */
+export function markSelectionBlocksStyleModified(editor: Editor): void {
+  const { from, to } = editor.state.selection;
+  const { tr } = editor.state;
+  let changed = false;
+
+  editor.state.doc.nodesBetween(from, to, (node, pos) => {
+    if ((node.type.name === 'paragraph' || node.type.name === 'heading') && !node.attrs.styleModified) {
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, styleModified: true });
+      changed = true;
+      return false;
+    }
+    if (node.type.name === 'paragraph' || node.type.name === 'heading') {
+      return false;
+    }
+  });
+
+  if (changed) {
+    editor.view.dispatch(tr);
+  }
+}
+
+/**
+ * Applies `fontFamily` and/or `fontSize` overrides across the current selection via a single
+ * atomic ProseMirror transaction while preserving untouched `docxTextStyle` attrs (`color`, etc.).
+ */
+export function applySelectionDocxTextStyle(
+  editor: Editor,
+  patch: { fontFamily?: string | null; fontSize?: string | null }
+): void {
+  const markType = editor.schema.marks.docxTextStyle;
+  if (!markType) return;
+
+  const { from, to, empty } = editor.state.selection;
+  if (empty || to <= from) return;
+
+  const tr = editor.state.tr;
+  const spans: Array<{
+    from: number;
+    to: number;
+    existing: Record<string, any> | null;
+  }> = [];
+
+  editor.state.doc.nodesBetween(from, to, (node, pos) => {
+    if ((node.type.name === 'paragraph' || node.type.name === 'heading') && !node.attrs.styleModified) {
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, styleModified: true });
+      return true;
+    }
+    if (!node.isText && node.type.name !== 'mergeField') return;
+    const sliceFrom = Math.max(from, pos);
+    const sliceTo = Math.min(to, pos + node.nodeSize);
+    if (sliceTo <= sliceFrom) return;
+    const existingMark = node.marks.find(m => m.type === markType);
+    spans.push({
+      from: sliceFrom,
+      to: sliceTo,
+      existing: existingMark ? { ...existingMark.attrs } : null
+    });
+  });
+
+  for (const span of spans) {
+    const merged: Record<string, any> = {
+      fontSize: span.existing?.fontSize ?? null,
+      fontFamily: span.existing?.fontFamily ?? null,
+      color: span.existing?.color ?? null,
+      backgroundColor: span.existing?.backgroundColor ?? null
+    };
+    if ('fontFamily' in patch) {
+      merged.fontFamily = patch.fontFamily ?? null;
+    }
+    if ('fontSize' in patch) {
+      merged.fontSize = patch.fontSize ?? null;
+    }
+
+    tr.removeMark(span.from, span.to, markType);
+    if (merged.fontSize || merged.fontFamily || merged.color || merged.backgroundColor) {
+      tr.addMark(span.from, span.to, markType.create(merged));
+    }
+  }
+
+  if (tr.docChanged || tr.storedMarksSet) {
+    editor.view.dispatch(tr);
+  }
 }

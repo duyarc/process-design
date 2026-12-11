@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import ReactDOM from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
@@ -17,7 +16,6 @@ import {
   PanelLeft,
   Check,
   Ban,
-  Sparkles,
   Download,
   Plus
 } from 'lucide-react';
@@ -69,6 +67,7 @@ import CanvasFieldPopover, { type CanvasPopoverTarget } from './CanvasFieldPopov
 import ContractSettingsDrawer from './ContractSettingsDrawer';
 import PublishTemplateModal from './PublishTemplateModal';
 import NewVersionModal from './NewVersionModal';
+import TextFormatBubble from './TextFormatBubble';
 import ConfirmModal from '../common/ConfirmModal';
 import AutoSaveButton from '../common/AutoSaveButton';
 import {
@@ -140,7 +139,7 @@ const DEFAULT_PAGE_SETUP: ContractPageSetup = {
   marginBottomMm: 20,
   marginLeftMm: 20,
   marginRightMm: 20,
-  fontFamily: 'serif',
+  fontFamily: 'sans',
   fontSizePt: 12
 };
 
@@ -2558,10 +2557,11 @@ export default function ContractBuilder({
 
   const baseEditorFont = pageSetup.fontFamily === 'serif'
     ? "'Times New Roman', Times, Georgia, serif"
-    : "'Be Vietnam Pro', Arial, sans-serif";
+    : "Arial, 'Be Vietnam Pro', sans-serif";
   const editorFontFamily = pageSetup.defaultFontName
     ? `'${pageSetup.defaultFontName}', ${baseEditorFont}`
     : baseEditorFont;
+  const defaultFontLabel = pageSetup.defaultFontName || (pageSetup.fontFamily === 'serif' ? 'Times New Roman' : 'Arial');
 
   const hasOwnChildren = familyMembers.some(m => m.parentTemplateId === templateId);
   const selectableParents = rootContractOptions.filter(r => r.templateId !== templateId);
@@ -3607,93 +3607,27 @@ export default function ContractBuilder({
         </div>
       </div>
 
-      {/* Floating Selection Bubble (+ Mark Field | B I U) */}
-      {selectionBubble && !pickerState.isOpen && !chipPopoverState.isOpen && !isReadOnly && ReactDOM.createPortal(
-        <div
-          onMouseDown={(e) => e.preventDefault()}
-          style={{
-            position: 'fixed',
-            top: `${Math.max(10, selectionBubble.rect.top - 44)}px`,
-            left: `${Math.max(12, Math.min(selectionBubble.rect.left, window.innerWidth - 260))}px`,
-            background: '#0f172a',
-            color: '#ffffff',
-            borderRadius: '8px',
-            padding: '0.25rem',
-            boxShadow: '0 10px 24px rgba(15, 23, 42, 0.25)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '2px',
-            zIndex: 9995
+      {/* Floating Selection Bubble (Mark Field | Font | Size | B I U) */}
+      {selectionBubble && editor && !pickerState.isOpen && !chipPopoverState.isOpen && !isReadOnly && (
+        <TextFormatBubble
+          editor={editor}
+          rect={selectionBubble.rect}
+          hasPlainText={selectionBubble.hasPlainText}
+          defaultFontLabel={defaultFontLabel}
+          defaultFontSizePt={pageSetup.fontSizePt || 12}
+          onMarkField={() => {
+            replaceChipTargetRef.current = null;
+            slashTriggerRangeRef.current = null;
+            const fromPos = editor.state.selection.from;
+            const ctx = extractPickerContext(editor.state.doc, fromPos);
+            setPickerState({
+              isOpen: true,
+              anchorRect: selectionBubble.rect,
+              selectedText: selectionBubble.text,
+              ...ctx
+            });
           }}
-        >
-          {selectionBubble.hasPlainText && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  replaceChipTargetRef.current = null;
-                  slashTriggerRangeRef.current = null;
-                  const fromPos = editor ? editor.state.selection.from : 0;
-                  const ctx = editor
-                    ? extractPickerContext(editor.state.doc, fromPos)
-                    : { immediateContext: '', sectionContext: '', nearestPrecedingScopeKey: null };
-                  setPickerState({
-                    isOpen: true,
-                    anchorRect: selectionBubble.rect,
-                    selectedText: selectionBubble.text,
-                    ...ctx
-                  });
-                }}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
-                  background: 'var(--primary)', color: '#ffffff', border: 'none',
-                  borderRadius: '6px', padding: '0.32rem 0.65rem', fontSize: '0.78rem',
-                  fontWeight: 600, cursor: 'pointer', margin: 0
-                }}
-              >
-                <Sparkles size={13} />
-                <span>Mark Field</span>
-              </button>
-
-              <div style={{ width: '1px', height: '18px', background: 'rgba(255,255,255,0.18)', margin: '0 3px' }} />
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => editor?.chain().focus().toggleBold().run()}
-            style={{
-              width: '28px', height: '28px', borderRadius: '5px', border: 'none',
-              background: editor?.isActive('bold') ? 'rgba(255,255,255,0.2)' : 'transparent',
-              color: '#fff', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', margin: 0, padding: 0
-            }}
-          >
-            B
-          </button>
-          <button
-            type="button"
-            onClick={() => editor?.chain().focus().toggleItalic().run()}
-            style={{
-              width: '28px', height: '28px', borderRadius: '5px', border: 'none',
-              background: editor?.isActive('italic') ? 'rgba(255,255,255,0.2)' : 'transparent',
-              color: '#fff', fontStyle: 'italic', fontFamily: 'serif', fontSize: '0.85rem', cursor: 'pointer', margin: 0, padding: 0
-            }}
-          >
-            I
-          </button>
-          <button
-            type="button"
-            onClick={() => editor?.chain().focus().toggleUnderline().run()}
-            style={{
-              width: '28px', height: '28px', borderRadius: '5px', border: 'none',
-              background: editor?.isActive('underline') ? 'rgba(255,255,255,0.2)' : 'transparent',
-              color: '#fff', textDecoration: 'underline', fontSize: '0.8rem', cursor: 'pointer', margin: 0, padding: 0
-            }}
-          >
-            U
-          </button>
-        </div>,
-        document.body
+        />
       )}
 
       {/* Floating Bottom Placeholder Radar */}

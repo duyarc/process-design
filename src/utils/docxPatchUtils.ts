@@ -409,6 +409,7 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
 
     const inlines = flattenParagraphContent(tiptapNodes);
     const hasChip = inlines.some(it => it.kind === 'mergeField');
+    const hasStyleMod = tiptapNodes.some(n => Boolean(n?.attrs?.styleModified));
 
     const resolvedParts = inlines.map(it => {
       if (it.kind === 'hardBreak') return { ...it, resolvedText: '\n' };
@@ -423,7 +424,7 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
     const origPlainText = extractOriginalParagraphPlainText(pEl);
 
     // Leave untouched paragraphs 100% byte-identical
-    if (!hasChip && newPlainText.replace(/[\t ]+/g, ' ').trim() === origPlainText.replace(/[\t ]+/g, ' ').trim()) {
+    if (!hasChip && !hasStyleMod && newPlainText.replace(/[\t ]+/g, ' ').trim() === origPlainText.replace(/[\t ]+/g, ' ').trim()) {
       continue;
     }
 
@@ -549,6 +550,7 @@ export async function patchOriginalDocx(options: DocxPatchOptions): Promise<Blob
             const rf = xmlDoc.createElementNS(W_NS, 'w:rFonts');
             rf.setAttributeNS(W_NS, 'w:ascii', cleanFont);
             rf.setAttributeNS(W_NS, 'w:hAnsi', cleanFont);
+            rf.setAttributeNS(W_NS, 'w:eastAsia', cleanFont);
             rf.setAttributeNS(W_NS, 'w:cs', cleanFont);
             rPr.appendChild(rf);
           }
