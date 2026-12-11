@@ -730,7 +730,7 @@ table.print-table--horizontal td {
   opacity: 1;
 }
 
-.master-sticky-add-row {
+.sticky-table-add-row {
   position: sticky;
   bottom: 0;
   z-index: 10;
@@ -740,15 +740,15 @@ table.print-table--horizontal td {
   transition: box-shadow 0.14s ease;
 }
 
-.master-sticky-add-row.is-stuck {
+.sticky-table-add-row.is-stuck {
   box-shadow: 0 -6px 14px -4px rgba(15, 23, 42, 0.08);
 }
 
-.master-sticky-add-btn {
+.sticky-table-add-btn {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.4rem;
   padding: 0.65rem 1rem;
   border: none;
   background: transparent;
@@ -760,7 +760,7 @@ table.print-table--horizontal td {
   transition: color 0.12s ease, background-color 0.12s ease;
 }
 
-.master-sticky-add-btn:hover {
+.sticky-table-add-btn:hover {
   background: #f8fafc;
   color: var(--primary);
 }

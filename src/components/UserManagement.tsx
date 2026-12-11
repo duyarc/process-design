@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import ConfirmModal from './common/ConfirmModal';
+import StickyTableAddRow from './common/StickyTableAddRow';
 import { useToast } from '../context/ToastContext';
 import { useSettings } from '../context/SettingsContext';
 import { formatDateBySetting, VALID_SYSTEM_DATE_FORMATS, type SystemDateFormat } from '../utils/dateFormatUtils';
@@ -559,7 +560,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
           </div>
 
           {/* User Table */}
-          <div style={{ border: '1px solid var(--neutral-border)', borderRadius: '12px', overflow: 'hidden' }}>
+          <div style={{ border: '1px solid var(--neutral-border)', borderRadius: '12px', overflow: 'clip', background: 'var(--neutral-card)' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
               <thead>
                 <tr style={{ background: 'var(--surface-alt, #f9fafb)' }}>
@@ -633,6 +634,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 })}
               </tbody>
             </table>
+            {filteredUsers.length > 0 && <StickyTableAddRow onClick={openAdd} />}
           </div>
         </>
       )}

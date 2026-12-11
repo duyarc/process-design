@@ -23,6 +23,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { normalizeSearchText } from '../../utils/searchUtils';
 import ConfirmModal from '../common/ConfirmModal';
+import StickyTableAddRow from '../common/StickyTableAddRow';
 
 const COLLAPSED_STORAGE_KEY = 'contracts_collapsed_groups';
 
@@ -428,7 +429,7 @@ export default function ContractsTabView({
     return (
       <div
         className="paper-card"
-        style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
+        style={{ padding: 0, overflow: 'clip', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
       >
         <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
           <FileText size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.65rem', opacity: 0.45 }} />
@@ -467,7 +468,7 @@ export default function ContractsTabView({
     <>
       <div
         className="paper-card"
-        style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
+        style={{ padding: 0, overflow: 'clip', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
       >
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
@@ -714,6 +715,7 @@ export default function ContractsTabView({
             </tbody>
           </table>
         </div>
+        {canEdit && <StickyTableAddRow onClick={() => onOpenBuilder()} />}
       </div>
 
       {/* Row Action Menu Portal */}

@@ -7,6 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
 import DashboardToolbar from '../common/DashboardToolbar';
 import ConfirmModal from '../common/ConfirmModal';
+import StickyTableAddRow from '../common/StickyTableAddRow';
 import { getTitleFieldDef, getVisibleTableFields, formatMasterFieldValue, sortMasterListsSmart, classifyPersonRole, type MasterFilterMeta } from '../../utils/masterDataUtils';
 import { getAuthHeaders } from '../../utils/authHeaders';
 import { normalizeSearchText } from '../../utils/searchUtils';
@@ -133,8 +134,6 @@ export default function MasterDataHub({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<MasterRecord | null>(null);
   const [drawerInitialValues, setDrawerInitialValues] = useState<Record<string, string> | undefined>(undefined);
-  const [stickyBarStuck, setStickyBarStuck] = useState<boolean>(false);
-  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Portal menus, Delete confirmation & Undo toast
   const [actionMenu, setActionMenu] = useState<MasterActionMenuState | null>(null);
@@ -416,30 +415,6 @@ export default function MasterDataHub({
       }
     }
   }, [createRecordTick, canEdit, selectedList, openNewRecordDrawer]);
-
-  useEffect(() => {
-    if (!canEdit || filteredRecords.length === 0) {
-      setStickyBarStuck(false);
-      return;
-    }
-    const updateStuck = () => {
-      const el = bottomSentinelRef.current;
-      if (!el) {
-        setStickyBarStuck(false);
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      setStickyBarStuck(rect.top > window.innerHeight + 2);
-    };
-    const rafId = requestAnimationFrame(updateStuck);
-    window.addEventListener('scroll', updateStuck, { passive: true });
-    window.addEventListener('resize', updateStuck);
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener('scroll', updateStuck);
-      window.removeEventListener('resize', updateStuck);
-    };
-  }, [filteredRecords.length, selectedListId, canEdit]);
 
   const openMenu = (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -959,27 +934,10 @@ export default function MasterDataHub({
               </tbody>
             </table>
           </div>
-          {canEdit && (
-            <div className={`master-sticky-add-row${stickyBarStuck ? ' is-stuck' : ''}`}>
-              <button
-                type="button"
-                className="master-sticky-add-btn"
-                onClick={() => openNewRecordDrawer()}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <Plus size={14} style={{ color: 'var(--primary)' }} />
-                  <span>New</span>
-                </span>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>
-                  {filteredRecords.length} {filteredRecords.length === 1 ? 'item' : 'items'}
-                </span>
-              </button>
-            </div>
-          )}
+          {canEdit && <StickyTableAddRow onClick={() => openNewRecordDrawer()} />}
           </>
         )}
       </div>
-      <div ref={bottomSentinelRef} style={{ height: '1px', width: '100%' }} aria-hidden="true" />
 
       {/* Portal Action Menu */}
       {actionMenu && ReactDOM.createPortal(

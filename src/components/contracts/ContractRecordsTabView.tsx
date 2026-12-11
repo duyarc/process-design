@@ -30,6 +30,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
 import { formatDateBySetting } from '../../utils/dateFormatUtils';
 import ConfirmModal from '../common/ConfirmModal';
+import StickyTableAddRow from '../common/StickyTableAddRow';
 
 const COLLAPSED_RECORDS_STORAGE_KEY = 'contract_records_collapsed_groups';
 
@@ -587,7 +588,7 @@ export default function ContractRecordsTabView({
     <>
       <div
         className="paper-card"
-        style={{ padding: 0, overflow: 'hidden', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
+        style={{ padding: 0, overflow: 'clip', borderRadius: '8px', border: '1px solid var(--neutral-border)', marginBottom: 0 }}
       >
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
@@ -797,6 +798,9 @@ export default function ContractRecordsTabView({
             </tbody>
           </table>
         </div>
+        {canCreate && onRequestNewContract && (
+          <StickyTableAddRow onClick={onRequestNewContract} />
+        )}
       </div>
 
       {/* Row Action Menu Portal */}

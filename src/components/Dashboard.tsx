@@ -10,6 +10,7 @@ import SubmissionManager from './SubmissionManager';
 import DashboardToolbar from './common/DashboardToolbar';
 import ConfirmModal from './common/ConfirmModal';
 import SystemTrashView from './common/SystemTrashView';
+import StickyTableAddRow from './common/StickyTableAddRow';
 import { generateNextFormId, duplicateFormTemplate, linkDuplicatedFormToSteps } from '../utils/formUtils';
 import { prefetchFormBuilderChunk, prefetchFormTemplate } from '../utils/formCache';
 import { normalizeSearchText } from '../utils/searchUtils';
@@ -975,7 +976,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         className="paper-card"
         style={{
           padding: 0,
-          overflow: 'hidden',
+          overflow: 'clip',
           borderRadius: '8px',
           border: isRetired ? '1px dashed var(--neutral-border)' : '1px solid var(--neutral-border)',
           background: isRetired ? '#fafafa' : '#ffffff',
@@ -1222,6 +1223,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </tbody>
           </table>
         </div>
+        {!isRetired && hasPermission('design_document') && (
+          <StickyTableAddRow onClick={() => onEditProcess(null)} />
+        )}
       </div>
     );
   };
@@ -1707,7 +1711,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               className="paper-card"
               style={{
                 padding: 0,
-                overflow: 'hidden',
+                overflow: 'clip',
                 borderRadius: '8px',
                 border: '1px solid var(--neutral-border)',
                 marginBottom: 0
@@ -1811,6 +1815,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </tbody>
                 </table>
               </div>
+              {hasPermission('design_document') && onOpenReportBuilder && (
+                <StickyTableAddRow onClick={() => onOpenReportBuilder()} />
+              )}
             </div>
           );
         })()
