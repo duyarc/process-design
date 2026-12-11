@@ -82,6 +82,12 @@ function mapTemplateListRow(row) {
   };
 }
 
+function parsePositiveSeq(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = parseInt(String(val), 10);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
 function mapRecordRow(row, includeSnapshot = true) {
   const snapshotRaw = parseJsonCol(row.snapshot, null);
   let snapshot = snapshotRaw;
@@ -106,6 +112,7 @@ function mapRecordRow(row, includeSnapshot = true) {
     slotSelections: parseJsonCol(row.slot_selections ?? row.slotSelections, {}),
     fieldValues: parseJsonCol(row.field_values ?? row.fieldValues, {}),
     manualDocumentNumber: Boolean(row.manual_document_number ?? row.manualDocumentNumber),
+    customSeq: parsePositiveSeq(row.custom_seq ?? row.customSeq),
     snapshot: snapshot || null,
     voidReason: row.void_reason ?? row.voidReason ?? null,
     voidedAt: row.voided_at ?? row.voidedAt ?? null,
@@ -443,6 +450,7 @@ function createContractsModule({
           slot_selections JSONB NOT NULL DEFAULT '{}'::jsonb,
           field_values JSONB NOT NULL DEFAULT '{}'::jsonb,
           manual_document_number BOOLEAN NOT NULL DEFAULT FALSE,
+          custom_seq INTEGER DEFAULT NULL,
           snapshot JSONB DEFAULT NULL,
           void_reason TEXT DEFAULT NULL,
           voided_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
@@ -462,6 +470,7 @@ function createContractsModule({
         ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS parent_template_id TEXT DEFAULT NULL;
         ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE contract_templates ADD COLUMN IF NOT EXISTS preview_data JSONB NOT NULL DEFAULT '{}'::jsonb;
+        ALTER TABLE contract_records ADD COLUMN IF NOT EXISTS custom_seq INTEGER DEFAULT NULL;
 
         ALTER TABLE contract_templates ENABLE ROW LEVEL SECURITY;
         ALTER TABLE contract_records ENABLE ROW LEVEL SECURITY;
@@ -508,6 +517,29 @@ function createContractsModule({
     const key = `${scopeKey}::${periodKey}`;
     const cur = Number(store.sequences[key]) || 0;
     const next = Math.max(cur + 1, startFrom + 1);
+    store.sequences[key] = next;
+    writeOfflineStore(store);
+    return next;
+  }
+
+  async function bumpSequenceAtLeast(scopeKey, periodKey, targetSeq) {
+    const cleanTarget = Math.max(1, parseInt(String(targetSeq), 10) || 1);
+    if (dbPool) {
+      const result = await dbPool.query(
+        `INSERT INTO document_sequences (scope_key, period_key, last_seq)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (scope_key, period_key) DO UPDATE SET
+           last_seq = GREATEST(document_sequences.last_seq, $3),
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING last_seq`,
+        [String(scopeKey), String(periodKey), cleanTarget]
+      );
+      return result.rows[0].last_seq;
+    }
+    const store = readOfflineStore();
+    const key = `${scopeKey}::${periodKey}`;
+    const cur = Number(store.sequences[key]) || 0;
+    const next = Math.max(cur, cleanTarget);
     store.sequences[key] = next;
     writeOfflineStore(store);
     return next;
@@ -2111,6 +2143,7 @@ function createContractsModule({
       const title = String(body.title || tplRow.name || 'Untitled Contract').trim();
       const documentDate = body.documentDate ? String(body.documentDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
       const manualDocumentNumber = Boolean(body.manualDocumentNumber);
+      const customSeq = manualDocumentNumber ? null : parsePositiveSeq(body.customSeq);
       const documentNumber = manualDocumentNumber ? String(body.documentNumber || '').trim() : String(body.documentNumber || '').trim();
       const slotSelections = body.slotSelections && typeof body.slotSelections === 'object' ? body.slotSelections : {};
       const fieldValues = body.fieldValues && typeof body.fieldValues === 'object' ? body.fieldValues : {};
@@ -2137,8 +2170,8 @@ function createContractsModule({
           `INSERT INTO contract_records (
              id, document_number, title, template_id, template_version, parent_record_id,
              parent_document_number, parent_document_date, status, counterparty_name, document_date,
-             slot_selections, field_values, manual_document_number, created_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', $9, $10, $11::jsonb, $12::jsonb, $13, $14)
+             slot_selections, field_values, manual_document_number, custom_seq, created_by
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', $9, $10, $11::jsonb, $12::jsonb, $13, $14, $15)
            RETURNING *`,
           [
             id,
@@ -2154,6 +2187,7 @@ function createContractsModule({
             JSON.stringify(slotSelections),
             JSON.stringify(fieldValues),
             manualDocumentNumber,
+            customSeq,
             createdBy
           ]
         );
@@ -2186,6 +2220,7 @@ function createContractsModule({
         slot_selections: slotSelections,
         field_values: fieldValues,
         manual_document_number: manualDocumentNumber,
+        custom_seq: customSeq,
         snapshot: null,
         void_reason: null,
         voided_at: null,
@@ -2238,6 +2273,11 @@ function createContractsModule({
           }
         }
 
+        const nextManual = body.manualDocumentNumber !== undefined ? Boolean(body.manualDocumentNumber) : cur.manual_document_number;
+        const nextCustomSeq = nextManual
+          ? null
+          : (body.customSeq !== undefined ? parsePositiveSeq(body.customSeq) : parsePositiveSeq(cur.custom_seq));
+
         const updated = await dbPool.query(
           `UPDATE contract_records SET
              title = $2,
@@ -2250,6 +2290,7 @@ function createContractsModule({
              counterparty_name = $9,
              slot_selections = $10::jsonb,
              field_values = $11::jsonb,
+             custom_seq = $12,
              updated_at = CURRENT_TIMESTAMP
            WHERE id = $1
            RETURNING *`,
@@ -2257,14 +2298,15 @@ function createContractsModule({
             recordId,
             body.title !== undefined ? String(body.title).trim() || cur.title : cur.title,
             body.documentNumber !== undefined ? String(body.documentNumber).trim() : cur.document_number,
-            body.manualDocumentNumber !== undefined ? Boolean(body.manualDocumentNumber) : cur.manual_document_number,
+            nextManual,
             body.documentDate !== undefined ? String(body.documentDate).slice(0, 10) : cur.document_date,
             nextParentId,
             body.parentDocumentNumber !== undefined ? String(body.parentDocumentNumber).trim() : cur.parent_document_number,
             body.parentDocumentDate !== undefined ? String(body.parentDocumentDate).slice(0, 10) : cur.parent_document_date,
             body.counterpartyName !== undefined ? String(body.counterpartyName).trim() : cur.counterparty_name,
             JSON.stringify(body.slotSelections !== undefined ? body.slotSelections : parseJsonCol(cur.slot_selections, {})),
-            JSON.stringify(body.fieldValues !== undefined ? body.fieldValues : parseJsonCol(cur.field_values, {}))
+            JSON.stringify(body.fieldValues !== undefined ? body.fieldValues : parseJsonCol(cur.field_values, {})),
+            nextCustomSeq
           ]
         );
         return res.json(mapRecordRow(updated.rows[0], true));
@@ -2283,6 +2325,9 @@ function createContractsModule({
       if (body.title !== undefined) cur.title = String(body.title).trim() || cur.title;
       if (body.documentNumber !== undefined) cur.document_number = String(body.documentNumber).trim();
       if (body.manualDocumentNumber !== undefined) cur.manual_document_number = Boolean(body.manualDocumentNumber);
+      cur.custom_seq = cur.manual_document_number
+        ? null
+        : (body.customSeq !== undefined ? parsePositiveSeq(body.customSeq) : parsePositiveSeq(cur.custom_seq));
       if (body.documentDate !== undefined) cur.document_date = String(body.documentDate).slice(0, 10);
       cur.parent_record_id = nextParentId;
       if (body.parentDocumentNumber !== undefined) cur.parent_document_number = String(body.parentDocumentNumber).trim();
@@ -2413,6 +2458,10 @@ function createContractsModule({
           ? body.masterSlotRecords
           : {};
 
+      const requestedCustomSeq = (useManual && candidateManualNo)
+        ? null
+        : (body.customSeq !== undefined ? parsePositiveSeq(body.customSeq) : parsePositiveSeq(curRecord.custom_seq));
+
       let finalDocNumber = '';
       if (useManual && candidateManualNo) {
         finalDocNumber = candidateManualNo;
@@ -2454,7 +2503,13 @@ function createContractsModule({
           parentRecordId: effectiveParentRecordId,
           parentDocumentNumber: finalParentNo
         });
-        const seq = await allocateSequenceSeq(scopeKey, periodKey, rule.nextSeq || 1);
+        let seq;
+        if (requestedCustomSeq !== null) {
+          await bumpSequenceAtLeast(scopeKey, periodKey, requestedCustomSeq);
+          seq = requestedCustomSeq;
+        } else {
+          seq = await allocateSequenceSeq(scopeKey, periodKey, rule.nextSeq || 1);
+        }
         finalDocNumber = formatDocNumberFromRule(rule, seq, refDate, {
           parentDocumentNumber: finalParentNo,
           tokenValues
@@ -2505,6 +2560,7 @@ function createContractsModule({
              slot_selections = $9::jsonb,
              field_values = $10::jsonb,
              snapshot = $11::jsonb,
+             custom_seq = $12,
              updated_at = CURRENT_TIMESTAMP
            WHERE id = $1
            RETURNING *`,
@@ -2519,7 +2575,8 @@ function createContractsModule({
             finalParentDate,
             JSON.stringify(finalSlotSelections),
             JSON.stringify(finalFieldValues),
-            JSON.stringify(snapshot)
+            JSON.stringify(snapshot),
+            requestedCustomSeq
           ]
         );
         await dbPool.query(
@@ -2538,6 +2595,7 @@ function createContractsModule({
       target.status = 'ISSUED';
       target.document_number = finalDocNumber;
       target.manual_document_number = useManual && Boolean(candidateManualNo);
+      target.custom_seq = requestedCustomSeq;
       target.title = finalTitle;
       target.document_date = docDateStr;
       target.counterparty_name = finalCounterparty;

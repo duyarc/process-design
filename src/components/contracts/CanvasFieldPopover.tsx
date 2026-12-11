@@ -38,8 +38,12 @@ interface CanvasFieldPopoverProps {
   manualDocumentNumber: boolean;
   previewAutoNumber: string;
   numberingManualTokens?: Array<{ key: string; label: string; value: string; placeholder?: string }>;
+  supportsSeqOverride?: boolean;
+  autoNextSeq?: number;
+  customSeq?: number | null;
   documentDate: string;
   onChangeDocumentNumber: (val: string, manual: boolean) => void;
+  onChangeCustomSeq?: (seq: number | null) => void;
   onChangeDocumentDate: (val: string) => void;
   // Parent contract values
   parentRecordId: string;
@@ -77,8 +81,12 @@ export default function CanvasFieldPopover({
   manualDocumentNumber,
   previewAutoNumber,
   numberingManualTokens,
+  supportsSeqOverride = false,
+  autoNextSeq,
+  customSeq = null,
   documentDate,
   onChangeDocumentNumber,
+  onChangeCustomSeq,
   onChangeDocumentDate,
   parentRecordId,
   parentCandidateRecords,
@@ -535,66 +543,120 @@ export default function CanvasFieldPopover({
               ))}
             </div>
           )}
-          <div style={{ position: 'relative' }}>
-            <input
-              type="text"
-              value={manualDocumentNumber ? documentNumber : ''}
-              onChange={(e) => {
-                const val = e.target.value;
-                onChangeDocumentNumber(val, Boolean(val.trim()));
-              }}
-              placeholder={previewAutoNumber}
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                height: '34px',
-                fontSize: '0.8rem',
-                fontFamily: 'monospace',
-                padding: '0 2.55rem 0 0.55rem'
-              }}
-            />
-            {manualDocumentNumber ? (
-              <button
-                type="button"
-                title="Reset to auto"
-                aria-label="Reset to auto"
-                onClick={() => onChangeDocumentNumber('', false)}
+          <div className="doc-number-unified">
+            {supportsSeqOverride && !manualDocumentNumber && onChangeCustomSeq && (
+              <div
                 style={{
-                  position: 'absolute',
-                  right: '5px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: '22px',
-                  height: '22px',
-                  borderRadius: '5px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--text-muted)',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  padding: 0,
-                  margin: 0
+                  width: '58px',
+                  flexShrink: 0,
+                  height: '100%',
+                  background: '#f8fafc',
+                  borderRight: '1px solid var(--neutral-border)',
+                  padding: '0 0.35rem 0 0.45rem',
+                  gap: '0.2rem'
                 }}
               >
-                <RotateCcw size={12} />
-              </button>
-            ) : (
-              <span
-                style={{
-                  position: 'absolute',
-                  right: '8px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  fontSize: '0.68rem',
-                  color: 'var(--text-muted)',
-                  pointerEvents: 'none'
-                }}
-              >
-                Auto
-              </span>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    fontSize: '0.74rem',
+                    color: 'var(--text-muted)',
+                    fontFamily: 'monospace',
+                    userSelect: 'none'
+                  }}
+                >
+                  #
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Sequence number"
+                  className="doc-number-unified-input"
+                  value={customSeq != null ? String(customSeq) : ''}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D+/g, '');
+                    if (!digits) {
+                      onChangeCustomSeq(null);
+                      return;
+                    }
+                    const parsed = Math.min(999999, Math.max(1, parseInt(digits, 10) || 1));
+                    onChangeCustomSeq(parsed);
+                  }}
+                  placeholder={String(autoNextSeq ?? 1)}
+                  style={{
+                    width: '100%',
+                    minWidth: 0,
+                    padding: 0,
+                    fontVariantNumeric: 'tabular-nums'
+                  }}
+                />
+              </div>
             )}
+            <div style={{ position: 'relative', flex: 1, minWidth: 0, height: '100%', display: 'flex', alignItems: 'center' }}>
+              <input
+                type="text"
+                aria-label="Document number"
+                className="doc-number-unified-input"
+                value={manualDocumentNumber ? documentNumber : ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onChangeDocumentNumber(val, Boolean(val.trim()));
+                }}
+                placeholder={previewAutoNumber}
+                style={{
+                  width: '100%',
+                  minWidth: 0,
+                  padding: '0 2.35rem 0 0.55rem'
+                }}
+              />
+              {manualDocumentNumber || customSeq != null ? (
+                <button
+                  type="button"
+                  title="Reset to auto"
+                  aria-label="Reset to auto"
+                  onClick={() => {
+                    onChangeDocumentNumber('', false);
+                    onChangeCustomSeq?.(null);
+                  }}
+                  style={{
+                    position: 'absolute',
+                    right: '5px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    width: '22px',
+                    height: '22px',
+                    borderRadius: '5px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-muted)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    padding: 0,
+                    margin: 0
+                  }}
+                >
+                  <RotateCcw size={12} />
+                </button>
+              ) : (
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: '8px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    fontSize: '0.68rem',
+                    color: 'var(--text-muted)',
+                    pointerEvents: 'none'
+                  }}
+                >
+                  Auto
+                </span>
+              )}
+            </div>
           </div>
         </>
       );

@@ -54,6 +54,13 @@ export function usesParentNumberToken(pattern?: string | null): boolean {
 }
 
 /**
+ * Returns true if the pattern contains a sequential counter token ({SEQ} or {SEQ:N}).
+ */
+export function usesSeqToken(pattern?: string | null): boolean {
+  return /\{SEQ(?::\d+)?\}/i.test(String(pattern || ''));
+}
+
+/**
  * Computes the sequence period key for atomic document counter partitioning.
  */
 export function getPeriodKey(

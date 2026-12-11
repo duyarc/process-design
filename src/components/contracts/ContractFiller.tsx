@@ -41,7 +41,8 @@ import {
   extractNumberingDynamicTokens,
   formatDocumentNumber,
   formatDynamicTokenLabel,
-  usesParentNumberToken
+  usesParentNumberToken,
+  usesSeqToken
 } from '../../utils/numberingUtils';
 import {
   buildResolvedChipValuesMap,
@@ -163,6 +164,7 @@ export default function ContractFiller({
   const [title, setTitle] = useState<string>('');
   const [documentNumber, setDocumentNumber] = useState<string>('');
   const [manualDocumentNumber, setManualDocumentNumber] = useState<boolean>(false);
+  const [customSeq, setCustomSeq] = useState<number | null>(null);
   const [documentDate, setDocumentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [parentRecordId, setParentRecordId] = useState<string>(''); // '' | recordId | '__external__'
   const [parentDocumentNumber, setParentDocumentNumber] = useState<string>('');
@@ -392,6 +394,7 @@ export default function ContractFiller({
           setTitle(rec.title || 'Untitled Contract');
           setDocumentNumber(rec.documentNumber || '');
           setManualDocumentNumber(Boolean(rec.manualDocumentNumber));
+          setCustomSeq(rec.customSeq ?? null);
           setDocumentDate(rec.documentDate || new Date().toISOString().slice(0, 10));
           setParentDocumentNumber(rec.parentDocumentNumber || '');
           setParentDocumentDate(rec.parentDocumentDate || '');
@@ -510,6 +513,7 @@ export default function ContractFiller({
           setTitle(tpl.name || 'Untitled Contract');
           setDocumentNumber('');
           setManualDocumentNumber(false);
+          setCustomSeq(null);
           setDocumentDate(todayIso);
           setSnapshot(null);
           setVoidReason(null);
@@ -737,18 +741,20 @@ export default function ContractFiller({
       });
   }, [template?.numberingRule?.pattern, template?.fields, fieldValues]);
 
+  const effectivePreviewSeq = customSeq ?? nextPreviewSeq;
+
   const previewAutoNumber = useMemo(() => {
     const effParentNo =
       parentRecordId === '__external__'
         ? (fieldValues.parent_document_number || '')
         : parentDocumentNumber;
-    return formatDocumentNumber(template?.numberingRule, nextPreviewSeq, parsedDocDate, {
+    return formatDocumentNumber(template?.numberingRule, effectivePreviewSeq, parsedDocDate, {
       parentDocumentNumber: effParentNo,
       tokenValues: numberingTokenResolution.tokenValues
     });
   }, [
     template?.numberingRule,
-    nextPreviewSeq,
+    effectivePreviewSeq,
     parsedDocDate,
     parentRecordId,
     parentDocumentNumber,
@@ -811,7 +817,7 @@ export default function ContractFiller({
       numericContext,
       parentDocumentNumber: effParentNo,
       parentDocumentDate: effParentDate,
-      previewSeq: nextPreviewSeq,
+      previewSeq: effectivePreviewSeq,
       allowSampleFallback: false
     });
   }, [
@@ -826,7 +832,7 @@ export default function ContractFiller({
     documentNumber,
     documentDate,
     parsedDocDate,
-    nextPreviewSeq,
+    effectivePreviewSeq,
     masterLists,
     recordsByListCode,
     slotSelections,
@@ -1101,6 +1107,7 @@ export default function ContractFiller({
       title: title.trim() || template?.name || 'Untitled Contract',
       documentNumber: manualDocumentNumber ? documentNumber.trim() : '',
       manualDocumentNumber,
+      customSeq: manualDocumentNumber ? null : customSeq,
       documentDate,
       parentRecordId: isRealParent ? parentRecordId : null,
       parentDocumentNumber: parentRecordId === '__external__' ? (fieldValues.parent_document_number || '') : parentDocumentNumber,
@@ -1244,6 +1251,7 @@ export default function ContractFiller({
       recordIdRef.current = issued.id;
       setStatus('ISSUED');
       setDocumentNumber(issued.documentNumber);
+      setCustomSeq(issued.customSeq ?? null);
       setSnapshot(issued.snapshot || null);
       resetSaved({ nextState: 'saved' });
       setIssueConfirmOpen(false);
@@ -2314,10 +2322,18 @@ export default function ContractFiller({
           manualDocumentNumber={manualDocumentNumber}
           previewAutoNumber={previewAutoNumber}
           numberingManualTokens={numberingManualTokens}
+          supportsSeqOverride={usesSeqToken(template.numberingRule?.pattern)}
+          autoNextSeq={nextPreviewSeq ?? template.numberingRule?.nextSeq ?? 1}
+          customSeq={customSeq}
           documentDate={documentDate}
           onChangeDocumentNumber={(val, manual) => {
             setDocumentNumber(val);
             setManualDocumentNumber(manual);
+            if (manual) setCustomSeq(null);
+            markDirty();
+          }}
+          onChangeCustomSeq={(seq) => {
+            setCustomSeq(seq);
             markDirty();
           }}
           onChangeDocumentDate={(val) => {
