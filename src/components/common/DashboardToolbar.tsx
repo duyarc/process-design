@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
-import { Check, ListFilter, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucide-react';
 
 export interface DashboardToolbarFilterOption {
   value: string;
@@ -8,9 +8,12 @@ export interface DashboardToolbarFilterOption {
 }
 
 export interface DashboardToolbarFilterConfig {
+  key?: string;
+  label?: string;
   value: string;
   allValue?: string;
-  allLabel: string;
+  allLabel?: string;
+  defaultValue?: string;
   ariaLabel: string;
   options: DashboardToolbarFilterOption[];
   onChange: (value: string) => void;
@@ -22,6 +25,7 @@ export interface DashboardToolbarProps {
   placeholder?: string;
   leading?: React.ReactNode;
   filter?: DashboardToolbarFilterConfig;
+  filterGroups?: DashboardToolbarFilterConfig[];
   utilityActions?: React.ReactNode;
   actions?: React.ReactNode;
   embedded?: boolean;
@@ -31,12 +35,25 @@ export interface DashboardToolbarProps {
   hideSearch?: boolean;
 }
 
+function getGroupOptions(group: DashboardToolbarFilterConfig): DashboardToolbarFilterOption[] {
+  const allVal = group.allValue ?? 'ALL';
+  if (group.allLabel && !group.options.some((o) => o.value === allVal)) {
+    return [{ value: allVal, label: group.allLabel }, ...group.options];
+  }
+  return group.options;
+}
+
+function getGroupDefault(group: DashboardToolbarFilterConfig): string {
+  return group.defaultValue ?? group.allValue ?? 'ALL';
+}
+
 export default function DashboardToolbar({
   searchQuery,
   onSearchChange,
   placeholder = 'Search',
   leading,
   filter,
+  filterGroups,
   utilityActions,
   actions,
   embedded = false,
@@ -48,12 +65,22 @@ export default function DashboardToolbar({
   const queryRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; right: number } | null>(null);
+  const [activeGroupIdx, setActiveGroupIdx] = useState<number | null>(null);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  const normalizedGroups =
+    filterGroups && filterGroups.length > 0 ? filterGroups : filter ? [filter] : [];
+  const hasFilter = normalizedGroups.length > 0;
+  const isMultiGroup = normalizedGroups.length > 1;
 
   useEffect(() => {
-    if (!filter) {
+    if (!hasFilter) {
       setPopoverPos(null);
+      setActiveGroupIdx(null);
     }
-  }, [filter]);
+  }, [hasFilter]);
 
   useEffect(() => {
     if (!popoverPos) return;
@@ -63,13 +90,22 @@ export default function DashboardToolbar({
         return;
       }
       setPopoverPos(null);
+      setActiveGroupIdx(null);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPopoverPos(null);
+        if (isMultiGroup && isNarrowViewport && activeGroupIdx !== null) {
+          setActiveGroupIdx(null);
+        } else {
+          setPopoverPos(null);
+          setActiveGroupIdx(null);
+        }
       }
     };
-    const handleClose = () => setPopoverPos(null);
+    const handleClose = () => {
+      setPopoverPos(null);
+      setActiveGroupIdx(null);
+    };
 
     document.addEventListener('mousedown', handleMouseDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -81,27 +117,87 @@ export default function DashboardToolbar({
       window.removeEventListener('scroll', handleClose, true);
       window.removeEventListener('resize', handleClose);
     };
-  }, [popoverPos]);
+  }, [popoverPos, isMultiGroup, isNarrowViewport, activeGroupIdx]);
 
-  const togglePopover = () => {
-    if (popoverPos) {
-      setPopoverPos(null);
-      return;
-    }
+  const openPopoverForGroup = (groupIdx?: number) => {
     const el = queryRef.current;
     if (!el) return;
+    setIsNarrowViewport(window.innerWidth < 640);
     const rect = el.getBoundingClientRect();
     setPopoverPos({
       top: rect.bottom + 6,
       right: Math.max(8, window.innerWidth - rect.right)
     });
+    setActiveGroupIdx(typeof groupIdx === 'number' ? groupIdx : null);
   };
 
-  const allValue = filter?.allValue ?? 'ALL';
-  const activeOption = filter && filter.value !== allValue
-    ? filter.options.find(o => o.value === filter.value)
-    : undefined;
-  const isFilterActive = Boolean(activeOption);
+  const togglePopover = () => {
+    if (popoverPos) {
+      setPopoverPos(null);
+      setActiveGroupIdx(null);
+      return;
+    }
+    openPopoverForGroup();
+  };
+
+  const singleGroup = !isMultiGroup ? normalizedGroups[0] : undefined;
+  const singleAllValue = singleGroup ? getGroupDefault(singleGroup) : 'ALL';
+  const singleOptions = singleGroup ? getGroupOptions(singleGroup) : [];
+  const singleActiveOption =
+    singleGroup && singleGroup.value !== singleAllValue
+      ? singleOptions.find((o) => o.value === singleGroup.value)
+      : undefined;
+  const isSingleFilterActive = Boolean(singleActiveOption);
+
+  const activeChips = isMultiGroup
+    ? normalizedGroups
+        .map((group, groupIndex) => {
+          const defaultVal = getGroupDefault(group);
+          if (group.value === defaultVal) return null;
+          const matched = getGroupOptions(group).find((o) => o.value === group.value);
+          if (!matched) return null;
+          return {
+            groupIndex,
+            key: group.key || group.label || String(groupIndex),
+            groupLabel: group.label || group.ariaLabel,
+            defaultValue: defaultVal,
+            option: matched,
+            onChange: group.onChange
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const externalChipsNode =
+    !hideSearch && isMultiGroup && activeChips.length > 0 ? (
+      <div className="dashboard-toolbar-active-chips">
+        {activeChips.map((chip) => (
+          <div key={chip.key} className="dashboard-toolbar-external-chip">
+            <button
+              type="button"
+              className="dashboard-toolbar-filter-chip-label"
+              onClick={() => openPopoverForGroup(chip.groupIndex)}
+              title={`${chip.groupLabel}: ${chip.option.label}`}
+              aria-label={`Change ${chip.groupLabel} filter (${chip.option.label})`}
+            >
+              {chip.option.label}
+            </button>
+            <button
+              type="button"
+              className="dashboard-toolbar-filter-chip-clear"
+              onClick={(e) => {
+                e.stopPropagation();
+                chip.onChange(chip.defaultValue);
+              }}
+              title={`Reset ${chip.groupLabel}`}
+              aria-label={`Reset ${chip.groupLabel} filter`}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        ))}
+      </div>
+    ) : null;
 
   const searchNode = !hideSearch ? (
     <div
@@ -145,21 +241,21 @@ export default function DashboardToolbar({
           <X size={13} />
         </button>
       )}
-      {filter && (
+      {hasFilter && (
         <>
           <span className="dashboard-toolbar-filter-divider" aria-hidden="true" />
-          {isFilterActive && activeOption ? (
+          {!isMultiGroup && singleGroup && isSingleFilterActive && singleActiveOption ? (
             <div className="dashboard-toolbar-filter-chip">
               <button
                 type="button"
                 className="dashboard-toolbar-filter-chip-label"
                 onClick={togglePopover}
-                title={activeOption.label}
-                aria-label={filter.ariaLabel}
+                title={singleActiveOption.label}
+                aria-label={singleGroup.ariaLabel}
                 aria-expanded={Boolean(popoverPos)}
                 aria-haspopup="listbox"
               >
-                {activeOption.label}
+                {singleActiveOption.label}
               </button>
               <button
                 type="button"
@@ -167,7 +263,7 @@ export default function DashboardToolbar({
                 onClick={(e) => {
                   e.stopPropagation();
                   setPopoverPos(null);
-                  filter.onChange(allValue);
+                  singleGroup.onChange(singleAllValue);
                 }}
                 title="Clear"
                 aria-label="Clear filter"
@@ -178,12 +274,16 @@ export default function DashboardToolbar({
           ) : (
             <button
               type="button"
-              className="dashboard-toolbar-filter-trigger"
+              className={
+                isMultiGroup && activeChips.length > 0
+                  ? 'dashboard-toolbar-filter-trigger is-active'
+                  : 'dashboard-toolbar-filter-trigger'
+              }
               onClick={togglePopover}
               title="Filter"
-              aria-label={filter.ariaLabel}
+              aria-label={singleGroup?.ariaLabel || 'Filter'}
               aria-expanded={Boolean(popoverPos)}
-              aria-haspopup="listbox"
+              aria-haspopup={isMultiGroup ? 'menu' : 'listbox'}
             >
               <ListFilter size={14} />
             </button>
@@ -194,6 +294,8 @@ export default function DashboardToolbar({
   ) : null;
 
   const hasRightControls = (searchPlacement === 'right' && Boolean(searchNode)) || Boolean(actions);
+  const activeSubmenuGroup =
+    isMultiGroup && activeGroupIdx !== null ? normalizedGroups[activeGroupIdx] : undefined;
 
   return (
     <div
@@ -215,6 +317,7 @@ export default function DashboardToolbar({
       <div style={{ display: 'flex', gap: bare ? '0.6rem' : '0.75rem', flex: 1, minWidth: '280px', flexWrap: 'wrap', alignItems: 'center' }}>
         {leading}
         {searchPlacement === 'left' && searchNode}
+        {searchPlacement === 'left' && externalChipsNode}
       </div>
 
       {(utilityActions || hasRightControls) && (
@@ -224,16 +327,17 @@ export default function DashboardToolbar({
               {utilityActions}
             </div>
           )}
+          {searchPlacement === 'right' && externalChipsNode}
           {searchPlacement === 'right' && searchNode}
           {actions}
         </div>
       )}
 
-      {popoverPos && filter && ReactDOM.createPortal(
+      {popoverPos && !isMultiGroup && singleGroup && ReactDOM.createPortal(
         <div
           ref={popoverRef}
           role="listbox"
-          aria-label={filter.ariaLabel}
+          aria-label={singleGroup.ariaLabel}
           className="dashboard-toolbar-filter-popover"
           style={{
             position: 'fixed',
@@ -242,8 +346,8 @@ export default function DashboardToolbar({
             zIndex: 1200
           }}
         >
-          {[{ value: allValue, label: filter.allLabel }, ...filter.options].map(opt => {
-            const isSelected = filter.value === opt.value;
+          {singleOptions.map((opt) => {
+            const isSelected = singleGroup.value === opt.value;
             return (
               <button
                 key={opt.value}
@@ -252,7 +356,7 @@ export default function DashboardToolbar({
                 aria-selected={isSelected}
                 className={isSelected ? 'dashboard-toolbar-filter-option is-selected' : 'dashboard-toolbar-filter-option'}
                 onClick={() => {
-                  filter.onChange(opt.value);
+                  singleGroup.onChange(opt.value);
                   setPopoverPos(null);
                 }}
               >
@@ -265,6 +369,120 @@ export default function DashboardToolbar({
               </button>
             );
           })}
+        </div>,
+        document.body
+      )}
+
+      {popoverPos && isMultiGroup && ReactDOM.createPortal(
+        <div
+          ref={popoverRef}
+          className="dashboard-toolbar-submenu-anchor"
+          style={{
+            top: popoverPos.top,
+            right: popoverPos.right
+          }}
+        >
+          {isNarrowViewport && activeSubmenuGroup ? (
+            <div className="dashboard-toolbar-filter-popover" role="listbox" aria-label={activeSubmenuGroup.ariaLabel}>
+              <button
+                type="button"
+                className="dashboard-toolbar-filter-back"
+                onClick={() => setActiveGroupIdx(null)}
+              >
+                <ChevronLeft size={13} />
+                <span>{activeSubmenuGroup.label || activeSubmenuGroup.ariaLabel}</span>
+              </button>
+              {getGroupOptions(activeSubmenuGroup).map((opt) => {
+                const isSelected = activeSubmenuGroup.value === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    className={isSelected ? 'dashboard-toolbar-filter-option is-selected' : 'dashboard-toolbar-filter-option'}
+                    onClick={() => {
+                      activeSubmenuGroup.onChange(opt.value);
+                      setActiveGroupIdx(null);
+                    }}
+                  >
+                    {isSelected ? (
+                      <Check size={13} style={{ flexShrink: 0 }} />
+                    ) : (
+                      <span style={{ width: '13px', flexShrink: 0 }} />
+                    )}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <>
+              <div className="dashboard-toolbar-filter-popover" role="menu" aria-label="Filter criteria">
+                {normalizedGroups.map((group, idx) => {
+                  const defaultVal = getGroupDefault(group);
+                  const isNonDefault = group.value !== defaultVal;
+                  const currentLabel =
+                    getGroupOptions(group).find((o) => o.value === group.value)?.label ?? group.value;
+                  const isOpen = activeGroupIdx === idx;
+
+                  return (
+                    <button
+                      key={group.key || group.label || idx}
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="listbox"
+                      aria-expanded={isOpen}
+                      className={isOpen ? 'dashboard-toolbar-filter-group-row is-open' : 'dashboard-toolbar-filter-group-row'}
+                      onMouseEnter={() => setActiveGroupIdx(idx)}
+                      onClick={() => setActiveGroupIdx((prev) => (prev === idx ? null : idx))}
+                    >
+                      <span style={{ fontWeight: 500 }}>{group.label || group.ariaLabel}</span>
+                      <span
+                        className={
+                          isNonDefault
+                            ? 'dashboard-toolbar-filter-group-value is-active'
+                            : 'dashboard-toolbar-filter-group-value'
+                        }
+                      >
+                        <span>{currentLabel}</span>
+                        <ChevronRight size={13} style={{ flexShrink: 0 }} />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!isNarrowViewport && activeSubmenuGroup && (
+                <div
+                  className="dashboard-toolbar-filter-submenu"
+                  role="listbox"
+                  aria-label={activeSubmenuGroup.ariaLabel}
+                >
+                  {getGroupOptions(activeSubmenuGroup).map((opt) => {
+                    const isSelected = activeSubmenuGroup.value === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        className={isSelected ? 'dashboard-toolbar-filter-option is-selected' : 'dashboard-toolbar-filter-option'}
+                        onClick={() => activeSubmenuGroup.onChange(opt.value)}
+                      >
+                        {isSelected ? (
+                          <Check size={13} style={{ flexShrink: 0 }} />
+                        ) : (
+                          <span style={{ width: '13px', flexShrink: 0 }} />
+                        )}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>,
         document.body
       )}

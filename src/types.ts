@@ -889,6 +889,7 @@ export interface ContractRecord {
   slotSelections: Record<string, string>;
   fieldValues: Record<string, string>;
   manualDocumentNumber?: boolean;
+  customSeq?: number | null;
   snapshot?: ContractRecordSnapshot | null;
   voidReason?: string | null;
   voidedAt?: string | null;

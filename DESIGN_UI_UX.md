@@ -9,7 +9,7 @@ This document is the **single source of truth** for the visual design language o
 
 | Field | Value |
 |---|---|
-| **Verified At Commit** | (2026-12-11) — Universal `StickyTableAddRow` standard (`.sticky-table-add-row` / `.sticky-table-add-btn`, static `+ New`, zero item count, `overflow: clip`, `.is-stuck` auto-detection) replacing `.master-sticky-add-*` across all 6 creatable tables; seamless tree-group row modifiers (`.dashboard-tree-row--expanded`, `.dashboard-form-subrow--seamless`), unified `.dashboard-toolbar-query` (`--embedded`), `.dashboard-toolbar-filter-*` portal popover & active chip, calm `.dashboard-toolbar-trash-btn`, and universal `.toolbar-create-btn--accent` in `src/index.css`; `.signin-card input.signin-input` specificity `(0,2,1)`, upright placeholder, and `--component-radius` (`4px`) parity across Sign-In controls verified against source |
+| **Verified At Commit** | (2026-12-11) — `.doc-number-unified` & `.doc-number-unified-input` compact single-row segmented number input; Multi-criteria `DashboardToolbar` styles (`.dashboard-toolbar-active-chips`, `.dashboard-toolbar-external-chip`, `.dashboard-toolbar-submenu-anchor`, `.dashboard-toolbar-filter-group-row`, `.dashboard-toolbar-filter-submenu`, `.dashboard-toolbar-filter-back`) & Universal `StickyTableAddRow` standard (`.sticky-table-add-row` / `.sticky-table-add-btn`, static `+ New`, zero item count, `overflow: clip`, `.is-stuck` auto-detection), seamless tree-group row modifiers (`.dashboard-tree-row--expanded`, `.dashboard-form-subrow--seamless`), unified `.dashboard-toolbar-query` (`--embedded`), `.dashboard-toolbar-filter-*` portal popover & active chip, calm `.dashboard-toolbar-trash-btn`, universal `.toolbar-create-btn--accent`, `.signin-card input.signin-input` specificity `(0,2,1)`, upright placeholder, and `--component-radius` (`4px`) parity in `src/index.css` verified against source |
 
 ## 1. Design Principles
 
@@ -135,6 +135,7 @@ All buttons must use the base `.btn` class.
 - `.form-label`: Bold, small label text.
 - `input[type="text"]`, `input[type="number"]`, `textarea`, `select`: Standardized with white background, subtle inset shadow, and a teal glow on `:focus`.
 - `.process-calm-input`: Transparent borderless-at-rest override for `input[type="text"]` and `select` inside dense Workflow and Sign-off rows, revealing subtle border on `:hover` and `--primary` focus ring on `:focus`.
+- `.doc-number-unified` & `.doc-number-unified-input`: Unified single-row `34px` container combining optional `# Seq` prefix box and document number preview/override input with shared focus ring.
 - `input[readonly]`: Automatically styled with a light teal background (`rgba(16, 163, 163, 0.04)`) to denote auto-calculation.
 
 ### Tables & Data

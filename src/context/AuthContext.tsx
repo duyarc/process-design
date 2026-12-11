@@ -19,7 +19,8 @@ export type PermissionKey =
   | 'issue_contract'     // Issue (atomic numbering + snapshot) & Void contracts
   | 'design_contracts'   // Author contract templates & manage Master Data
   // User Management branch
-  | 'manage_users';      // Create / edit user accounts
+  | 'manage_users'       // Create / edit user accounts
+  | 'delete_users';      // Permanently delete user accounts (Admin only)
 
 // ─────────────────────────────────────────────────────────────
 // ROLE DEFINITIONS
@@ -57,6 +58,7 @@ const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMatrix = {
     'issue_contract',
     'design_contracts',
     'manage_users',
+    'delete_users',
   ]),
   supervisor: new Set<PermissionKey>([
     'view_document',
@@ -176,6 +178,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     if (!raw || typeof raw !== 'object') return next;
     (['admin', 'supervisor', 'operator'] as RoleId[]).forEach((rid) => {
+      if (rid === 'admin') return;
       if (Array.isArray(raw[rid])) {
         next[rid] = new Set(raw[rid] as PermissionKey[]);
       }

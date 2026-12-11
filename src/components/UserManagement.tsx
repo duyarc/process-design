@@ -7,12 +7,14 @@ import type {
   User,
   RoleId,
   PermissionKey,
+  RolePermissionsMatrix,
 } from '../context/AuthContext';
 import {
   Plus,
   X,
   ArrowLeft,
   Check,
+  Minus,
   Copy,
   RefreshCw,
   Loader2,
@@ -29,19 +31,36 @@ import { getAuthHeaders } from '../utils/authHeaders';
 // ─────────────────────────────────────────────────────────────
 // PERMISSION LABELS (chronological lifecycle order per module)
 // ─────────────────────────────────────────────────────────────
-const PERMISSION_ROWS: { key: PermissionKey; group: string; label: string }[] = [
-  { key: 'design_document',  group: 'Processes & Forms', label: 'Design drafts (create & edit processes, forms)' },
-  { key: 'version_document', group: 'Processes & Forms', label: 'Publish & version (publish, new version, delete)' },
-  { key: 'view_document',    group: 'Processes & Forms', label: 'View & print processes and forms' },
-  { key: 'fill_form',        group: 'Submissions',       label: 'Fill & submit new records' },
-  { key: 'verify_records',   group: 'Submissions',       label: 'Verify & sign off records' },
-  { key: 'view_records',     group: 'Submissions',       label: 'View & print submitted records' },
-  { key: 'design_contracts', group: 'Contracts',         label: 'Design templates & master data' },
-  { key: 'create_contract',  group: 'Contracts',         label: 'Create & edit contract drafts (+ inline master record)' },
-  { key: 'issue_contract',   group: 'Contracts',         label: 'Issue & void contracts' },
-  { key: 'view_contracts',   group: 'Contracts',         label: 'View, print & download contracts' },
-  { key: 'manage_users',     group: 'Administration',    label: 'Manage users' },
+interface PermissionRowDef {
+  key: PermissionKey;
+  group: string;
+  label: string;
+  detail?: string;
+  requires?: PermissionKey[];
+}
+
+const PERMISSION_ROWS: PermissionRowDef[] = [
+  { key: 'design_document',  group: 'Processes & Forms', label: 'Design drafts',       detail: 'Create & edit',              requires: ['view_document'] },
+  { key: 'version_document', group: 'Processes & Forms', label: 'Publish & version',   detail: 'Release, revise, delete',    requires: ['view_document'] },
+  { key: 'view_document',    group: 'Processes & Forms', label: 'View & print' },
+  { key: 'fill_form',        group: 'Submissions',       label: 'Fill & submit' },
+  { key: 'verify_records',   group: 'Submissions',       label: 'Verify & sign off',   requires: ['view_records'] },
+  { key: 'view_records',     group: 'Submissions',       label: 'View & print' },
+  { key: 'design_contracts', group: 'Contracts',         label: 'Design',              detail: 'Templates & master data',    requires: ['view_contracts'] },
+  { key: 'create_contract',  group: 'Contracts',         label: 'Create drafts',       detail: '+ inline master record',     requires: ['view_contracts'] },
+  { key: 'issue_contract',   group: 'Contracts',         label: 'Issue & void',        requires: ['view_contracts'] },
+  { key: 'view_contracts',   group: 'Contracts',         label: 'View, print & download' },
+  { key: 'manage_users',     group: 'Administration',    label: 'Manage users',        detail: 'Create & edit accounts' },
+  { key: 'delete_users',     group: 'Administration',    label: 'Delete users',        detail: 'Permanently remove accounts', requires: ['manage_users'] },
 ];
+
+function cloneRoleMatrix(matrix: RolePermissionsMatrix): RolePermissionsMatrix {
+  return {
+    admin: new Set(matrix.admin),
+    supervisor: new Set(matrix.supervisor),
+    operator: new Set(matrix.operator),
+  };
+}
 
 interface DemoLinkSetting {
   moduleKey: string;
@@ -95,7 +114,7 @@ interface Props {
 }
 
 const UserManagement: React.FC<Props> = ({ onBack }) => {
-  const { currentUser, users, setUsers, rolePermissions, setRolePermissions, saveRolePermissions } = useAuth();
+  const { currentUser, users, setUsers, rolePermissions, saveRolePermissions, hasPermission } = useAuth();
   const { showToast } = useToast();
   const {
     dateFormat,
@@ -108,13 +127,25 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
   const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'demo' | 'general'>('users');
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | RoleId>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'inactive' | 'ALL'>('active');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [formData, setFormData] = useState<Omit<User, 'id'>>(blankUser());
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [draftPermissions, setDraftPermissions] = useState<RolePermissionsMatrix>(() =>
+    cloneRoleMatrix(rolePermissions)
+  );
+  const [savingPermissions, setSavingPermissions] = useState(false);
+
+  useEffect(() => {
+    setDraftPermissions(cloneRoleMatrix(rolePermissions));
+  }, [rolePermissions]);
 
   // ── Determine what roles this user can create / edit ──────
   const isAdmin = currentUser?.role_id === 'admin';
+  const canDeleteUsers = isAdmin || hasPermission('delete_users');
   const allowedRoles: RoleId[] = isAdmin ? ['admin', 'supervisor', 'operator'] : ['operator'];
 
   // ── Admin Demo Links state ────────────────────────────────
@@ -273,7 +304,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
 
   // ── Filtered user list ────────────────────────────────────
   const normalizedQuery = normalizeSearchText(search);
-  const filteredUsers = users.filter((u) => {
+  const matchesRoleAndQuery = (u: User): boolean => {
     if (roleFilter !== 'ALL' && u.role_id !== roleFilter) return false;
     if (!normalizedQuery) return true;
     return (
@@ -282,7 +313,16 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
       normalizeSearchText(u.title || '').includes(normalizedQuery) ||
       normalizeSearchText(u.email || '').includes(normalizedQuery)
     );
+  };
+  const filteredUsers = users.filter((u) => {
+    if (statusFilter === 'active' && u.status !== 'active') return false;
+    if (statusFilter === 'inactive' && u.status === 'active') return false;
+    return matchesRoleAndQuery(u);
   });
+  const hiddenInactiveMatches =
+    statusFilter === 'active'
+      ? users.filter((u) => u.status !== 'active' && matchesRoleAndQuery(u)).length
+      : 0;
 
   // ── Drawer helpers ────────────────────────────────────────
   const openAdd = () => {
@@ -352,6 +392,9 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
 
       if (editingUser) {
         setUsers((prev) => prev.map((u) => u.id === editingUser.id ? savedUser : u));
+        if (editingUser.status === 'active' && savedUser.status !== 'active' && statusFilter === 'active') {
+          showToast('User set to inactive');
+        }
       } else {
         setUsers((prev) => [...prev, savedUser]);
       }
@@ -361,22 +404,109 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
     }
   };
 
-  // ── Toggle a permission for a role in the matrix ──────────
-  const togglePermission = async (roleId: RoleId, key: PermissionKey) => {
-    if (!isAdmin) return; // Only admin can modify the matrix
-    const previous = rolePermissions;
-    const updated = new Set(previous[roleId]);
-    if (updated.has(key)) {
-      updated.delete(key);
-    } else {
-      updated.add(key);
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTarget || !canDeleteUsers || deleteTarget.id === currentUser?.id) return;
+    try {
+      setDeletingUser(true);
+      const res = await fetch(`/api/users/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+        headers: getAuthHeaders()
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || 'Failed to delete user', 'error');
+        return;
+      }
+      setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      if (editingUser?.id === deleteTarget.id) {
+        closeDrawer();
+      }
+      setDeleteTarget(null);
+      showToast('User deleted');
+    } catch {
+      showToast('Failed to delete user', 'error');
+    } finally {
+      setDeletingUser(false);
     }
-    const nextMatrix = { ...previous, [roleId]: updated };
-    setRolePermissions(nextMatrix);
-    const saved = await saveRolePermissions(nextMatrix);
-    if (!saved) {
-      setRolePermissions(previous);
-      showToast('Failed to save permissions matrix');
+  };
+
+  // ── Staged permission matrix controls ─────────────────────
+  const roleActiveCounts: Record<RoleId, number> = {
+    admin: users.filter((u) => u.role_id === 'admin' && u.status === 'active').length,
+    supervisor: users.filter((u) => u.role_id === 'supervisor' && u.status === 'active').length,
+    operator: users.filter((u) => u.role_id === 'operator' && u.status === 'active').length,
+  };
+
+  const editableRoles: RoleId[] = ['supervisor', 'operator'];
+  const pendingPermChanges = editableRoles.reduce((count, roleId) => {
+    const savedSet = rolePermissions[roleId];
+    const draftSet = draftPermissions[roleId];
+    return (
+      count +
+      PERMISSION_ROWS.filter((row) => savedSet?.has(row.key) !== draftSet?.has(row.key)).length
+    );
+  }, 0);
+
+  const togglePermission = (roleId: RoleId, key: PermissionKey) => {
+    if (!isAdmin || roleId === 'admin') return;
+    setDraftPermissions((prev) => {
+      const updated = new Set(prev[roleId]);
+      if (updated.has(key)) {
+        updated.delete(key);
+        PERMISSION_ROWS.forEach((row) => {
+          if (row.requires?.includes(key)) {
+            updated.delete(row.key);
+          }
+        });
+      } else {
+        updated.add(key);
+        const targetRow = PERMISSION_ROWS.find((row) => row.key === key);
+        targetRow?.requires?.forEach((reqKey) => updated.add(reqKey));
+      }
+      return { ...prev, [roleId]: updated };
+    });
+  };
+
+  const toggleGroupPermissions = (roleId: RoleId, groupRows: PermissionRowDef[]) => {
+    if (!isAdmin || roleId === 'admin') return;
+    setDraftPermissions((prev) => {
+      const updated = new Set(prev[roleId]);
+      const allChecked = groupRows.every((row) => updated.has(row.key));
+      if (allChecked) {
+        groupRows.forEach((row) => {
+          updated.delete(row.key);
+          PERMISSION_ROWS.forEach((dep) => {
+            if (dep.requires?.includes(row.key)) {
+              updated.delete(dep.key);
+            }
+          });
+        });
+      } else {
+        groupRows.forEach((row) => {
+          updated.add(row.key);
+          row.requires?.forEach((reqKey) => updated.add(reqKey));
+        });
+      }
+      return { ...prev, [roleId]: updated };
+    });
+  };
+
+  const handleDiscardPermissions = () => {
+    setDraftPermissions(cloneRoleMatrix(rolePermissions));
+  };
+
+  const handleSavePermissions = async () => {
+    if (!isAdmin || pendingPermChanges === 0) return;
+    try {
+      setSavingPermissions(true);
+      const saved = await saveRolePermissions(draftPermissions);
+      if (saved) {
+        showToast('Permissions saved');
+      } else {
+        showToast('Failed to save permissions', 'error');
+      }
+    } finally {
+      setSavingPermissions(false);
     }
   };
 
@@ -401,7 +531,8 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
     whiteSpace: 'nowrap',
   });
 
-  const hasUserFilter = Boolean(search.trim() || roleFilter !== 'ALL');
+  const hasExplicitSearchOrRole = Boolean(search.trim() || roleFilter !== 'ALL');
+  const hasUserFilter = users.length > 0 && Boolean(hasExplicitSearchOrRole || statusFilter !== 'ALL');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 145px)' }}>
@@ -412,15 +543,34 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
           searchPlacement="right"
           searchQuery={search}
           onSearchChange={setSearch}
-          filter={
+          filterGroups={
             activeTab === 'users'
-              ? {
-                  value: roleFilter,
-                  allLabel: 'All roles',
-                  ariaLabel: 'Filter by role',
-                  options: ROLES.map((r) => ({ value: r.id, label: r.name })),
-                  onChange: (val) => setRoleFilter(val as 'ALL' | RoleId),
-                }
+              ? [
+                  {
+                    key: 'role',
+                    label: 'Role',
+                    value: roleFilter,
+                    allValue: 'ALL',
+                    allLabel: 'All roles',
+                    defaultValue: 'ALL',
+                    ariaLabel: 'Filter by role',
+                    options: ROLES.map((r) => ({ value: r.id, label: r.name })),
+                    onChange: (val) => setRoleFilter(val as 'ALL' | RoleId),
+                  },
+                  {
+                    key: 'status',
+                    label: 'Status',
+                    value: statusFilter,
+                    allValue: 'ALL',
+                    allLabel: 'All statuses',
+                    ariaLabel: 'Filter by status',
+                    options: [
+                      { value: 'active', label: 'Active' },
+                      { value: 'inactive', label: 'Inactive' },
+                    ],
+                    onChange: (val) => setStatusFilter(val as 'active' | 'inactive' | 'ALL'),
+                  },
+                ]
               : undefined
           }
           leading={
@@ -490,30 +640,66 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
           >
             {filteredUsers.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
-                <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-                  {hasUserFilter ? 'No matching users' : 'No users yet'}
-                </div>
-                {hasUserFilter ? (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setSearch('');
-                      setRoleFilter('ALL');
-                    }}
-                    style={{ margin: 0 }}
-                  >
-                    Clear
-                  </button>
+                {users.length === 0 ? (
+                  <>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                      No users yet
+                    </div>
+                    <button
+                      type="button"
+                      className="empty-state-action-link"
+                      onClick={openAdd}
+                    >
+                      <Plus size={14} />
+                      <span>New</span>
+                    </button>
+                  </>
+                ) : !hasExplicitSearchOrRole && statusFilter === 'active' && hiddenInactiveMatches > 0 ? (
+                  <>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                      No active users
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setStatusFilter('ALL')}
+                      style={{ margin: 0 }}
+                    >
+                      {`Show all (${hiddenInactiveMatches})`}
+                    </button>
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    className="empty-state-action-link"
-                    onClick={openAdd}
-                  >
-                    <Plus size={14} />
-                    <span>New</span>
-                  </button>
+                  <>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                      No matching users
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      {hasUserFilter && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setSearch('');
+                            setRoleFilter('ALL');
+                            setStatusFilter('ALL');
+                          }}
+                          style={{ margin: 0 }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                      {statusFilter === 'active' && hiddenInactiveMatches > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setStatusFilter('ALL')}
+                          style={{ margin: 0 }}
+                        >
+                          {`Show inactive (${hiddenInactiveMatches})`}
+                        </button>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             ) : (
@@ -626,7 +812,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
               className="paper-card"
               style={{
                 padding: 0,
-                overflow: 'hidden',
+                overflow: 'clip',
                 borderRadius: '8px',
                 border: '1px solid var(--neutral-border)',
                 marginBottom: 0,
@@ -636,12 +822,26 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
-                      <th style={{ padding: '0.6rem 0.75rem 0.6rem 1rem', textAlign: 'left', fontWeight: 600, width: '52%' }}>
+                      <th style={{ padding: '0.6rem 0.75rem 0.6rem 1rem', textAlign: 'left', fontWeight: 600 }}>
                         Permission
                       </th>
                       {ROLES.map((role) => (
-                        <th key={role.id} style={{ padding: '0.6rem 0.75rem', textAlign: 'center', fontWeight: 600, width: '16%' }}>
-                          {role.name}
+                        <th
+                          key={role.id}
+                          style={{ padding: '0.6rem 0.75rem', textAlign: 'center', fontWeight: 600, width: '130px', whiteSpace: 'nowrap' }}
+                          title={`${roleActiveCounts[role.id]} active user(s)`}
+                        >
+                          <span>{role.name}</span>
+                          <span
+                            style={{
+                              color: 'var(--text-muted)',
+                              fontWeight: 400,
+                              marginLeft: '0.3rem',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            · {roleActiveCounts[role.id]}
+                          </span>
                         </th>
                       ))}
                     </tr>
@@ -649,20 +849,95 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                   <tbody>
                     {Object.entries(permGroups).map(([groupName, rows]) => (
                       <React.Fragment key={groupName}>
-                        <tr>
+                        <tr style={{ background: '#fafbfc' }}>
                           <td
-                            colSpan={4}
                             style={{
-                              padding: '0.5rem 1rem',
-                              background: '#fafbfc',
+                              padding: '0.52rem 0.75rem 0.52rem 1rem',
                               borderTop: '1px solid var(--neutral-border)',
                               fontSize: '0.74rem',
                               fontWeight: 600,
-                              color: 'var(--text-muted)',
+                              color: 'var(--text-secondary)',
                             }}
                           >
                             {groupName}
                           </td>
+                          {ROLES.map((role) => {
+                            if (role.id === 'admin') {
+                              return (
+                                <td
+                                  key={role.id}
+                                  style={{
+                                    padding: '0.52rem 0.75rem',
+                                    borderTop: '1px solid var(--neutral-border)',
+                                    textAlign: 'center',
+                                    verticalAlign: 'middle',
+                                  }}
+                                >
+                                  <span
+                                    title="Admin always has full access"
+                                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.6 }}
+                                  >
+                                    <Check size={14} strokeWidth={2.5} />
+                                  </span>
+                                </td>
+                              );
+                            }
+                            const checkedCount = rows.filter((r) => draftPermissions[role.id]?.has(r.key)).length;
+                            const allChecked = checkedCount === rows.length;
+                            const someChecked = checkedCount > 0 && !allChecked;
+                            return (
+                              <td
+                                key={role.id}
+                                style={{
+                                  padding: '0.52rem 0.75rem',
+                                  borderTop: '1px solid var(--neutral-border)',
+                                  textAlign: 'center',
+                                  verticalAlign: 'middle',
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  onClick={() => toggleGroupPermissions(role.id, rows)}
+                                  disabled={!isAdmin}
+                                  aria-label={`${role.name}: ${groupName}`}
+                                  aria-checked={allChecked ? true : someChecked ? 'mixed' : false}
+                                  title={
+                                    isAdmin
+                                      ? allChecked
+                                        ? `Revoke all ${groupName}`
+                                        : `Grant all ${groupName}`
+                                      : 'Admin only'
+                                  }
+                                  style={{
+                                    width: '20px',
+                                    height: '20px',
+                                    borderRadius: '5px',
+                                    border: allChecked
+                                      ? 'none'
+                                      : someChecked
+                                        ? '1.5px solid var(--primary)'
+                                        : '1.5px solid #cbd5e1',
+                                    background: allChecked
+                                      ? 'var(--primary)'
+                                      : someChecked
+                                        ? 'rgba(16, 163, 163, 0.14)'
+                                        : 'transparent',
+                                    cursor: isAdmin ? 'pointer' : 'default',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    transition: 'all 0.12s ease',
+                                    margin: 0,
+                                    padding: 0,
+                                  }}
+                                >
+                                  {allChecked && <Check size={12} color="#fff" strokeWidth={3} />}
+                                  {someChecked && <Minus size={12} color="var(--primary)" strokeWidth={3} />}
+                                </button>
+                              </td>
+                            );
+                          })}
                         </tr>
                         {rows.map((row) => (
                           <tr
@@ -670,13 +945,45 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                             className="dashboard-tree-row"
                             style={{ borderTop: '1px solid var(--neutral-border)' }}
                           >
-                            <td style={{ padding: '0.68rem 0.75rem 0.68rem 1rem', color: 'var(--text-primary)' }}>
-                              {row.label}
+                            <td style={{ padding: '0.68rem 0.75rem 0.68rem 1.75rem' }}>
+                              <span style={{ fontWeight: 500, color: 'var(--text-primary)' }}>
+                                {row.label}
+                              </span>
+                              {row.detail && (
+                                <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', marginLeft: '0.4rem' }}>
+                                  · {row.detail}
+                                </span>
+                              )}
                             </td>
                             {ROLES.map((role) => {
-                              const hasIt = rolePermissions[role.id]?.has(row.key) ?? false;
+                              if (role.id === 'admin') {
+                                return (
+                                  <td
+                                    key={role.id}
+                                    style={{ padding: '0.68rem 0.75rem', textAlign: 'center', verticalAlign: 'middle' }}
+                                  >
+                                    <span
+                                      title="Admin always has full access"
+                                      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', opacity: 0.6 }}
+                                    >
+                                      <Check size={14} strokeWidth={2.5} />
+                                    </span>
+                                  </td>
+                                );
+                              }
+                              const hasIt = draftPermissions[role.id]?.has(row.key) ?? false;
+                              const isModified = (rolePermissions[role.id]?.has(row.key) ?? false) !== hasIt;
                               return (
-                                <td key={role.id} style={{ padding: '0.68rem 0.75rem', textAlign: 'center', verticalAlign: 'middle' }}>
+                                <td
+                                  key={role.id}
+                                  style={{
+                                    padding: '0.68rem 0.75rem',
+                                    textAlign: 'center',
+                                    verticalAlign: 'middle',
+                                    background: isModified ? 'rgba(16, 163, 163, 0.06)' : undefined,
+                                    transition: 'background-color 0.12s ease',
+                                  }}
+                                >
                                   <button
                                     type="button"
                                     onClick={() => togglePermission(role.id, row.key)}
@@ -711,6 +1018,46 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                   </tbody>
                 </table>
               </div>
+              {isAdmin && pendingPermChanges > 0 && (
+                <div
+                  style={{
+                    position: 'sticky',
+                    bottom: 0,
+                    zIndex: 10,
+                    background: '#fafbfc',
+                    borderTop: '1px solid var(--neutral-border)',
+                    padding: '0.7rem 1rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                  }}
+                >
+                  <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                    {pendingPermChanges} unsaved {pendingPermChanges === 1 ? 'change' : 'changes'}
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      disabled={savingPermissions}
+                      onClick={handleDiscardPermissions}
+                      style={{ margin: 0 }}
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={savingPermissions}
+                      onClick={handleSavePermissions}
+                      style={{ margin: 0 }}
+                    >
+                      {savingPermissions ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1172,18 +1519,32 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             </div>
 
             {/* Drawer footer */}
-            <div style={{ padding: '1rem 1.5rem', borderTop: '1px solid var(--neutral-border)', display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-              <button onClick={closeDrawer} className="btn btn-sm btn-secondary" style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}>
-                Cancel
-              </button>
-              <button
-                id="btn-save-user"
-                onClick={handleSave}
-                className="btn btn-sm btn-primary"
-                style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}
-              >
-                {editingUser ? 'Save' : 'Create'}
-              </button>
+            <div style={{ padding: '1rem 1.5rem', borderTop: '1px solid var(--neutral-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+              {editingUser && canDeleteUsers && editingUser.id !== currentUser?.id ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(editingUser)}
+                  className="btn btn-sm btn-outline-danger"
+                  style={{ borderRadius: '8px', padding: '0.5rem 0.9rem', margin: 0 }}
+                >
+                  Delete
+                </button>
+              ) : (
+                <div />
+              )}
+              <div style={{ display: 'flex', gap: '0.75rem' }}>
+                <button onClick={closeDrawer} className="btn btn-sm btn-secondary" style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}>
+                  Cancel
+                </button>
+                <button
+                  id="btn-save-user"
+                  onClick={handleSave}
+                  className="btn btn-sm btn-primary"
+                  style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}
+                >
+                  {editingUser ? 'Save' : 'Create'}
+                </button>
+              </div>
             </div>
           </div>
         </>
@@ -1274,6 +1635,23 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             <p>No scan results.</p>
           )
         }
+      />
+
+      {/* Delete User Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        title="Delete user?"
+        message={
+          deleteTarget
+            ? `Permanently delete ${deleteTarget.full_name} (${deleteTarget.username})? This action cannot be undone.`
+            : ''
+        }
+        confirmText="Delete"
+        cancelText="Cancel"
+        variant="danger"
+        loading={deletingUser}
+        onConfirm={handleConfirmDeleteUser}
+        onCancel={() => !deletingUser && setDeleteTarget(null)}
       />
 
       {/* Keyframe for drawer slide-in */}

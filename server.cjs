@@ -387,7 +387,7 @@ const DEFAULT_ROLE_PERMISSIONS_MAP = {
     'view_document', 'design_document', 'version_document',
     'fill_form', 'view_records', 'verify_records',
     'view_contracts', 'create_contract', 'issue_contract', 'design_contracts',
-    'manage_users'
+    'manage_users', 'delete_users'
   ],
   supervisor: [
     'view_document', 'design_document', 'version_document',
@@ -473,6 +473,7 @@ async function getRolePermissionsMap() {
       // Keep defaults
     }
   }
+  result.admin = [...DEFAULT_ROLE_PERMISSIONS_MAP.admin];
   rolePermissionsCache = result;
   return result;
 }
@@ -5409,8 +5410,8 @@ app.post('/api/users', requirePermission(['manage_users']), async (req, res) => 
   }
 });
 
-// DELETE /api/users/:id - Delete user (Admin only, prevents self-deletion)
-app.delete('/api/users/:id', requireAdmin, async (req, res) => {
+// DELETE /api/users/:id - Delete user (requires delete_users permission; non-admin can only delete operators, prevents self-deletion)
+app.delete('/api/users/:id', requirePermission(['delete_users']), async (req, res) => {
   const { id } = req.params;
   try {
     if (req.authUser?.id === id) {
@@ -5419,10 +5420,14 @@ app.delete('/api/users/:id', requireAdmin, async (req, res) => {
     if (!dbPool) {
       return res.status(503).json({ error: 'Database connection not available.' });
     }
-    const result = await dbPool.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
-    if (result.rows.length === 0) {
+    const existingRes = await dbPool.query('SELECT id, role_id FROM users WHERE id = $1', [id]);
+    if (existingRes.rows.length === 0) {
       return res.status(404).json({ error: 'User not found.' });
     }
+    if (req.authUser?.role_id !== 'admin' && existingRes.rows[0].role_id !== 'operator') {
+      return res.status(403).json({ error: 'Only Admin can delete Admin or Manager accounts.' });
+    }
+    await dbPool.query('DELETE FROM users WHERE id = $1', [id]);
     res.json({ success: true, id });
   } catch (err) {
     console.error('Error deleting user:', err);
@@ -6130,6 +6135,10 @@ app.put('/api/role-permissions', requireAdmin, async (req, res) => {
     const payload = req.body || {};
     const nextMatrix = {};
     for (const roleId of VALID_ROLE_IDS) {
+      if (roleId === 'admin') {
+        nextMatrix.admin = [...DEFAULT_ROLE_PERMISSIONS_MAP.admin];
+        continue;
+      }
       nextMatrix[roleId] = Array.isArray(payload[roleId])
         ? [...new Set(payload[roleId].map(String))]
         : [...DEFAULT_ROLE_PERMISSIONS_MAP[roleId]];
