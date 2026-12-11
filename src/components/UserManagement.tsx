@@ -9,26 +9,19 @@ import type {
   PermissionKey,
 } from '../context/AuthContext';
 import {
-  Users,
-  ShieldCheck,
-  Link2,
   Plus,
-  Pencil,
   X,
   ArrowLeft,
   Check,
   Copy,
   RefreshCw,
-  Search,
-  UserCircle2,
-  HardDrive,
-  Trash2,
   Loader2,
-  SlidersHorizontal,
 } from 'lucide-react';
 import ConfirmModal from './common/ConfirmModal';
+import DashboardToolbar from './common/DashboardToolbar';
 import StickyTableAddRow from './common/StickyTableAddRow';
 import { useToast } from '../context/ToastContext';
+import { normalizeSearchText } from '../utils/searchUtils';
 import { useSettings } from '../context/SettingsContext';
 import { formatDateBySetting, VALID_SYSTEM_DATE_FORMATS, type SystemDateFormat } from '../utils/dateFormatUtils';
 import { getAuthHeaders } from '../utils/authHeaders';
@@ -82,15 +75,6 @@ const DEMO_MODULES: Array<{
 ];
 
 // ─────────────────────────────────────────────────────────────
-// ROLE BADGE COLOR HELPER
-// ─────────────────────────────────────────────────────────────
-const ROLE_COLORS: Record<RoleId, { bg: string; color: string }> = {
-  admin:      { bg: '#fef3c7', color: '#92400e' },
-  supervisor: { bg: '#dbeafe', color: '#1e40af' },
-  operator:   { bg: '#d1fae5', color: '#065f46' },
-};
-
-// ─────────────────────────────────────────────────────────────
 // BLANK USER TEMPLATE
 // ─────────────────────────────────────────────────────────────
 const blankUser = (): Omit<User, 'id'> => ({
@@ -123,6 +107,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
 
   const [activeTab, setActiveTab] = useState<'users' | 'roles' | 'demo' | 'general'>('users');
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | RoleId>('ALL');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [formData, setFormData] = useState<Omit<User, 'id'>>(blankUser());
@@ -287,11 +272,17 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
   };
 
   // ── Filtered user list ────────────────────────────────────
-  const filteredUsers = users.filter((u) =>
-    u.full_name.toLowerCase().includes(search.toLowerCase()) ||
-    u.username.toLowerCase().includes(search.toLowerCase()) ||
-    u.title.toLowerCase().includes(search.toLowerCase())
-  );
+  const normalizedQuery = normalizeSearchText(search);
+  const filteredUsers = users.filter((u) => {
+    if (roleFilter !== 'ALL' && u.role_id !== roleFilter) return false;
+    if (!normalizedQuery) return true;
+    return (
+      normalizeSearchText(u.full_name).includes(normalizedQuery) ||
+      normalizeSearchText(u.username).includes(normalizedQuery) ||
+      normalizeSearchText(u.title || '').includes(normalizedQuery) ||
+      normalizeSearchText(u.email || '').includes(normalizedQuery)
+    );
+  });
 
   // ── Drawer helpers ────────────────────────────────────────
   const openAdd = () => {
@@ -396,601 +387,668 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
     return acc;
   }, {});
 
+  const underlineTabStyle = (active: boolean): React.CSSProperties => ({
+    background: 'transparent',
+    border: 'none',
+    borderBottom: active ? '2px solid var(--text-primary)' : '2px solid transparent',
+    borderRadius: 0,
+    padding: '0.45rem 0.55rem',
+    fontSize: '0.83rem',
+    fontWeight: active ? 600 : 500,
+    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+    cursor: 'pointer',
+    margin: 0,
+    whiteSpace: 'nowrap',
+  });
+
+  const hasUserFilter = Boolean(search.trim() || roleFilter !== 'ALL');
+
   return (
-    <div style={{ padding: '1.5rem 2rem', maxWidth: '1100px', margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button
-            type="button"
-            onClick={onBack}
-            title="Back"
-            aria-label="Back"
-            style={{
-              width: '32px', height: '32px', borderRadius: '8px', border: 'none',
-              background: 'transparent', color: 'var(--text-secondary)',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer', padding: 0, margin: 0, flexShrink: 0
-            }}
-            onMouseEnter={(e) => { e.currentTarget.style.background = '#e2e8f0'; }}
-            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-          >
-            <ArrowLeft size={17} />
-          </button>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Administration
-            </h2>
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Users, role permissions &amp; storage
-            </p>
-          </div>
-        </div>
-
-        {/* Storage Quota & GC Toolbar (Admin Only) */}
-        {isAdmin && storageQuota && storageQuota.isConfigured && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.75rem',
-              padding: '0.4rem 0.85rem',
-              background: 'var(--neutral-bg, #f8fafc)',
-              border: '1px solid var(--neutral-border, #e2e8f0)',
-              borderRadius: '8px',
-              fontSize: '0.8rem',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-secondary)' }}>
-              <HardDrive size={15} style={{ color: 'var(--primary)' }} />
-              <span>
-                <strong style={{ color: 'var(--text-primary)' }}>
-                  {(storageQuota.totalSize / (1024 * 1024)).toFixed(1)} MB
-                </strong>
-                {' / '}
-                {(storageQuota.quotaLimit / (1024 * 1024 * 1024)).toFixed(0)} GB
-                {' '}
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                  ({storageQuota.percentage}%)
-                </span>
-              </span>
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 145px)' }}>
+      <div style={{ flex: 1 }}>
+        <DashboardToolbar
+          bare
+          hideSearch={activeTab !== 'users'}
+          searchPlacement="right"
+          searchQuery={search}
+          onSearchChange={setSearch}
+          filter={
+            activeTab === 'users'
+              ? {
+                  value: roleFilter,
+                  allLabel: 'All roles',
+                  ariaLabel: 'Filter by role',
+                  options: ROLES.map((r) => ({ value: r.id, label: r.name })),
+                  onChange: (val) => setRoleFilter(val as 'ALL' | RoleId),
+                }
+              : undefined
+          }
+          leading={
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="header-icon-btn"
+                onClick={onBack}
+                title="Back"
+                aria-label="Back"
+              >
+                <ArrowLeft size={16} />
+              </button>
+              <div style={{ width: '1px', height: '18px', background: 'var(--neutral-border)', flexShrink: 0 }} />
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }} role="tablist" aria-label="Settings sections">
+                {[
+                  { id: 'users' as const, label: 'Users' },
+                  { id: 'roles' as const, label: 'Roles' },
+                  ...(isAdmin
+                    ? [
+                        { id: 'demo' as const, label: 'Demo Links' },
+                        { id: 'general' as const, label: 'General' },
+                      ]
+                    : []),
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    style={underlineTabStyle(activeTab === tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
+          }
+          actions={
+            activeTab === 'users' ? (
+              <button
+                id="btn-add-user"
+                type="button"
+                className="toolbar-create-btn toolbar-create-btn--accent"
+                title="New"
+                aria-label="New"
+                onClick={openAdd}
+              >
+                <Plus size={16} strokeWidth={2} />
+              </button>
+            ) : undefined
+          }
+        />
 
-            {/* Progress bar */}
+        {/* ── TAB: USERS ── */}
+        {activeTab === 'users' && (
+          <div
+            className="paper-card"
+            style={{
+              padding: 0,
+              overflow: 'clip',
+              borderRadius: '8px',
+              border: '1px solid var(--neutral-border)',
+              marginBottom: 0,
+            }}
+          >
+            {filteredUsers.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '4rem 1.5rem' }}>
+                <div style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
+                  {hasUserFilter ? 'No matching users' : 'No users yet'}
+                </div>
+                {hasUserFilter ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSearch('');
+                      setRoleFilter('ALL');
+                    }}
+                    style={{ margin: 0 }}
+                  >
+                    Clear
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="empty-state-action-link"
+                    onClick={openAdd}
+                  >
+                    <Plus size={14} />
+                    <span>New</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                        <th style={{ padding: '0.6rem 0.75rem 0.6rem 1rem', textAlign: 'left', fontWeight: 600, width: '32%' }}>Name</th>
+                        <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '26%' }}>Title</th>
+                        <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '20%' }}>Username</th>
+                        <th style={{ padding: '0.6rem 0.75rem', textAlign: 'left', fontWeight: 600, width: '14%' }}>Role</th>
+                        <th style={{ padding: '0.6rem 1rem 0.6rem 0.75rem', textAlign: 'right', fontWeight: 600, width: '8%' }} aria-label="Actions" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredUsers.map((user, idx) => {
+                        const canEdit = isAdmin || user.role_id === 'operator';
+                        const isInactive = user.status !== 'active';
+                        const roleName = ROLES.find((r) => r.id === user.role_id)?.name ?? user.role_id;
+                        const roleWeight = user.role_id === 'admin' ? 600 : user.role_id === 'supervisor' ? 500 : 400;
+                        const roleColor =
+                          user.role_id === 'admin'
+                            ? 'var(--text-primary)'
+                            : user.role_id === 'supervisor'
+                              ? 'var(--text-secondary)'
+                              : 'var(--text-muted)';
+
+                        return (
+                          <tr
+                            key={user.id}
+                            className="dashboard-tree-row process-hover-row"
+                            onClick={() => canEdit && openEdit(user)}
+                            style={{
+                              borderBottom: idx === filteredUsers.length - 1 ? 'none' : '1px solid var(--neutral-border)',
+                              cursor: canEdit ? 'pointer' : 'default',
+                              opacity: isInactive ? 0.58 : 1,
+                            }}
+                          >
+                            <td style={{ padding: '0.75rem 0.75rem 0.75rem 1rem', verticalAlign: 'middle' }}>
+                              <span style={{ fontWeight: 600, fontSize: '0.9rem', letterSpacing: '-0.01em', color: 'var(--text-primary)' }}>
+                                {user.full_name}
+                              </span>
+                              {isInactive && (
+                                <span style={{ fontSize: '0.75rem', fontWeight: 400, color: 'var(--text-muted)', marginLeft: '0.45rem' }}>
+                                  · Inactive
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '0.75rem 0.75rem', verticalAlign: 'middle', color: user.title ? 'var(--text-secondary)' : 'var(--text-muted)' }}>
+                              {user.title || '—'}
+                            </td>
+                            <td style={{ padding: '0.75rem 0.75rem', verticalAlign: 'middle', fontFamily: 'monospace', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                              {user.username}
+                            </td>
+                            <td style={{ padding: '0.75rem 0.75rem', verticalAlign: 'middle', fontSize: '0.83rem', fontWeight: roleWeight, color: roleColor }}>
+                              {roleName}
+                            </td>
+                            <td style={{ padding: '0.6rem 1rem 0.6rem 0.75rem', textAlign: 'right', verticalAlign: 'middle' }} onClick={(e) => e.stopPropagation()}>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="process-hover-reveal"
+                                  onClick={() => openEdit(user)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '0.78rem',
+                                    fontWeight: 500,
+                                    padding: '0.22rem 0.45rem',
+                                    borderRadius: '5px',
+                                    cursor: 'pointer',
+                                    margin: 0,
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.background = '#f1f5f9';
+                                    e.currentTarget.style.color = 'var(--text-primary)';
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.background = 'transparent';
+                                    e.currentTarget.style.color = 'var(--text-secondary)';
+                                  }}
+                                >
+                                  Edit
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <StickyTableAddRow onClick={openAdd} />
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ── TAB: ROLE MATRIX ── */}
+        {activeTab === 'roles' && (
+          <div>
+            {!isAdmin && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.6rem' }}>
+                View only — Admin permission required to edit.
+              </div>
+            )}
+            <div
+              className="paper-card"
+              style={{
+                padding: 0,
+                overflow: 'hidden',
+                borderRadius: '8px',
+                border: '1px solid var(--neutral-border)',
+                marginBottom: 0,
+              }}
+            >
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--neutral-border)', background: '#fafbfc', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>
+                      <th style={{ padding: '0.6rem 0.75rem 0.6rem 1rem', textAlign: 'left', fontWeight: 600, width: '52%' }}>
+                        Permission
+                      </th>
+                      {ROLES.map((role) => (
+                        <th key={role.id} style={{ padding: '0.6rem 0.75rem', textAlign: 'center', fontWeight: 600, width: '16%' }}>
+                          {role.name}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(permGroups).map(([groupName, rows]) => (
+                      <React.Fragment key={groupName}>
+                        <tr>
+                          <td
+                            colSpan={4}
+                            style={{
+                              padding: '0.5rem 1rem',
+                              background: '#fafbfc',
+                              borderTop: '1px solid var(--neutral-border)',
+                              fontSize: '0.74rem',
+                              fontWeight: 600,
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {groupName}
+                          </td>
+                        </tr>
+                        {rows.map((row) => (
+                          <tr
+                            key={row.key}
+                            className="dashboard-tree-row"
+                            style={{ borderTop: '1px solid var(--neutral-border)' }}
+                          >
+                            <td style={{ padding: '0.68rem 0.75rem 0.68rem 1rem', color: 'var(--text-primary)' }}>
+                              {row.label}
+                            </td>
+                            {ROLES.map((role) => {
+                              const hasIt = rolePermissions[role.id]?.has(row.key) ?? false;
+                              return (
+                                <td key={role.id} style={{ padding: '0.68rem 0.75rem', textAlign: 'center', verticalAlign: 'middle' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePermission(role.id, row.key)}
+                                    disabled={!isAdmin}
+                                    aria-label={`${role.name}: ${row.label}`}
+                                    aria-pressed={hasIt}
+                                    title={isAdmin ? (hasIt ? 'Revoke permission' : 'Grant permission') : 'Admin only'}
+                                    style={{
+                                      width: '20px',
+                                      height: '20px',
+                                      borderRadius: '5px',
+                                      border: hasIt ? 'none' : '1.5px solid #cbd5e1',
+                                      background: hasIt ? 'var(--primary)' : 'transparent',
+                                      cursor: isAdmin ? 'pointer' : 'default',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      transition: 'all 0.12s ease',
+                                      margin: 0,
+                                      padding: 0,
+                                    }}
+                                  >
+                                    {hasIt && <Check size={12} color="#fff" strokeWidth={3} />}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </React.Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── TAB: DEMO LINKS (ADMIN ONLY, EXTENSIBLE PER MODULE) ── */}
+        {activeTab === 'demo' && isAdmin && (
+          <div
+            className="paper-card"
+            style={{
+              padding: 0,
+              overflow: 'hidden',
+              borderRadius: '8px',
+              border: '1px solid var(--neutral-border)',
+              marginBottom: 0,
+            }}
+          >
+            {loadingDemoLinks && demoLinks.length === 0 ? (
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
+                Loading demo links...
+              </div>
+            ) : (
+              DEMO_MODULES.map((mod, mIdx) => (
+                <div
+                  key={mod.key}
+                  style={{ borderTop: mIdx === 0 ? 'none' : '1px solid var(--neutral-border)' }}
+                >
+                  <div
+                    style={{
+                      padding: '0.5rem 1.15rem',
+                      background: '#fafbfc',
+                      borderBottom: '1px solid var(--neutral-border)',
+                      fontSize: '0.74rem',
+                      fontWeight: 600,
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    {mod.label}
+                  </div>
+                  {mod.roles.map((rSpec, rIdx) => {
+                    const row = demoLinks.find((d) => d.moduleKey === mod.key && d.roleId === rSpec.roleId);
+                    const enabled = Boolean(row?.enabled);
+                    const permSummary =
+                      mod.permissions
+                        .filter((p) => rolePermissions[rSpec.roleId]?.has(p.key))
+                        .map((p) => p.label)
+                        .join(' · ') || 'No permissions';
+                    const rowKey = `${mod.key}::${rSpec.roleId}`;
+                    const busy = togglingDemoKey === rowKey;
+                    const demoUrl = row?.token ? `${window.location.origin}/demo/${row.token}` : '';
+
+                    return (
+                      <div
+                        key={rSpec.roleId}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '1rem',
+                          padding: '0.9rem 1.15rem',
+                          background: '#ffffff',
+                          borderTop: rIdx === 0 ? 'none' : '1px solid var(--neutral-border)',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ minWidth: '180px' }}>
+                          <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                            {rSpec.label}
+                          </div>
+                          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                            {permSummary}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          {enabled && demoUrl && (
+                            <>
+                              <span
+                                title={demoUrl}
+                                style={{
+                                  fontFamily: 'monospace',
+                                  fontSize: '0.76rem',
+                                  color: 'var(--text-secondary)',
+                                  background: 'var(--neutral-bg)',
+                                  border: '1px solid var(--neutral-border)',
+                                  borderRadius: '6px',
+                                  padding: '0.28rem 0.55rem',
+                                  maxWidth: '300px',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {demoUrl}
+                              </span>
+
+                              <button
+                                type="button"
+                                className="header-icon-btn"
+                                title="Copy"
+                                aria-label="Copy"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(demoUrl);
+                                    setCopiedDemoKey(rowKey);
+                                    showToast('Copied demo link');
+                                    setTimeout(() => setCopiedDemoKey((prev) => (prev === rowKey ? null : prev)), 1500);
+                                  } catch {
+                                    showToast('Failed to copy link');
+                                  }
+                                }}
+                              >
+                                {copiedDemoKey === rowKey ? <Check size={14} style={{ color: 'var(--primary)' }} /> : <Copy size={14} />}
+                              </button>
+
+                              <button
+                                type="button"
+                                className="header-icon-btn"
+                                title="Rotate"
+                                aria-label="Rotate"
+                                onClick={() => setRotateTarget({ moduleKey: mod.key, roleId: rSpec.roleId, roleLabel: rSpec.label })}
+                              >
+                                <RefreshCw size={14} />
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`Toggle ${rSpec.label} demo link`}
+                            disabled={busy || !row}
+                            onClick={() => {
+                              void handleToggleDemoLink(mod.key, rSpec.roleId, !enabled);
+                            }}
+                            style={{
+                              width: '38px',
+                              height: '22px',
+                              borderRadius: '999px',
+                              border: 'none',
+                              padding: '2px',
+                              background: enabled ? 'var(--primary)' : '#cbd5e1',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: enabled ? 'flex-end' : 'flex-start',
+                              cursor: busy || !row ? 'not-allowed' : 'pointer',
+                              transition: 'background-color 0.15s ease',
+                              marginLeft: '0.25rem',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: '18px',
+                                height: '18px',
+                                borderRadius: '50%',
+                                background: '#ffffff',
+                                boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)',
+                              }}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* ── TAB: GENERAL (ADMIN ONLY) ── */}
+        {activeTab === 'general' && isAdmin && (
+          <div
+            className="paper-card"
+            style={{
+              padding: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              borderRadius: '8px',
+              border: '1px solid var(--neutral-border)',
+              marginBottom: 0,
+            }}
+          >
             <div
               style={{
-                width: '50px',
-                height: '5px',
-                background: '#e2e8f0',
-                borderRadius: '3px',
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  width: `${Math.min(100, parseFloat(storageQuota.percentage))}%`,
-                  height: '100%',
-                  background: parseFloat(storageQuota.percentage) > 80 ? 'var(--danger, #ef4444)' : 'var(--primary)',
-                  borderRadius: '3px',
-                }}
-              />
-            </div>
-
-            {/* Clean orphan button */}
-            <button
-              onClick={handleOpenGcModal}
-              disabled={isGcScanning || isGcCleaning}
-              className="btn btn-sm btn-secondary"
-              style={{
+                padding: '1rem 1.25rem',
                 display: 'flex',
                 alignItems: 'center',
-                gap: '0.35rem',
-                padding: '0.25rem 0.65rem',
-                fontSize: '0.75rem',
-                borderRadius: '6px',
-                cursor: 'pointer',
+                justifyContent: 'space-between',
+                gap: '1rem',
               }}
-              title="Scan and remove orphaned Cloudflare R2 media"
             >
-              <Trash2 size={12} style={{ color: 'var(--text-secondary)' }} />
-              <span>Cleanup</span>
-            </button>
+              <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                Date format
+              </span>
+              <select
+                aria-label="Date format"
+                disabled={savingSettings}
+                value={dateFormat}
+                onChange={async (e) => {
+                  const next = e.target.value as SystemDateFormat;
+                  try {
+                    await updateDateFormat(next);
+                    showToast(`Date format set to ${next}`);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Failed to update date format');
+                  }
+                }}
+                style={{
+                  width: 'auto',
+                  minWidth: '220px',
+                  fontSize: '0.84rem',
+                  padding: '0.42rem 0.65rem',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {VALID_SYSTEM_DATE_FORMATS.map((fmt) => (
+                  <option key={fmt} value={fmt}>
+                    {fmt} · {formatDateBySetting(new Date(), fmt)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div
+              style={{
+                padding: '1rem 1.25rem',
+                borderTop: '1px solid var(--neutral-border)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '1rem',
+              }}
+            >
+              <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                Standardize Word footer
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={standardizeContractFooter}
+                aria-label="Standardize Word footer"
+                disabled={savingSettings}
+                onClick={async () => {
+                  const next = !standardizeContractFooter;
+                  try {
+                    await updateStandardizeContractFooter(next);
+                    showToast(next ? 'Standardized Word footer enabled' : 'Standardized Word footer disabled');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Failed to update footer setting');
+                  }
+                }}
+                style={{
+                  width: '38px',
+                  height: '22px',
+                  borderRadius: '999px',
+                  border: 'none',
+                  padding: '2px',
+                  background: standardizeContractFooter ? 'var(--primary)' : '#cbd5e1',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: standardizeContractFooter ? 'flex-end' : 'flex-start',
+                  cursor: savingSettings ? 'not-allowed' : 'pointer',
+                  transition: 'background-color 0.15s ease',
+                  opacity: savingSettings ? 0.65 : 1,
+                }}
+              >
+                <span
+                  style={{
+                    width: '18px',
+                    height: '18px',
+                    borderRadius: '50%',
+                    background: '#ffffff',
+                    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)',
+                  }}
+                />
+              </button>
+            </div>
+
+            {storageQuota && storageQuota.isConfigured && (
+              <div
+                style={{
+                  padding: '1rem 1.25rem',
+                  borderTop: '1px solid var(--neutral-border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  Storage
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.82rem', fontVariantNumeric: 'tabular-nums', color: 'var(--text-secondary)' }}>
+                    <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                      {(storageQuota.totalSize / (1024 * 1024)).toFixed(1)} MB
+                    </strong>
+                    {' / '}
+                    {(storageQuota.quotaLimit / (1024 * 1024 * 1024)).toFixed(0)} GB{' '}
+                    <span style={{ color: 'var(--text-muted)' }}>({storageQuota.percentage}%)</span>
+                  </span>
+                  <div
+                    style={{
+                      width: '64px',
+                      height: '5px',
+                      background: '#e2e8f0',
+                      borderRadius: '999px',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.min(100, parseFloat(storageQuota.percentage))}%`,
+                        height: '100%',
+                        background: parseFloat(storageQuota.percentage) > 80 ? 'var(--danger, #ef4444)' : 'var(--primary)',
+                        borderRadius: '999px',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleOpenGcModal}
+                    disabled={isGcScanning || isGcCleaning}
+                    className="btn btn-sm btn-secondary"
+                    style={{ margin: 0, fontSize: '0.78rem', padding: '0.32rem 0.7rem' }}
+                    title="Scan and remove orphaned Cloudflare R2 media"
+                  >
+                    Cleanup
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
-
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', borderBottom: '2px solid var(--neutral-border)' }}>
-        {[
-          { id: 'users' as const, label: 'Users', icon: <Users size={15} /> },
-          { id: 'roles' as const, label: 'Roles & Permissions', icon: <ShieldCheck size={15} /> },
-          ...(isAdmin ? [
-            { id: 'demo' as const, label: 'Demo Links', icon: <Link2 size={15} /> },
-            { id: 'general' as const, label: 'General', icon: <SlidersHorizontal size={15} /> },
-          ] : []),
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '0.4rem',
-              padding: '0.6rem 1.2rem',
-              border: 'none', background: 'transparent', cursor: 'pointer',
-              fontSize: '0.875rem', fontWeight: 600,
-              color: activeTab === tab.id ? 'var(--primary)' : 'var(--text-secondary)',
-              borderBottom: `2px solid ${activeTab === tab.id ? 'var(--primary)' : 'transparent'}`,
-              marginBottom: '-2px',
-              transition: 'color 0.2s',
-            }}
-          >
-            {tab.icon} {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* ── TAB: USERS ── */}
-      {activeTab === 'users' && (
-        <>
-          {/* Toolbar */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', gap: '1rem' }}>
-            <div style={{ position: 'relative', flex: 1, maxWidth: '320px' }}>
-              <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-secondary)' }} />
-              <input
-                placeholder="Search name, username, title..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                style={{
-                  width: '100%', boxSizing: 'border-box',
-                  padding: '0.5rem 0.75rem 0.5rem 2.2rem',
-                  border: '1px solid var(--neutral-border)', borderRadius: '8px',
-                  fontSize: '0.85rem', color: 'var(--text-primary)',
-                  background: 'var(--surface, #fff)',
-                  outline: 'none',
-                }}
-              />
-            </div>
-            <button
-              id="btn-add-user"
-              className="btn btn-sm btn-primary"
-              onClick={openAdd}
-              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', borderRadius: '8px', padding: '0.5rem 1rem', whiteSpace: 'nowrap' }}
-            >
-              <Plus size={15} /> Add User
-            </button>
-          </div>
-
-          {/* User Table */}
-          <div style={{ border: '1px solid var(--neutral-border)', borderRadius: '12px', overflow: 'clip', background: 'var(--neutral-card)' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-              <thead>
-                <tr style={{ background: 'var(--surface-alt, #f9fafb)' }}>
-                  {['Name', 'Title', 'Username', 'Role', 'Status', ''].map((h) => (
-                    <th key={h} style={{ padding: '0.75rem 1rem', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.78rem', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredUsers.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                      No matching users found.
-                    </td>
-                  </tr>
-                )}
-                {filteredUsers.map((user, idx) => {
-                  const roleColors = ROLE_COLORS[user.role_id];
-                  const canEdit = isAdmin || user.role_id === 'operator';
-                  return (
-                    <tr
-                      key={user.id}
-                      style={{ borderTop: idx === 0 ? 'none' : '1px solid var(--neutral-border)', background: 'var(--surface, #fff)', transition: 'background 0.15s' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-alt, #f9fafb)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--surface, #fff)')}
-                    >
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                          <UserCircle2 size={28} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-                          <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{user.full_name}</span>
-                        </div>
-                      </td>
-                      <td style={{ padding: '0.85rem 1rem', color: 'var(--text-secondary)' }}>{user.title}</td>
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <code style={{ fontSize: '0.8rem', background: '#f3f4f6', padding: '0.15rem 0.45rem', borderRadius: '5px', color: 'var(--text-primary)' }}>
-                          {user.username}
-                        </code>
-                      </td>
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <span style={{
-                          background: roleColors.bg, color: roleColors.color,
-                          padding: '0.2rem 0.6rem', borderRadius: '20px',
-                          fontSize: '0.75rem', fontWeight: 700,
-                        }}>
-                          {ROLES.find((r) => r.id === user.role_id)?.name ?? user.role_id}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.85rem 1rem' }}>
-                        <span style={{
-                          color: user.status === 'active' ? '#059669' : '#9ca3af',
-                          fontWeight: 600, fontSize: '0.8rem',
-                        }}>
-                          {user.status === 'active' ? '● Active' : '○ Inactive'}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
-                        {canEdit && (
-                          <button
-                            className="btn btn-sm btn-secondary"
-                            onClick={() => openEdit(user)}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', borderRadius: '7px', padding: '0.3rem 0.7rem' }}
-                          >
-                            <Pencil size={13} /> Edit
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {filteredUsers.length > 0 && <StickyTableAddRow onClick={openAdd} />}
-          </div>
-        </>
-      )}
-
-      {/* ── TAB: ROLE MATRIX ── */}
-      {activeTab === 'roles' && (
-        <div>
-          {!isAdmin && (
-            <div style={{ padding: '0.75rem 1rem', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: '8px', fontSize: '0.82rem', color: '#92400e', marginBottom: '1rem' }}>
-              Only Admin users can modify role permissions.
-            </div>
-          )}
-          <div style={{ border: '1px solid var(--neutral-border)', borderRadius: '12px', overflow: 'hidden' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-              <thead>
-                <tr style={{ background: 'var(--surface-alt, #f9fafb)' }}>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'left', fontWeight: 600, color: 'var(--text-secondary)', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.04em', width: '50%' }}>
-                    Permission
-                  </th>
-                  {ROLES.map((role) => (
-                    <th key={role.id} style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 600, fontSize: '0.78rem' }}>
-                      <span style={{
-                        background: ROLE_COLORS[role.id].bg, color: ROLE_COLORS[role.id].color,
-                        padding: '0.2rem 0.65rem', borderRadius: '20px', whiteSpace: 'nowrap',
-                        fontSize: '0.78rem', fontWeight: 700,
-                      }}>
-                        {role.name}
-                      </span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(permGroups).map(([groupName, rows]) => (
-                  <React.Fragment key={groupName}>
-                    {/* Group header row */}
-                    <tr>
-                      <td
-                        colSpan={4}
-                        style={{ padding: '0.45rem 1rem', background: '#f1f5f9', fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.05em', textTransform: 'uppercase' }}
-                      >
-                        {groupName}
-                      </td>
-                    </tr>
-                    {rows.map((row, idx) => (
-                      <tr
-                        key={row.key}
-                        style={{ borderTop: '1px solid var(--neutral-border)', background: idx % 2 === 0 ? 'var(--surface, #fff)' : 'var(--surface-alt, #fafafa)' }}
-                      >
-                        <td style={{ padding: '0.8rem 1rem', color: 'var(--text-primary)' }}>{row.label}</td>
-                        {ROLES.map((role) => {
-                          const hasIt = rolePermissions[role.id]?.has(row.key) ?? false;
-                          return (
-                            <td key={role.id} style={{ padding: '0.8rem 1rem', textAlign: 'center' }}>
-                              <button
-                                onClick={() => togglePermission(role.id, row.key)}
-                                disabled={!isAdmin}
-                                title={isAdmin ? (hasIt ? 'Revoke permission' : 'Grant permission') : 'Admin only'}
-                                style={{
-                                  width: '26px', height: '26px',
-                                  borderRadius: '6px',
-                                  border: hasIt ? 'none' : '2px solid #d1d5db',
-                                  background: hasIt ? 'var(--primary)' : 'transparent',
-                                  cursor: isAdmin ? 'pointer' : 'default',
-                                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                                  transition: 'all 0.15s',
-                                }}
-                              >
-                                {hasIt && <Check size={14} color="#fff" strokeWidth={3} />}
-                              </button>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </React.Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ── TAB: DEMO LINKS (ADMIN ONLY, EXTENSIBLE PER MODULE) ── */}
-      {activeTab === 'demo' && isAdmin && (
-        <div
-          className="paper-card"
-          style={{
-            padding: 0,
-            overflow: 'hidden',
-            borderRadius: '12px',
-            border: '1px solid var(--neutral-border)',
-            marginBottom: 0
-          }}
-        >
-          {loadingDemoLinks && demoLinks.length === 0 ? (
-            <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.86rem' }}>
-              Loading demo links...
-            </div>
-          ) : (
-            DEMO_MODULES.map((mod, mIdx) => (
-              <div
-                key={mod.key}
-                style={{ borderTop: mIdx === 0 ? 'none' : '1px solid var(--neutral-border)' }}
-              >
-                <div
-                  style={{
-                    padding: '0.5rem 1.15rem',
-                    background: '#f8fafc',
-                    borderBottom: '1px solid var(--neutral-border)',
-                    fontSize: '0.73rem',
-                    fontWeight: 700,
-                    color: 'var(--text-secondary)',
-                    letterSpacing: '0.06em',
-                    textTransform: 'uppercase'
-                  }}
-                >
-                  {mod.label}
-                </div>
-                {mod.roles.map((rSpec, rIdx) => {
-                  const row = demoLinks.find(d => d.moduleKey === mod.key && d.roleId === rSpec.roleId);
-                  const enabled = Boolean(row?.enabled);
-                  const permSummary = mod.permissions
-                    .filter(p => rolePermissions[rSpec.roleId]?.has(p.key))
-                    .map(p => p.label)
-                    .join(' · ') || 'No permissions';
-                  const rowKey = `${mod.key}::${rSpec.roleId}`;
-                  const busy = togglingDemoKey === rowKey;
-                  const demoUrl = row?.token ? `${window.location.origin}/demo/${row.token}` : '';
-
-                  return (
-                    <div
-                      key={rSpec.roleId}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '1rem',
-                        padding: '0.9rem 1.15rem',
-                        background: '#ffffff',
-                        borderTop: rIdx === 0 ? 'none' : '1px solid var(--neutral-border)',
-                        flexWrap: 'wrap'
-                      }}
-                    >
-                      <div style={{ minWidth: '180px' }}>
-                        <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                          {rSpec.label}
-                        </div>
-                        <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
-                          {permSummary}
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                        {enabled && demoUrl && (
-                          <>
-                            <span
-                              title={demoUrl}
-                              style={{
-                                fontFamily: 'monospace',
-                                fontSize: '0.76rem',
-                                color: 'var(--text-secondary)',
-                                background: 'var(--neutral-bg)',
-                                border: '1px solid var(--neutral-border)',
-                                borderRadius: '6px',
-                                padding: '0.28rem 0.55rem',
-                                maxWidth: '300px',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap'
-                              }}
-                            >
-                              {demoUrl}
-                            </span>
-
-                            <button
-                              type="button"
-                              className="header-icon-btn"
-                              title="Copy"
-                              aria-label="Copy"
-                              onClick={async () => {
-                                try {
-                                  await navigator.clipboard.writeText(demoUrl);
-                                  setCopiedDemoKey(rowKey);
-                                  showToast('Copied demo link');
-                                  setTimeout(() => setCopiedDemoKey(prev => (prev === rowKey ? null : prev)), 1500);
-                                } catch {
-                                  showToast('Failed to copy link');
-                                }
-                              }}
-                            >
-                              {copiedDemoKey === rowKey ? <Check size={14} style={{ color: 'var(--primary)' }} /> : <Copy size={14} />}
-                            </button>
-
-                            <button
-                              type="button"
-                              className="header-icon-btn"
-                              title="Rotate"
-                              aria-label="Rotate"
-                              onClick={() => setRotateTarget({ moduleKey: mod.key, roleId: rSpec.roleId, roleLabel: rSpec.label })}
-                            >
-                              <RefreshCw size={14} />
-                            </button>
-                          </>
-                        )}
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={enabled}
-                          aria-label={`Toggle ${rSpec.label} demo link`}
-                          disabled={busy || !row}
-                          onClick={() => { void handleToggleDemoLink(mod.key, rSpec.roleId, !enabled); }}
-                          style={{
-                            width: '38px',
-                            height: '22px',
-                            borderRadius: '999px',
-                            border: 'none',
-                            padding: '2px',
-                            background: enabled ? 'var(--primary)' : '#cbd5e1',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: enabled ? 'flex-end' : 'flex-start',
-                            cursor: busy || !row ? 'not-allowed' : 'pointer',
-                            transition: 'background-color 0.15s ease',
-                            marginLeft: '0.25rem'
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: '18px',
-                              height: '18px',
-                              borderRadius: '50%',
-                              background: '#ffffff',
-                              boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)'
-                            }}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* ── TAB: GENERAL (ADMIN ONLY) ── */}
-      {activeTab === 'general' && isAdmin && (
-        <div
-          className="paper-card"
-          style={{
-            padding: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden'
-          }}
-        >
-          <div
-            style={{
-              padding: '1rem 1.25rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '1rem'
-            }}
-          >
-            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-              Date format
-            </span>
-            <select
-              aria-label="Date format"
-              disabled={savingSettings}
-              value={dateFormat}
-              onChange={async (e) => {
-                const next = e.target.value as SystemDateFormat;
-                try {
-                  await updateDateFormat(next);
-                  showToast(`Date format set to ${next}`);
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'Failed to update date format');
-                }
-              }}
-              style={{
-                width: 'auto',
-                minWidth: '220px',
-                fontSize: '0.84rem',
-                padding: '0.42rem 0.65rem',
-                fontVariantNumeric: 'tabular-nums'
-              }}
-            >
-              {VALID_SYSTEM_DATE_FORMATS.map((fmt) => (
-                <option key={fmt} value={fmt}>
-                  {fmt} · {formatDateBySetting(new Date(), fmt)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div
-            style={{
-              padding: '1rem 1.25rem',
-              borderTop: '1px solid var(--neutral-border)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '1rem'
-            }}
-          >
-            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-              Standardize Word footer
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={standardizeContractFooter}
-              aria-label="Standardize Word footer"
-              disabled={savingSettings}
-              onClick={async () => {
-                const next = !standardizeContractFooter;
-                try {
-                  await updateStandardizeContractFooter(next);
-                  showToast(next ? 'Standardized Word footer enabled' : 'Standardized Word footer disabled');
-                } catch (err) {
-                  showToast(err instanceof Error ? err.message : 'Failed to update footer setting');
-                }
-              }}
-              style={{
-                width: '38px',
-                height: '22px',
-                borderRadius: '999px',
-                border: 'none',
-                padding: '2px',
-                background: standardizeContractFooter ? 'var(--primary)' : '#cbd5e1',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: standardizeContractFooter ? 'flex-end' : 'flex-start',
-                cursor: savingSettings ? 'not-allowed' : 'pointer',
-                transition: 'background-color 0.15s ease',
-                opacity: savingSettings ? 0.65 : 1
-              }}
-            >
-              <span
-                style={{
-                  width: '18px',
-                  height: '18px',
-                  borderRadius: '50%',
-                  background: '#ffffff',
-                  boxShadow: '0 1px 2px rgba(15, 23, 42, 0.2)'
-                }}
-              />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* ── SIDE DRAWER ── */}
       {drawerOpen && (
@@ -1014,7 +1072,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
             {/* Drawer header */}
             <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--neutral-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                {editingUser ? 'Edit User' : 'Add User'}
+                {editingUser ? 'Edit User' : 'New User'}
               </h3>
               <button onClick={closeDrawer} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}>
                 <X size={20} />
@@ -1124,7 +1182,7 @@ const UserManagement: React.FC<Props> = ({ onBack }) => {
                 className="btn btn-sm btn-primary"
                 style={{ borderRadius: '8px', padding: '0.5rem 1.2rem' }}
               >
-                {editingUser ? 'Save Changes' : 'Add User'}
+                {editingUser ? 'Save' : 'Create'}
               </button>
             </div>
           </div>
